@@ -34,6 +34,8 @@ final class CheckoutPanel extends Component
 
     public int $cartRevision = 0;
 
+    public bool $paymentDialogOpen = false;
+
     public string $giftCardScan = '';
 
     /** @var array<string, string> */
@@ -201,7 +203,7 @@ final class CheckoutPanel extends Component
         $this->giftCardScan = '';
         $this->savedModeLines[$this->mode] = $this->paymentLines;
         $this->persistDraftUpdate();
-        $this->dispatch('open-pos-checkout');
+        $this->openPaymentDialog();
     }
 
     public function chooseMode(string $mode, PosOpenOrderManager $orders, PosContextResolver $contexts): void
@@ -254,7 +256,7 @@ final class CheckoutPanel extends Component
     public function switchCheckoutMode(string $mode, PosOpenOrderManager $orders, PosContextResolver $contexts): void
     {
         $this->chooseMode($mode, $orders, $contexts);
-        $this->dispatch('open-pos-checkout');
+        $this->openPaymentDialog();
     }
 
     public function startCheckout(string $mode, PosOpenOrderManager $orders, PosContextResolver $contexts): void
@@ -267,7 +269,7 @@ final class CheckoutPanel extends Component
             $mode = 'card';
         }
         $this->chooseMode($mode, $orders, $contexts);
-        $this->dispatch('open-pos-checkout');
+        $this->openPaymentDialog();
     }
 
     public function addPaymentLine(PosOpenOrderManager $orders, PosContextResolver $contexts): void
@@ -293,7 +295,7 @@ final class CheckoutPanel extends Component
         $this->paymentLines[] = $line;
         $this->savedModeLines[$this->mode] = $this->paymentLines;
         $this->saveDraft($orders, $contexts);
-        $this->dispatch('open-pos-checkout');
+        $this->openPaymentDialog();
     }
 
     public function removePaymentLine(int $index, PosOpenOrderManager $orders, PosContextResolver $contexts): void
@@ -313,7 +315,7 @@ final class CheckoutPanel extends Component
             }
         }
         $this->saveDraft($orders, $contexts);
-        $this->dispatch('open-pos-checkout');
+        $this->openPaymentDialog();
     }
 
     public function updatedPaymentLines(mixed $value = null, ?string $key = null): void
@@ -373,13 +375,19 @@ final class CheckoutPanel extends Component
         }
         $payable = (string) ($cashPayable ?? $invoiceTotal);
         // Current debt of the selected customer, shown in the payment window next to the credit option.
-        $customerDebt = $order?->customer === null ? null
+        $customerDebt = ! $this->paymentDialogOpen || $order?->customer === null ? null
             : app(CustomerBalance::class)->for($order->customer, (string) ($store?->company?->currency_code ?: 'EGP'));
 
         return view('livewire.pos.checkout-panel', array_merge($data, compact(
             'context', 'store', 'shift', 'order', 'methods', 'cashMethod', 'electronicMethods',
             'invoiceTotal', 'cashPayable', 'cashAdjustment', 'cashRoundingError', 'payable', 'customerDebt',
         )));
+    }
+
+    private function openPaymentDialog(): void
+    {
+        $this->paymentDialogOpen = true;
+        $this->dispatch('open-pos-checkout');
     }
 
     private function prepareMode(string $mode): void
