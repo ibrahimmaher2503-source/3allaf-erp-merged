@@ -730,7 +730,7 @@ if (typeof document !== 'undefined') {
         if (root && !root._productLookup) new ProductLookup(root);
     }, true);
     document.addEventListener('keydown', posKeyboardNavigation);
-    window.addEventListener('pos-product-search-focus', () => requestAnimationFrame(() => document.getElementById('live-pos-product-search')?.focus()));
+    window.addEventListener('pos-product-search-focus', () => requestAnimationFrame(() => document.getElementById('live-pos-product-search')?.focus({ preventScroll: true })));
     window.addEventListener('purchasing-product-focus', () => requestAnimationFrame(() => document.querySelector('[data-product-lookup][data-context="purchasing"] [data-product-search]:not(:disabled)')?.focus()));
     window.addEventListener('supplier-return-product-added', (event) => requestAnimationFrame(() => {
         document.querySelector('[data-supplier-return-search]')?._productLookup?.resetSelection(Boolean(event.detail?.focusSearch));
