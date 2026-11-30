@@ -24,6 +24,7 @@ use App\Modules\Pricing\Services\EffectivePriceResolver;
 use App\Modules\Reporting\Models\Alert;
 use App\Support\UserSafeError;
 use Flux\Flux;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\Rule;
@@ -284,6 +285,18 @@ new #[Title('Product Card')] class extends Component
             $this->addError('productForm', $exception->getMessage());
             Flux::toast(variant: 'danger', text: $exception->getMessage());
         } catch (Throwable $exception) {
+            if ($exception instanceof QueryException
+                && (int) ($exception->errorInfo[1] ?? 0) === 1451
+                && str_starts_with($exception->getSql(), 'delete from `product_units` ')
+                && str_contains((string) ($exception->errorInfo[2] ?? ''), 'CONSTRAINT `sale_lines_product_unit_id_foreign`')) {
+                $message = __('A unit you removed or replaced is used in past sales. To save your price changes, restore that unit in the Product units section and save again.');
+                $this->addError('productForm.product_units', $message);
+                $this->dispatch('product-validation-failed', field: 'product_units');
+                Flux::toast(variant: 'danger', text: $message);
+
+                return;
+            }
+
             $this->addError('productForm', UserSafeError::message($exception));
             Flux::toast(variant: 'danger', text: UserSafeError::message($exception));
         }
@@ -721,7 +734,8 @@ new #[Title('Product Card')] class extends Component
             @elseif ($productForm['product_type'] === 'digital')
                 <flux:callout variant="info" icon="information-circle" title="{{ __('Digital product') }}">{{ __('Digital products do not use reorder thresholds.') }}</flux:callout>
             @endif
-            <div class="space-y-3 rounded-xl border border-border p-3">
+            <div id="product-field-product_units" tabindex="-1" class="space-y-3 rounded-xl border border-border p-3">
+                <flux:error name="productForm.product_units" />
                 @php
                     $unitLabel = fn ($id) => ($u = $units->firstWhere('id', (int) $id)) ? (str_starts_with(app()->getLocale(), 'ar') ? $u->name_ar : ($u->name_en ?: $u->name_ar)) : null;
                     $baseUnitName = $unitLabel(collect($productForm['product_units'] ?? [])->firstWhere('is_base_unit', true)['unit_id'] ?? null) ?? __('base unit');

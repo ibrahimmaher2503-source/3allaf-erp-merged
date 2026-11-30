@@ -2713,6 +2713,7 @@
     "Please enter your new password below": "يرجى إدخال كلمة المرور الجديدة أدناه",
     "Please provide a reason for cancelling this purchase order.": "يرجى إدخال سبب إلغاء أمر الشراء.",
     "Please review and correct the following validation errors:": "يرجى مراجعة أخطاء التحقق التالية وتصحيحها:",
+    "A unit you removed or replaced is used in past sales. To save your price changes, restore that unit in the Product units section and save again.": "الوحدة التي أزلتها أو استبدلتها مستخدمة في مبيعات سابقة. لحفظ تغييرات الأسعار، أعد الوحدة في قسم وحدات المنتج ثم احفظ من جديد.",
     "Please verify your email address by clicking on the link we just emailed to you.": "يرجى التحقق من بريدك الإلكتروني بالنقر على الرابط الذي أرسلناه إليك للتو.",
     "Please verify your email address by clicking on the link we just emailed you.": "يرجى التحقق من بريدك الإلكتروني بالنقر على الرابط الذي أرسلناه إليك للتو.",
     "Point of Sale (POS)": "منفذ البيع",
