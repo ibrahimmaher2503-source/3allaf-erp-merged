@@ -7310,5 +7310,7 @@
     "Supplier payment recorded and spread over the oldest open invoices.": "اتسجل الدفع للمورد واتوزع على أقدم الفواتير المفتوحة.",
     "Allocated to the selected invoices": "الموزّع على الفواتير المختارة",
     "Extra": "الزيادة",
-    "pays the oldest open invoices first, then old supplier debt; anything left stays as an advance with the supplier.": "هتسدد أقدم الفواتير المفتوحة الأول، وبعدها المديونية القديمة للمورد، واللي يفضل يتسجل دفعة مقدمة عنده."
+    "pays the oldest open invoices first, then old supplier debt; anything left stays as an advance with the supplier.": "هتسدد أقدم الفواتير المفتوحة الأول، وبعدها المديونية القديمة للمورد، واللي يفضل يتسجل دفعة مقدمة عنده.",
+    "Pay": "ادفع",
+    "Pay this invoice": "ادفع الفاتورة دي"
 }

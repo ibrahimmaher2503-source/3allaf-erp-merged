@@ -91,6 +91,14 @@ final class FeedStoreOperationsController extends Controller
             if ($request->boolean('suggest_supplier') && $selectedSupplier && $selectedCompany && $this->isPositiveMoney((string) $request->input('amount'))) {
                 $supplierAllocations = $supplierPayments->proposeAllocations($actor, $selectedSupplier, $selectedCompany, $supplierCurrency, (string) $request->input('amount'));
             }
+            // "Pay" shortcut from a purchase invoice or the supplier account: pre-select that invoice.
+            if ($request->integer('pay_invoice_id') > 0 && $selectedSupplier && $this->isPositiveMoney((string) $request->input('amount'))) {
+                $payInvoice = PurchaseInvoice::query()->whereIn('store_id', Store::query()->visibleTo($actor)->select('id'))
+                    ->where('supplier_id', $selectedSupplier->id)->where('status', 'approved')->find($request->integer('pay_invoice_id'));
+                if ($payInvoice !== null) {
+                    $supplierAllocations = [(int) $payInvoice->id => (string) $request->input('amount')];
+                }
+            }
         } catch (Throwable $exception) {
             $proposalError = UserSafeError::message($exception);
         }

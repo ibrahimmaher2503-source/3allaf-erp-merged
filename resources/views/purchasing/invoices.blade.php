@@ -1086,6 +1086,16 @@ new #[Title('Purchase Invoices')] class extends Component
                                 @else
                                     <flux:button size="sm" disabled>{{ __('Approve invoice') }}</flux:button>
                                 @endcan
+                            @elseif ($invoice->status === 'approved')
+                                @can('purchase_invoices.approve')
+                                    {{-- Pay shortcut: opens the supplier payment form with this invoice and its outstanding amount filled in. --}}
+                                    @php($invoiceDue = app(\App\Modules\Purchasing\Support\SupplierBalance::class)->outstandingForInvoice($invoice))
+                                    @if (bccomp($invoiceDue, '0', 2) > 0)
+                                        <flux:button size="sm" variant="primary" icon="banknotes" :href="route('feed-store.operations', ['operation' => 'supplier_payment', 'supplier_id' => $invoice->supplier_id, 'company_id' => $invoice->store?->company_id, 'currency_code' => $invoice->currency_code ?: 'EGP', 'pay_invoice_id' => $invoice->id, 'amount' => bcadd($invoiceDue, '0', 2)]).'#supplier-payment'" :title="__('Pay this invoice')">{{ __('Pay') }} <span dir="ltr" class="tabular-nums">{{ number_format((float) $invoiceDue, 2) }}</span></flux:button>
+                                    @else
+                                        <span class="rounded bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">{{ __('Paid') }}</span>
+                                    @endif
+                                @endcan
                             @endif
                             <flux:dropdown position="bottom" align="end">
                                 <flux:button size="sm" variant="subtle" icon="ellipsis-horizontal" aria-label="{{ str_starts_with(app()->getLocale(), 'ar') ? 'إجراءات إضافية' : 'Secondary actions' }}" />

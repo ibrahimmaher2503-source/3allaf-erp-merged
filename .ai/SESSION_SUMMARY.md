@@ -2104,3 +2104,10 @@ Verification actually run:
   - `tests/Feature/OverpaymentDebtSettlementLocalTest.php`: 3 passed, 21 assertions, on local MariaDB `rajeh_debt_test_20261123` inside a rolled-back transaction. It covers oldest-first allocation, debt reduction, the shift expected-cash delta (600 sale + kept change), idempotent replay, no-debt customers, and the supplier full flow (all open invoices settled, 250 leftover as a credit adjustment, cash out = full amount). It skips where that local data is absent.
   - Pint, locale parity, `view:cache` and the Vite build passed. No browser click-through: the local test admin password could not be read under the session's permissions.
 - Local MySQL: XAMPP's default `data/` directory fails on an orphan InnoDB temp table in `qa_rajh_m1_merge_review_20261107_20261007`. Nothing was deleted. MariaDB was started on the working directory `C:/xampp/mysql/data-test-20261123` with its own `my.ini`.
+
+## 2026-11-30 — "Pay" shortcut on purchase invoices and the supplier account
+
+- `purchasing/invoices.blade.php`: an approved invoice with an outstanding balance shows "ادفع {outstanding}". It needs `purchase_invoices.approve` and opens `feed-store.operations#supplier-payment` with supplier, company, currency, `pay_invoice_id` and amount filled in. A fully paid invoice shows "مدفوعة".
+- `catalog/suppliers.blade.php`, payables tab: a "ادفع" link on each outstanding invoice row.
+- `FeedStoreOperationsController::index`: a new `pay_invoice_id` query parameter pre-selects that visible, approved invoice of the selected supplier with the given amount. No change to payment posting.
+- Checked by rendering through the HTTP kernel and Livewire harness as the local super admin (read-only): invoice list returned 200 with 20 pay links (e.g. invoice 38 → 450.00); payables tab for supplier 1 showed 6 links (invoice 37 → 900.00); `/feed-store/operations?...&pay_invoice_id=1&amount=1000` pre-filled `allocations={"1":"1000"}`. Locale parity passed.
