@@ -26,6 +26,8 @@
         @php($invoiceDebt = $customerBalance->outstandingForSale($sale))
         @php($totalDebt = $customerBalance->for($sale->customer, (string) $sale->currency_code))
         <div class="rule"></div>
+        @php($keptFromChange = app(\App\Modules\Customer\Actions\CollectPosChangeAsDebtPaymentAction::class)->keptFor($sale))
+        @if (bccomp($keptFromChange, '0', 2) > 0)<div class="row bold"><span>{{ __('Paid toward old debt from the change') }}</span><span><x-money :amount="$keptFromChange" /> {{ $sale->currency_code }}</span></div><div class="row"><span>{{ __('Change handed back') }}</span><span><x-money :amount="bcsub((string) $sale->change_total, $keptFromChange, 2)" /></span></div>@endif
         @if (bccomp($invoiceDebt, '0', 2) > 0)<div class="row bold"><span>{{ __('This invoice on account') }}</span><span><x-money :amount="$invoiceDebt" /> {{ $sale->currency_code }}</span></div>@endif
         <div class="row bold" style="font-size:12px"><span>{{ __('Customer total debt') }}</span><span><x-money :amount="$totalDebt" /> {{ $sale->currency_code }}</span></div>
         <p class="small">{{ __('Total debt as of printing') }}</p>

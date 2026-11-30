@@ -26,6 +26,7 @@ use App\Modules\Platform\Models\PaymentMethod;
 use App\Modules\Platform\Models\Store;
 use App\Modules\Purchasing\Actions\PostSupplierAccountAdjustmentAction;
 use App\Modules\Purchasing\Actions\RecordSupplierPaymentAction;
+use App\Modules\Purchasing\Actions\RecordSupplierPaymentWithExcessAction;
 use App\Modules\Purchasing\Models\PurchaseInvoice;
 use App\Modules\Purchasing\Models\SupplierAccountAdjustment;
 use App\Modules\Purchasing\Models\SupplierPayment;
@@ -190,7 +191,7 @@ final class FeedStoreOperationsController extends Controller
         }
     }
 
-    public function supplierPayment(Request $request, RecordSupplierPaymentAction $action): RedirectResponse
+    public function supplierPayment(Request $request, RecordSupplierPaymentAction $action, RecordSupplierPaymentWithExcessAction $excess): RedirectResponse
     {
         $actor = $this->actor($request);
         $data = $request->validate([
@@ -218,7 +219,21 @@ final class FeedStoreOperationsController extends Controller
                 abort_unless($invoices->every(fn (PurchaseInvoice $invoice): bool => (int) $invoice->store()->value('company_id') === $companyId), 404);
             }
             $allocations = $requested->map(fn ($value, $id): array => ['purchase_invoice_id' => (int) $id, 'amount' => (string) $value])->values()->all();
-            $action->execute($actor, $supplier, PaymentMethod::query()->findOrFail($data['payment_method_id']), $data['amount'], $allocations, $data['idempotency_key'], $data['date'], currencyCode: strtoupper((string) ($data['currency_code'] ?? 'EGP')), cashAccountId: filled($data['cash_account_id'] ?? null) ? (int) $data['cash_account_id'] : null, reference: $data['reference'] ?? null, evidenceReference: $data['evidence_reference'] ?? null, notes: $data['notes'] ?? null);
+            $method = PaymentMethod::query()->findOrFail($data['payment_method_id']);
+            $currencyCode = strtoupper((string) ($data['currency_code'] ?? 'EGP'));
+            $cashAccountId = filled($data['cash_account_id'] ?? null) ? (int) $data['cash_account_id'] : null;
+            $requestedTotal = $requested->reduce(fn (string $sum, $value): string => bcadd($sum, (string) $value, 4), '0.0000');
+            $singleInvoiceOverpaid = $invoices->count() === 1 && bccomp((string) $data['amount'], app(SupplierBalance::class)->outstandingForInvoice($invoices->first()), 4) > 0;
+            if (bccomp((string) $data['amount'], $requestedTotal, 4) > 0 || $singleInvoiceOverpaid) {
+                // Owner-approved: the excess settles other open invoices oldest first, then old manual debt, then stays as an advance.
+                $company = Company::query()->findOrFail((int) Store::query()->whereKey($invoices->first()?->store_id)->value('company_id'));
+                $result = $excess->execute($actor, $supplier, $company, $method, (string) $data['amount'], $requested->mapWithKeys(fn ($value, $id): array => [(int) $id => (string) $value])->all(), $data['idempotency_key'], $data['date'], $currencyCode, $cashAccountId, $data['reference'] ?? null, $data['evidence_reference'] ?? null, $data['notes'] ?? null);
+
+                return back()->with('success', bccomp($result['leftover'], '0', 4) > 0
+                    ? __('Supplier payment recorded. :amount went to old supplier debt or an advance with the supplier.', ['amount' => number_format((float) $result['leftover'], 2)])
+                    : __('Supplier payment recorded and spread over the oldest open invoices.'));
+            }
+            $action->execute($actor, $supplier, $method, $data['amount'], $allocations, $data['idempotency_key'], $data['date'], currencyCode: $currencyCode, cashAccountId: $cashAccountId, reference: $data['reference'] ?? null, evidenceReference: $data['evidence_reference'] ?? null, notes: $data['notes'] ?? null);
 
             return back()->with('success', __('Supplier payment recorded successfully.'));
         } catch (Throwable $exception) {

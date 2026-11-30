@@ -7336,5 +7336,21 @@
     "Allow credit for this customer, put the remaining on their debt and complete the sale": "فعّل الآجل للعميل، وسجّل الباقي على مديونيته وأنهِ البيع",
     "This invoice on account": "المتبقي من الفاتورة دي (آجل)",
     "Customer total debt": "إجمالي مديونية العميل",
-    "Total debt as of printing": "إجمالي المديونية وقت الطباعة"
+    "Total debt as of printing": "إجمالي المديونية وقت الطباعة",
+    "Keep the change as payment of the old debt and complete the sale": "خصم الفكة من المديونية القديمة وأنهِ البيع",
+    "Old debt": "المديونية القديمة",
+    "Change to hand back": "الفكة اللي ترجع للعميل",
+    "Paid toward old debt from the change": "اتخصم من المديونية القديمة (من الفكة)",
+    "Change handed back": "الفكة اللي رجعت للعميل",
+    "Kept from the change of sale :number as payment of old debt": "اتخصم من فكة الفاتورة :number سداداً للمديونية القديمة",
+    "Customer debt paid from the change of sale :number": "سداد مديونية عميل من فكة الفاتورة :number",
+    "The sale is complete, but the change could not be applied to the old debt. Give the change to the customer.": "البيعة اتسجلت، بس الفكة ما اتخصمتش من المديونية. رجّع الفكة للعميل.",
+    "Supplier payment amount must be greater than zero.": "مبلغ الدفع للمورد لازم يكون أكبر من صفر.",
+    "Supplier payment excess applied to old supplier debt": "زيادة دفع المورد اتخصمت من المديونية القديمة للمورد",
+    "Supplier payment excess kept as an advance with the supplier": "زيادة دفع المورد اتسجلت دفعة مقدمة لينا عند المورد",
+    "Supplier payment recorded. :amount went to old supplier debt or an advance with the supplier.": "اتسجل الدفع للمورد. :amount راحت للمديونية القديمة أو دفعة مقدمة عند المورد.",
+    "Supplier payment recorded and spread over the oldest open invoices.": "اتسجل الدفع للمورد واتوزع على أقدم الفواتير المفتوحة.",
+    "Allocated to the selected invoices": "الموزّع على الفواتير المختارة",
+    "Extra": "الزيادة",
+    "pays the oldest open invoices first, then old supplier debt; anything left stays as an advance with the supplier.": "هتسدد أقدم الفواتير المفتوحة الأول، وبعدها المديونية القديمة للمورد، واللي يفضل يتسجل دفعة مقدمة عنده."
 }

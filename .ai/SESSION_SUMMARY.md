@@ -2080,3 +2080,27 @@ Verification actually run:
 - `phpstan analyse -c phpstan.qa.neon` OK; `scripts/qa/runtime-check.sh` PASS; focused PHPUnit files for every changed test group.
 - GitHub Actions fast gate on `fix/inventory-qa`: run 46157937632 on c713245c PASSED all 8 checks (focused suite OK, 125 tests / 924 assertions; integrity scanner PASS). The earlier run 46157541308 (10a2a6b3) had already confirmed the PHPStan, runtime and MariaDB 11.8 concurrency fixes.
 - No browser checks were run; no deploy; nothing merged to main.
+## 2026-11-28 — Stable POS cart during item updates
+
+- D3 focused POS maintenance. Kept the cart and product grid visible during Livewire updates and the cart scroll container keyed to its open order. Restored scanner input focus without scrolling the page. The checkout summary stays immediately below the cart using the existing sticky layout.
+- The closed payment dialog no longer renders with cart refreshes. Existing checkout and gift-card actions open it on demand. Closing it defers the visibility update to the next Livewire request.
+- Applied b6a673f9 to the local POS checkout, preserving the adjacent credit and receipt changes. PHP/JS syntax, Pint, Vite build and diff verification passed. Browser on port 8001 showed 24 catalog cards and zero gap between the cart and summary. FEED-001 quantity 2 → 3 → 2 and total 141.00 → 168.00 → 141.00. One addition took 895 ms across both requests. Opened and closed the payment dialog at 141.00 without posting a sale; no browser console errors.
+- Local only. No migration, automated suite, remote push or production deployment.
+
+## 2026-11-30 — Overpayment settles old debt (customers at POS, suppliers) — owner-approved CORE CHANGE
+
+- Owner authorization was given in chat after a CORE CHANGE REQUIRED report covering: existing behavior, new behavior, affected modules (POS checkout/payment posting, customer receipts, shift expected cash, supplier payments, supplier adjustments, receipts), regression scope, no migration, and rollback (code-only; posted receipts and adjustments stay and are corrected by reversal).
+- Customer (POS):
+  - New `CollectPosChangeAsDebtPaymentAction`. When the cashier presses "خصم الفكة من المديونية القديمة وأنهِ البيع" (`apply_change_to_debt=1` on `pos.checkout`), the posted sale is unchanged. Then min(change, customer debt) becomes an approved `CustomerReceipt` (cash method, no cash account) allocated oldest-first; any remainder is unallocated and reduces manual debt.
+  - It also records a `cash_in` `CashMovement` on the same shift, so expected cash = sale applied + kept change.
+  - Both are idempotent per sale (`POS-CHANGE-DEBT:{sale}`, `POS-CHANGE-DEBT-CASH:{sale}`) and audited (`pos_change_kept_as_debt_payment`). If collection fails, the sale stands and the cashier is warned to hand back the change.
+  - Thermal and A4 receipts show the kept amount and the change handed back.
+- Supplier (`feed-store/operations` supplier payment):
+  - Amount above the selected invoices goes to the new `RecordSupplierPaymentWithExcessAction`: selected invoices (capped at outstanding), then the oldest open invoices.
+  - The leftover becomes a `credit` supplier adjustment: it reduces old/manual debt, or becomes an advance. A cash-out transaction covers that leftover too.
+  - Exact payments still use `RecordSupplierPaymentAction` unchanged. The form now explains where the extra goes.
+- Tests:
+  - `tests/Unit/SupplierPaymentExcessSplitTest.php`: 5 passed.
+  - `tests/Feature/OverpaymentDebtSettlementLocalTest.php`: 3 passed, 21 assertions, on local MariaDB `rajeh_debt_test_20261123` inside a rolled-back transaction. It covers oldest-first allocation, debt reduction, the shift expected-cash delta (600 sale + kept change), idempotent replay, no-debt customers, and the supplier full flow (all open invoices settled, 250 leftover as a credit adjustment, cash out = full amount). It skips where that local data is absent.
+  - Pint, locale parity, `view:cache` and the Vite build passed. No browser click-through: the local test admin password could not be read under the session's permissions.
+- Local MySQL: XAMPP's default `data/` directory fails on an orphan InnoDB temp table in `qa_rajh_m1_merge_review_20261107_20261007`. Nothing was deleted. MariaDB was started on the working directory `C:/xampp/mysql/data-test-20261123` with its own `my.ini`.

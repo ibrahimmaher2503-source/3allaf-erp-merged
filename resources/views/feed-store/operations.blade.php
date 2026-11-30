@@ -121,7 +121,7 @@
                         <p class="p-3 text-sm text-zinc-500">{{ $selectedSupplier ? __('No approved outstanding supplier invoices.') : __('Select a supplier to load outstanding invoices.') }}</p>
                     @endforelse
                 </div>
-                <div class="sm:col-span-2 rounded-lg bg-zinc-50 p-3 text-sm dark:bg-zinc-900">{{ __('Allocation total must equal payment amount') }}: <strong dir="ltr" class="inline-block tabular-nums" x-text="total().toFixed(4)"></strong> / <strong dir="ltr" class="inline-block tabular-nums" x-text="(Number(amount) || 0).toFixed(4)"></strong></div>
+                <div class="sm:col-span-2 rounded-lg bg-zinc-50 p-3 text-sm dark:bg-zinc-900">{{ __('Allocated to the selected invoices') }}: <strong dir="ltr" class="inline-block tabular-nums" x-text="total().toFixed(2)"></strong> / <strong dir="ltr" class="inline-block tabular-nums" x-text="(Number(amount) || 0).toFixed(2)"></strong><p x-show="(Number(amount) || 0) > total() + 0.00001" x-cloak class="mt-1 font-semibold text-sky-800 dark:text-sky-200">{{ __('Extra') }} <span dir="ltr" class="tabular-nums" x-text="((Number(amount) || 0) - total()).toFixed(2)"></span>: {{ __('pays the oldest open invoices first, then old supplier debt; anything left stays as an advance with the supplier.') }}</p></div>
                 <details class="sm:col-span-2 rounded-lg border border-border bg-surface-muted/30 px-3 py-2">
                     <summary class="cursor-pointer text-sm font-medium">{{ __('Additional details') }}</summary>
                     <div class="grid gap-4 pb-2 pt-4 sm:grid-cols-2">

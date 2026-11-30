@@ -26,6 +26,8 @@
         @php($totalDebt = $customerBalance->for($sale->customer, (string) $sale->currency_code))
         <section class="ms-auto mt-6 w-full max-w-sm space-y-2 rounded-lg border border-zinc-300 p-3 text-sm" data-receipt-customer-debt>
             <div class="font-semibold">{{ $sale->customer->name_ar ?: $sale->customer->name_en }}</div>
+            @php($keptFromChange = app(\App\Modules\Customer\Actions\CollectPosChangeAsDebtPaymentAction::class)->keptFor($sale))
+            @if (bccomp($keptFromChange, '0', 2) > 0)<div class="flex justify-between font-semibold"><span>{{ __('Paid toward old debt from the change') }}</span><span><x-money :amount="$keptFromChange" /> {{ $sale->currency_code }}</span></div><div class="flex justify-between"><span>{{ __('Change handed back') }}</span><span><x-money :amount="bcsub((string) $sale->change_total, $keptFromChange, 2)" /></span></div>@endif
             @if (bccomp($invoiceDebt, '0', 2) > 0)<div class="flex justify-between font-semibold"><span>{{ __('This invoice on account') }}</span><span><x-money :amount="$invoiceDebt" /> {{ $sale->currency_code }}</span></div>@endif
             <div class="flex justify-between text-base font-bold"><span>{{ __('Customer total debt') }}</span><span><x-money :amount="$totalDebt" /> {{ $sale->currency_code }}</span></div>
             <p class="text-xs text-zinc-500">{{ __('Total debt as of printing') }}</p>

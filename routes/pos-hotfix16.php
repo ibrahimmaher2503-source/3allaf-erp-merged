@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Models\User;
+use App\Modules\Customer\Actions\CollectPosChangeAsDebtPaymentAction;
 use App\Modules\Customer\Models\Customer;
 use App\Modules\Customer\Models\CustomerGroup;
 use App\Modules\Platform\Actions\RecordAuditEvent;
@@ -277,6 +278,7 @@ Route::post('pos/checkout', function (Request $request, CompletePosOpenOrderActi
         'payments.*.evidence_reference' => ['nullable', 'string', 'max:190'],
         'payments.*.evidence' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp,pdf', 'max:'.((int) config('attachments.limits.payment_evidence') / 1024)],
         'payments.*.gift_card_identifier' => ['nullable', 'string', 'max:100'],
+        'apply_change_to_debt' => ['nullable', 'boolean'],
     ]);
 
     try {
@@ -390,6 +392,20 @@ Route::post('pos/checkout', function (Request $request, CompletePosOpenOrderActi
             $sale = $sales->executeGiftCard($user, $context, $order, $card, $tenders);
         } else {
             $sale = $sales->execute($user, $context, $order, $tenders, false, $validated['notes'] ?? null);
+        }
+
+        // Owner-approved: keep the cash change as payment of the customer's old debt (oldest first).
+        // The sale is already posted; a failure here leaves the change as change and only warns.
+        if (($validated['apply_change_to_debt'] ?? false) && $sale->customer_id !== null) {
+            try {
+                $kept = app(CollectPosChangeAsDebtPaymentAction::class)->execute($user, $sale);
+                if ($kept !== null) {
+                    $request->session()->flash('pos.change_kept_as_debt', (string) $kept->amount);
+                }
+            } catch (Throwable $collectException) {
+                Log::error('POS change could not be kept as debt payment.', ['sale_id' => $sale->id, 'exception' => $collectException::class]);
+                $request->session()->flash('pos.invoice_delivery_warning', __('The sale is complete, but the change could not be applied to the old debt. Give the change to the customer.'));
+            }
         }
 
         try {
