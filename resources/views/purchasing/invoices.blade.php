@@ -46,6 +46,13 @@ new #[Title('Purchase Invoices')] class extends Component
 
     public array $receivedQuantities = [];
 
+    /** Owner-approved: optional supplier payment recorded together with the approval. */
+    public string $payNowAmount = '';
+
+    public string $payNowMethodId = '';
+
+    public string $payNowCashAccountId = '';
+
     /** Accepted free bonus quantity per invoice line (base units). */
     public array $receivedBonusQuantities = [];
 
@@ -762,6 +769,9 @@ new #[Title('Purchase Invoices')] class extends Component
         $this->invoiceForm['lock_version'] = $invoice->lock_version;
         $this->receivedQuantities = $invoice->lines->mapWithKeys(fn ($line) => [$line->id => \App\Support\ProductQuantity::format($line->paidQuantity())])->all();
         $this->receivedBonusQuantities = $invoice->lines->mapWithKeys(fn ($line) => [$line->id => \App\Support\ProductQuantity::format($line->bonus_quantity ?? 0)])->all();
+        $this->payNowAmount = '';
+        $this->payNowMethodId = '';
+        $this->payNowCashAccountId = '';
         $this->showDistribution = false;
         $this->showReceiving = true;
     }
@@ -771,8 +781,17 @@ new #[Title('Purchase Invoices')] class extends Component
         $this->resetErrorBag('approval');
         try {
             Gate::authorize('purchase_invoices.approve');
-            \Illuminate\Support\Facades\DB::transaction(function () use ($id, $action): void {
+            $payNow = $this->showReceiving && (int) $this->editingInvoiceId === $id && trim($this->payNowAmount) !== '';
+            if ($payNow) {
+                $this->validate([
+                    'payNowAmount' => 'required|decimal:0,2|gt:0',
+                    'payNowMethodId' => 'required|integer|exists:payment_methods,id',
+                    'payNowCashAccountId' => 'nullable|integer|exists:cash_accounts,id',
+                ]);
+            }
+            \Illuminate\Support\Facades\DB::transaction(function () use ($id, $action, $payNow): void {
                 $invoice = PurchaseInvoice::query()->findOrFail($id);
+                $wasApproved = $invoice->status === 'approved';
                 $version = $invoice->lock_version;
                 if (($this->showReceiving || $this->showDistribution) && (int) $this->editingInvoiceId === $id) {
                     $version = (int) $this->invoiceForm['lock_version'];
@@ -781,11 +800,22 @@ new #[Title('Purchase Invoices')] class extends Component
                     $invoice = app(\App\Modules\Purchasing\Actions\SavePurchaseReceivingAction::class)->execute($id, $this->receivedQuantities, $version, $this->receivedBonusQuantities);
                     $version = $invoice->lock_version;
                 }
-                $action->execute($id, $version);
+                $approved = $action->execute($id, $version);
+                // Owner-approved: record the supplier payment in the same transaction. If it fails, the approval is rolled back too.
+                if ($payNow && ! $wasApproved) {
+                    $method = \App\Modules\Platform\Models\PaymentMethod::query()->where('status', 'active')->findOrFail((int) $this->payNowMethodId);
+                    $company = \App\Modules\Platform\Models\Company::query()->findOrFail((int) $approved->store->company_id);
+                    app(\App\Modules\Purchasing\Actions\RecordSupplierPaymentWithExcessAction::class)->execute(
+                        Auth::user(), $approved->supplier, $company, $method, bcadd($this->payNowAmount, '0', 2), [(int) $approved->id => bcadd($this->payNowAmount, '0', 2)],
+                        'PURCHASE-INVOICE-PAY-NOW:'.$approved->id, now()->toDateString(), strtoupper((string) ($approved->currency_code ?: 'EGP')),
+                        $this->payNowCashAccountId !== '' ? (int) $this->payNowCashAccountId : null, $approved->invoice_number,
+                    );
+                }
             });
             $this->showReceiving = false;
             $this->showDistribution = false;
-            Flux::toast(__('Purchase invoice approved.'), variant: 'success');
+            Flux::toast(isset($payNow) && $payNow ? __('Purchase invoice approved and the supplier payment recorded.') : __('Purchase invoice approved.'), variant: 'success');
+            $this->payNowAmount = '';
         } catch (\Illuminate\Validation\ValidationException $exception) {
             $this->addError('approval', collect($exception->errors())->flatten()->first() ?: (str_starts_with(app()->getLocale(), 'ar') ? 'تعذر اعتماد الفاتورة. راجع الكميات المستلمة.' : 'Unable to approve this invoice. Please review the received quantities.'));
         } catch (\InvalidArgumentException $exception) {
@@ -870,6 +900,8 @@ new #[Title('Purchase Invoices')] class extends Component
             'lineProducts' => Product::query()->with('productUnits.unit')->whereIn('id', collect($this->lineItems)->pluck('product_id')->filter()->map(fn($id)=>(int)$id))->get()->keyBy('id'),
             'categories' => Category::query()->where('status','active')->orderBy('name_en')->get(),
             'brands' => Brand::query()->where('status','active')->orderBy('name_en')->get(),
+            'payNowMethods' => $this->showReceiving ? \App\Modules\Platform\Models\PaymentMethod::query()->where('status', 'active')->whereNotIn('type', ['gift_card'])->orderBy('id')->get() : collect(),
+            'payNowCashAccounts' => $this->showReceiving ? \App\Modules\CashControl\Models\CashAccount::query()->where('type', 'cash')->where('status', 'active')->orderBy('id')->get() : collect(),
             'receivingInvoice' => $this->showReceiving && $this->editingInvoiceId ? PurchaseInvoice::query()->whereIn('store_id', Store::query()->visibleTo(Auth::user())->select('id'))->with(['lines.product','store'])->find($this->editingInvoiceId) : null,
             'distributionInvoice' => $this->showDistribution && $this->editingInvoiceId ? PurchaseInvoice::query()->whereIn('store_id', Store::query()->visibleTo(Auth::user())->select('id'))->with(['lines.product','distributions.destination'])->find($this->editingInvoiceId) : null,
             'invoicePreview' => $this->invoicePreview(),
@@ -1271,6 +1303,17 @@ new #[Title('Purchase Invoices')] class extends Component
                 </tbody></table></div>
                 <flux:error name="receivedQuantities" />
                 <flux:error name="approval" />
+                {{-- Owner-approved: optional supplier payment recorded in the same step as the approval. --}}
+                <section class="space-y-3 rounded-lg border border-sky-200 bg-sky-50/60 p-3 dark:border-sky-900 dark:bg-sky-950/30" data-pay-now x-data="{ cashMethods: @js($payNowMethods->filter->isCash()->pluck('id')->map(fn ($id) => (string) $id)->values()) }">
+                    <div><flux:heading size="sm">{{ __('Pay the supplier now (optional)') }}</flux:heading><flux:text class="text-xs">{{ __('Leave empty to keep the whole invoice as supplier debt. Any amount above this invoice pays older invoices first, then old supplier debt, then stays as an advance.') }}</flux:text></div>
+                    <div class="grid gap-3 sm:grid-cols-3">
+                        <flux:input wire:model.live.debounce.300ms="payNowAmount" type="number" min="0.01" step="0.01" :label="__('Paid now')" :placeholder="__('e.g. :amount', ['amount' => number_format((float) $receivingInvoice->total_amount, 2, '.', '')])" />
+                        <flux:select wire:model.live="payNowMethodId" :label="__('Payment method')"><flux:select.option value="">{{ __('Select payment method') }}</flux:select.option>@foreach($payNowMethods as $payMethod)<flux:select.option :value="$payMethod->id">{{ str_starts_with(app()->getLocale(), 'ar') ? $payMethod->name_ar : $payMethod->name_en }}</flux:select.option>@endforeach</flux:select>
+                        <div x-show="cashMethods.includes(String($wire.payNowMethodId))" x-cloak><flux:select wire:model="payNowCashAccountId" :label="__('Cash account')"><flux:select.option value="">{{ __('Select cash account') }}</flux:select.option>@foreach($payNowCashAccounts as $cashAccount)<flux:select.option :value="$cashAccount->id">{{ str_starts_with(app()->getLocale(), 'ar') ? $cashAccount->name_ar : ($cashAccount->name_en ?: $cashAccount->name_ar) }}</flux:select.option>@endforeach</flux:select></div>
+                    </div>
+                    <flux:error name="payNowAmount" /><flux:error name="payNowMethodId" /><flux:error name="payNowCashAccountId" />
+                    <p x-show="Number($wire.payNowAmount) > 0" x-cloak class="text-sm font-semibold text-sky-900 dark:text-sky-100">{{ __('A supplier payment of') }} <span dir="ltr" class="tabular-nums" x-text="Number($wire.payNowAmount).toFixed(2)"></span> {{ $receivingInvoice->currency_code ?: 'EGP' }} {{ __('will be recorded when you approve.') }}</p>
+                </section>
                 <div class="flex justify-end gap-2"><flux:button type="button" wire:click="$set('showReceiving', false)" wire:confirm="{{ __('Discard unsaved receiving changes?') }}">{{ __('Cancel') }}</flux:button><flux:button type="button" variant="primary" wire:click="approveInvoice({{ $receivingInvoice->id }})" wire:loading.attr="disabled" wire:target="approveInvoice" wire:confirm="{{ __('Approve this invoice with the accepted quantities?') }}"><span wire:loading.remove wire:target="approveInvoice">{{ __('Approve invoice') }}</span><span wire:loading wire:target="approveInvoice">{{ __('Approving...') }}</span></flux:button></div>
             </div>
         </flux:card>

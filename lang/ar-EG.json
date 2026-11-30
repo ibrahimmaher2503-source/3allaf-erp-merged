@@ -7355,5 +7355,13 @@
     "Extra": "الزيادة",
     "pays the oldest open invoices first, then old supplier debt; anything left stays as an advance with the supplier.": "هتسدد أقدم الفواتير المفتوحة الأول، وبعدها المديونية القديمة للمورد، واللي يفضل يتسجل دفعة مقدمة عنده.",
     "Pay": "ادفع",
-    "Pay this invoice": "ادفع الفاتورة دي"
+    "Pay this invoice": "ادفع الفاتورة دي",
+    "Pay the supplier now (optional)": "ادفع للمورد دلوقتي (اختياري)",
+    "Leave empty to keep the whole invoice as supplier debt. Any amount above this invoice pays older invoices first, then old supplier debt, then stays as an advance.": "سيبها فاضية لو الفاتورة كلها هتفضل مديونية على المحل. أي مبلغ زيادة عن الفاتورة دي هيسدد الفواتير الأقدم الأول، وبعدها المديونية القديمة للمورد، واللي يفضل يتسجل دفعة مقدمة.",
+    "Paid now": "المدفوع الآن",
+    "e.g. :amount": "مثلاً :amount",
+    "Select cash account": "اختر الخزنة",
+    "A supplier payment of": "هيتسجل دفع للمورد بمبلغ",
+    "will be recorded when you approve.": "عند الاعتماد.",
+    "Purchase invoice approved and the supplier payment recorded.": "الفاتورة اتعتمدت والدفع للمورد اتسجل."
 }

@@ -2111,3 +2111,14 @@ Verification actually run:
 - `catalog/suppliers.blade.php`, payables tab: a "ادفع" link on each outstanding invoice row.
 - `FeedStoreOperationsController::index`: a new `pay_invoice_id` query parameter pre-selects that visible, approved invoice of the selected supplier with the given amount. No change to payment posting.
 - Checked by rendering through the HTTP kernel and Livewire harness as the local super admin (read-only): invoice list returned 200 with 20 pay links (e.g. invoice 38 → 450.00); payables tab for supplier 1 showed 6 links (invoice 37 → 900.00); `/feed-store/operations?...&pay_invoice_id=1&amount=1000` pre-filled `allocations={"1":"1000"}`. Locale parity passed.
+
+## 2026-11-30 — "Paid now" on purchase invoice approval — owner-approved CORE CHANGE
+
+- Owner authorization was given in chat after a CORE CHANGE REQUIRED report (purchase invoice approval). Implemented with one deviation from that report, made for safety: the payment fields sit in the approval/receiving review, not in the draft form. Approval runs under `purchase_invoices.approve`, the same permission supplier payments need, and the amount is based on the final accepted total. As a result **no migration** was needed (the report had proposed 3 nullable columns).
+- `purchasing/invoices.blade.php`:
+  - A "ادفع للمورد دلوقتي (اختياري)" section with amount, method, and a cash account (shown only for cash methods).
+  - When filled, `approveInvoice` validates the fields. Inside the same DB transaction as `ApprovePurchaseInvoiceAction`, it calls `RecordSupplierPaymentWithExcessAction` with this invoice selected (key `PURCHASE-INVOICE-PAY-NOW:{invoice}`): partial payment leaves the rest as invoice debt; any excess goes to the oldest invoices, then old debt, then an advance.
+  - A failing payment rolls the approval back and shows the error. Payment only runs when this call actually approved the invoice. Leaving the fields empty keeps the old behavior.
+- Tests:
+  - `tests/Feature/PurchaseInvoicePayNowLocalTest.php` drives the real Livewire screen on local MariaDB inside a rolled-back transaction: 3 passed, 14 assertions (partial pay-now, unchanged approval without payment, failed payment rolls back approval).
+  - Re-ran the overpayment local test (3/21), the supplier split unit test (5/10) and the opening-cost test (2/10): all passed. Pint, locale parity and `view:cache` passed.
