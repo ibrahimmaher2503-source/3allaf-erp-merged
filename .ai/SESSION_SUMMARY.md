@@ -2130,3 +2130,12 @@ Verification actually run:
 - Fix: removed the inner `x-data`. The debt is injected by Blade, and the expressions use the calculator's `changeDue()`/`hasChange()` in the form scope.
 - Verified with a temporary Alpine harness served by the local dev server, using the real `livewire.js` and `pos-payment-calculator.js`: the old markup stayed hidden; the fixed markup showed for change 25 (25 kept, 0 back) and for change 425 with debt 375 (375 kept, 50 back). The harness files were removed afterwards. `view:cache` passed.
 - Production governorates/cities are empty (count 0), which blocks adding customers. Not fixed yet; it needs an owner-approved idempotent restore command.
+
+## 2026-12-01 — `geo:restore-egypt` command (owner-approved)
+
+- Production has 0 governorates and 0 cities, which blocks adding customers. The owner asked for the safe restore command.
+- New `app/Console/Commands/RestoreEgyptGeography.php` (`php artisan geo:restore-egypt [--apply]`):
+  - Inserts the 27 official governorates and 14 shared starter cities (`company_id` NULL) from migration `2026_08_30_000096`, only when missing (by code or Arabic name).
+  - Never updates or deletes. Dry run by default; `--apply` writes inside one transaction. It prints the before, missing/inserted and after counts.
+  - Cities are checked explicitly, because a NULL `company_id` never collides in the MySQL unique index.
+- Test: `tests/Feature/RestoreEgyptGeographyLocalTest.php` on local MariaDB in a rolled-back transaction. It removes 26 unused official governorates and their cities, restores them, checks the kept row is unchanged, and checks a second run inserts 0. Result: 1 passed, 21 assertions. Local dry run before and after: 27/14, nothing missing. Pint passed.
