@@ -2170,3 +2170,10 @@ Verification actually run:
   - Order: 25 with 10→1 gives bonus 2 in Livewire state, total 300, net unit cost 11.1111.
   - Invoice: 30 with 12→2 gives bonus 4 (summary 34); 50 gives bonus 8, totals 600. No horizontal scroll.
   - No document was saved. `PurchaseInvoicePayNowLocalTest` 3/14 passed. The query budget was raised locally only for the check, then restored to 100.
+
+## 2026-12-01 — Trusted proxy config tracked in Git (deploy blocker)
+
+- The 1d666051 activation was rolled back by the server agent: guest `/pos` redirected to `http://…/login` instead of HTTPS.
+- Root cause (server agent): the live c5c8211e directory had an untracked local `config/trustedproxy.php` that trusts the Nginx proxy on 127.0.0.1. New releases cloned from Git lacked it, so `X-Forwarded-Proto` was ignored.
+- Added `config/trustedproxy.php`: `proxies => env('TRUSTED_PROXIES', '127.0.0.1')`. It's read by Laravel's TrustProxies middleware. It trusts only the local proxy, not `*`.
+- Verified locally against the dev server: with `X-Forwarded-Proto: https` the guest `/pos` Location is `https://3allaf.duckdns.org/login`; without the header it is `http://…`. Pint passed.
