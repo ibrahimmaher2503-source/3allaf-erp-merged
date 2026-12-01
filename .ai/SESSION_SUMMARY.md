@@ -2156,3 +2156,17 @@ Verification actually run:
   - Columns were narrowed so the row fits without horizontal scroll (scrollWidth = clientWidth = 993).
 - Verified in the local browser at 1440px with a supplier and product picked (no draft saved). `PurchaseInvoicePayNowLocalTest` 3/14 passed.
 - Pre-existing local finding: `/purchasing/invoices` returns 500 locally from the query budget (101 > 100, `APP_ENV=testing`, `QUERY_BUDGET=100`), with or without this change. The budget was raised to 400 in `.env` only for the check, then restored to 100.
+
+## 2026-12-01 — Quantity offer ("every X, Y free") on purchase lines
+
+- Owner request: make the supplier's quantity bonus clear in purchase orders and invoices. The owner chose "buy X get Y" over a per-unit discount.
+- New `resources/views/components/purchase-bonus-offer.blade.php`:
+  - Shows "عرض كمية — كل [X] وحدة، المورد بيدّي [Y] وحدة ببلاش" under each line that has a product.
+  - Fills the existing bonus field as floor(quantity / X) × Y whenever the quantity or offer changes.
+  - Shows "هتستلم: total (paid مدفوعة + bonus ببلاش)".
+  - UI only: no calculation, schema or core change. The saved document keeps `bonus_quantity` as before, and the offer itself isn't stored.
+- Added to `purchasing/partials/order-form.blade.php` and `purchasing/invoices.blade.php`. Bonus inputs got `data-line-bonus`. 7 new keys were added to ar and ar-EG (parity PASS).
+- Verified in the local browser at 1440px:
+  - Order: 25 with 10→1 gives bonus 2 in Livewire state, total 300, net unit cost 11.1111.
+  - Invoice: 30 with 12→2 gives bonus 4 (summary 34); 50 gives bonus 8, totals 600. No horizontal scroll.
+  - No document was saved. `PurchaseInvoicePayNowLocalTest` 3/14 passed. The query budget was raised locally only for the check, then restored to 100.

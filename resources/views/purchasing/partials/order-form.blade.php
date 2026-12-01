@@ -112,7 +112,7 @@
 
                     <div class="col-span-5 sm:col-span-3 xl:col-auto">
                         <label for="order-bonus-{{ $index }}" class="text-xs font-semibold">{{ __('Bonus (free)') }}</label>
-                        <input id="order-bonus-{{ $index }}" type="number" step="0.000001" min="0" wire:model.live.debounce.250ms="lineItems.{{ $index }}.bonus_quantity" title="{{ __('Free units from the supplier: they raise stock without raising the invoice total.') }}" class="mt-1 h-10 w-full rounded-lg border-zinc-300 text-sm dark:border-zinc-700 dark:bg-zinc-900" />
+                        <input id="order-bonus-{{ $index }}" data-line-bonus type="number" step="0.000001" min="0" wire:model.live.debounce.250ms="lineItems.{{ $index }}.bonus_quantity" title="{{ __('Free units from the supplier: they raise stock without raising the invoice total.') }}" class="mt-1 h-10 w-full rounded-lg border-zinc-300 text-sm dark:border-zinc-700 dark:bg-zinc-900" />
                         <flux:error name="lineItems.{{ $index }}.bonus_quantity" />
                     </div>
 
@@ -144,6 +144,9 @@
                             <flux:button type="button" size="xs" variant="ghost" icon="trash" class="text-rose-600" wire:click="removeLine({{ $index }})" />
                         @endif
                     </div>
+                    @if($selectedProduct)
+                        <x-purchase-bonus-offer class="xl:col-span-full" />
+                    @endif
                     @if($selectedProduct)
                         @php
                             $factor = (string) ($item['conversion_factor'] ?? '1');
