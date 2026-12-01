@@ -55,13 +55,15 @@
                     @endif
                     {{-- Owner-approved: keep the cash change as payment of the customer's old debt (oldest first). --}}
                     @if($selectedCustomer && $customerDebt !== null && bccomp((string) $customerDebt, '0', 2) > 0 && $mode !== 'credit')
-                        <div x-data="{ debt: {{ \Illuminate\Support\Js::from(number_format((float) $customerDebt, 2, '.', '')) }}, kept() { return Math.min(parseFloat(this.changeDue()) || 0, parseFloat(this.debt) || 0).toFixed(2) }, handBack() { return Math.max((parseFloat(this.changeDue()) || 0) - parseFloat(this.kept()), 0).toFixed(2) } }" x-cloak x-show="hasChange()" data-pos-change-to-debt>
+                        {{-- No inner x-data: $root must stay the payment form so the calculator sees the payment lines. --}}
+                        @php($oldDebt = number_format((float) $customerDebt, 2, '.', ''))
+                        <div x-cloak x-show="hasChange()" data-pos-change-to-debt data-old-debt="{{ $oldDebt }}">
                             <input type="hidden" name="apply_change_to_debt" value="0" data-apply-change-to-debt>
                             <button type="button" x-bind:disabled="submitting"
                                 x-on:click="const form = $el.closest('form'); form.querySelector('[data-apply-change-to-debt]').value = '1'; form.requestSubmit()"
                                 class="w-full rounded-lg border border-sky-300 bg-sky-100 px-3 py-2.5 text-start text-sm font-extrabold text-sky-950 hover:bg-sky-200 focus-visible:outline-2 focus-visible:outline-sky-500 disabled:opacity-60 dark:border-sky-700 dark:bg-sky-900/50 dark:text-sky-50 dark:hover:bg-sky-900">
-                                <span class="flex items-center justify-between gap-2"><span>{{ __('Keep the change as payment of the old debt and complete the sale') }}</span><strong class="shrink-0 tabular-nums" dir="ltr" x-text="kept() + ' ' + {{ \Illuminate\Support\Js::from($currency) }}"></strong></span>
-                                <span class="mt-1 block text-xs font-semibold opacity-80">{{ __('Old debt') }}: <span dir="ltr" x-text="debt"></span> · {{ __('Change to hand back') }}: <span dir="ltr" x-text="handBack()"></span></span>
+                                <span class="flex items-center justify-between gap-2"><span>{{ __('Keep the change as payment of the old debt and complete the sale') }}</span><strong class="shrink-0 tabular-nums" dir="ltr" x-text="Math.min(parseFloat(changeDue()) || 0, {{ $oldDebt }}).toFixed(2) + ' ' + {{ \Illuminate\Support\Js::from($currency) }}"></strong></span>
+                                <span class="mt-1 block text-xs font-semibold opacity-80">{{ __('Old debt') }}: <span dir="ltr">{{ $oldDebt }}</span> · {{ __('Change to hand back') }}: <span dir="ltr" x-text="Math.max((parseFloat(changeDue()) || 0) - {{ $oldDebt }}, 0).toFixed(2)"></span></span>
                             </button>
                         </div>
                     @endif

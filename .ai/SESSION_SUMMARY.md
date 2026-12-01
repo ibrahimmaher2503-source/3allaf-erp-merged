@@ -2122,3 +2122,11 @@ Verification actually run:
 - Tests:
   - `tests/Feature/PurchaseInvoicePayNowLocalTest.php` drives the real Livewire screen on local MariaDB inside a rolled-back transaction: 3 passed, 14 assertions (partial pay-now, unchanged approval without payment, failed payment rolls back approval).
   - Re-ran the overpayment local test (3/21), the supplier split unit test (5/10) and the opening-cost test (2/10): all passed. Pint, locale parity and `view:cache` passed.
+
+## 2026-12-01 — Fix: "خصم الفكة من المديونية القديمة" button never showed
+
+- Found by the server agent in an isolated verification copy: the change was 25 and the customer had debt, but the button stayed hidden.
+- Root cause: the button block had its own `x-data`. Inside it, `$root` resolved to that block, so `posPaymentCalculator` found no `[data-payment-part]` and saw change = 0.
+- Fix: removed the inner `x-data`. The debt is injected by Blade, and the expressions use the calculator's `changeDue()`/`hasChange()` in the form scope.
+- Verified with a temporary Alpine harness served by the local dev server, using the real `livewire.js` and `pos-payment-calculator.js`: the old markup stayed hidden; the fixed markup showed for change 25 (25 kept, 0 back) and for change 425 with debt 375 (375 kept, 50 back). The harness files were removed afterwards. `view:cache` passed.
+- Production governorates/cities are empty (count 0), which blocks adding customers. Not fixed yet; it needs an owner-approved idempotent restore command.
