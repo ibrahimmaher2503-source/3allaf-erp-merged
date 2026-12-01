@@ -2139,3 +2139,11 @@ Verification actually run:
   - Never updates or deletes. Dry run by default; `--apply` writes inside one transaction. It prints the before, missing/inserted and after counts.
   - Cities are checked explicitly, because a NULL `company_id` never collides in the MySQL unique index.
 - Test: `tests/Feature/RestoreEgyptGeographyLocalTest.php` on local MariaDB in a rolled-back transaction. It removes 26 unused official governorates and their cities, restores them, checks the kept row is unchanged, and checks a second run inserts 0. Result: 1 passed, 21 assertions. Local dry run before and after: 27/14, nothing missing. Pint passed.
+
+## 2026-12-01 — Purchase order line: product readable on desktop
+
+- Owner report: on desktop the product in a purchase order line looked tiny. At 1440px it got about 188px of a 996px line.
+- `resources/views/purchasing/partials/order-form.blade.php`:
+  - On xl the product takes a full row (about 965px). Its search field is 48px tall with 16px semibold text, and the code line under it is larger.
+  - The other fields sit on the row below. The column header row was removed, because every field keeps its own label. Mobile layout is unchanged.
+- Verified in the local browser at 1440px with supplier, branch, store and a product picked. `npm run build` passed. No order saved.

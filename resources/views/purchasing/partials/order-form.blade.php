@@ -81,26 +81,16 @@
         @endif
 
         <div class="max-h-[32rem] overflow-y-auto rounded-lg border border-border" data-order-lines-scroll>
-            <div class="sticky top-0 z-20 hidden grid-cols-[minmax(0,1fr)_7rem_5rem_5rem_7rem_6.5rem_5.5rem_7rem_2.5rem] gap-2 border-b border-border bg-zinc-100 px-2 py-1.5 text-[11px] font-semibold text-zinc-600 xl:grid dark:bg-zinc-800 dark:text-zinc-300" aria-hidden="true">
-                <span>{{ __('Product') }}</span>
-                <span>{{ __('Purchase unit') }}</span>
-                <span>{{ __('Quantity') }}</span>
-                <span>{{ __('Bonus (free)') }}</span>
-                <span>{{ __('Price per selected unit') }}</span>
-                <span>{{ __('Discount type') }}</span>
-                <span>{{ __('Discount') }}</span>
-                <span>{{ __('Line total') }}</span>
-                <span></span>
-            </div>
+            {{-- Each field carries its own label; the product takes a full row so its name stays readable on desktop. --}}
             <div class="space-y-1.5 p-1.5">
                 @foreach ($lineItems as $index => $item)
-                <div class="grid grid-cols-12 items-start gap-2 rounded-md bg-zinc-50 p-2 xl:grid-cols-[minmax(0,1fr)_7rem_5rem_5rem_7rem_6.5rem_5.5rem_7rem_2.5rem] dark:bg-zinc-800/40" data-product-line wire:key="order-line-{{ $index }}">
-                    <div class="col-span-12 min-w-0 xl:col-auto">
+                <div class="grid grid-cols-12 items-start gap-2 rounded-md bg-zinc-50 p-2 xl:grid-cols-[minmax(9rem,1fr)_6rem_6rem_8rem_7rem_6rem_8rem_2.5rem] dark:bg-zinc-800/40" data-product-line wire:key="order-line-{{ $index }}">
+                    <div class="col-span-12 min-w-0 xl:col-span-full [&_[data-product-label]]:text-sm [&_[data-product-search]]:h-12 [&_[data-product-search]]:text-base [&_[data-product-search]]:font-semibold">
                         @php
                             $selectedProduct = $products->firstWhere('id', (int) ($item['product_id'] ?? 0));
                         @endphp
                         <x-product-line-lookup wire:model.live="lineItems.{{ $index }}.product_id" :value="$item['product_id'] ?? ''" :display="$selectedProduct ? ((str_starts_with(app()->getLocale(), 'ar') ? $selectedProduct->name_ar : ($selectedProduct->name_en ?: $selectedProduct->name_ar)).' · '.$selectedProduct->item_code) : ''" :required="true" :purchasing="true" :supplier-id="$orderForm['supplier_id']" :supplier-only="$supplierProductsOnly" :disabled="blank($orderForm['supplier_id'])" x-on:product-selected="$wire.selectOrderProduct({{ $index }}, $event.detail.id)" />
-                        @if($selectedProduct)<p class="mt-0.5 truncate text-[10px] text-zinc-500">{{ __('Internal code') }}: {{ $selectedProduct->item_code }} · {{ __('Supplier code') }}: {{ $selectedProduct->productSuppliers->first()?->supplier_item_code ?: '—' }} · {{ __('Model') }}: {{ $selectedProduct->model_number ?: '—' }}</p>@endif
+                        @if($selectedProduct)<p class="mt-1 truncate text-xs text-zinc-600 dark:text-zinc-400">{{ __('Internal code') }}: {{ $selectedProduct->item_code }} · {{ __('Supplier code') }}: {{ $selectedProduct->productSuppliers->first()?->supplier_item_code ?: '—' }} · {{ __('Model') }}: {{ $selectedProduct->model_number ?: '—' }}</p>@endif
                     </div>
 
                     <div class="col-span-7 sm:col-span-3 xl:col-auto">
@@ -167,7 +157,7 @@
                                 $lineNet = (string) ($orderPreview['lines'][$index] ?? '0');
                                 $showNet = bccomp($stockPreview, '0', 6) > 0 && (bccomp($bonusPreview, '0', 6) > 0 || filled($item['discount_type'] ?? ''));
                             @endphp
-                            <p class="col-span-12 rounded-md bg-primary-soft p-2 text-xs text-text-primary xl:col-span-9" aria-live="polite">
+                            <p class="col-span-12 rounded-md bg-primary-soft p-2 text-xs text-text-primary xl:col-span-full" aria-live="polite">
                                 {{ __('Conversion factor') }}: {{ \App\Support\ProductQuantity::format($factor) }} · {{ __('Base quantity') }}: {{ \App\Support\ProductQuantity::format(bcmul($quantity, $factor, 6)) }} {{ $selectedProduct->baseProductUnit?->unit?->code }}
                                 @if(is_numeric($item['unit_cost'] ?? null)) · {{ __('Cost per base unit') }}: {{ number_format((float) $item['unit_cost'] / (float) $factor, 4) }} @endif
                                 @if($showNet) · <strong class="text-emerald-700 dark:text-emerald-400">{{ __('Stock in') }}: {{ \App\Support\ProductQuantity::format(bcmul($stockPreview, $factor, 6)) }} · {{ __('Net unit cost') }}: <span dir="ltr">{{ number_format((float) bcdiv($lineNet, bcmul($stockPreview, $factor, 6), 6), 4) }}</span></strong>@endif
