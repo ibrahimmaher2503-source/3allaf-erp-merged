@@ -2147,3 +2147,12 @@ Verification actually run:
   - On xl the product takes a full row (about 965px). Its search field is 48px tall with 16px semibold text, and the code line under it is larger.
   - The other fields sit on the row below. The column header row was removed, because every field keeps its own label. Mobile layout is unchanged.
 - Verified in the local browser at 1440px with supplier, branch, store and a product picked. `npm run build` passed. No order saved.
+
+## 2026-12-01 — Purchase invoice line: same readable product row
+
+- `resources/views/purchasing/invoices.blade.php` uses the same layout as the purchase order:
+  - On lg the product takes a full row (about 965px at 1440px), with a 48px search field, 16px semibold text and a visible "Product" label.
+  - The fields below show their own labels. The cost label is now "Purchase unit cost (tax-inclusive)". The sticky header row was removed, and inputs align at the bottom.
+  - Columns were narrowed so the row fits without horizontal scroll (scrollWidth = clientWidth = 993).
+- Verified in the local browser at 1440px with a supplier and product picked (no draft saved). `PurchaseInvoicePayNowLocalTest` 3/14 passed.
+- Pre-existing local finding: `/purchasing/invoices` returns 500 locally from the query budget (101 > 100, `APP_ENV=testing`, `QUERY_BUDGET=100`), with or without this change. The budget was raised to 400 in `.env` only for the check, then restored to 100.
