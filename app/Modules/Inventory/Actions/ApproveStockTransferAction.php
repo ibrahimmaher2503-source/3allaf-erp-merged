@@ -5,14 +5,13 @@ declare(strict_types=1);
 namespace App\Modules\Inventory\Actions;
 
 use App\Modules\Inventory\Models\StockTransfer;
-use App\Modules\Platform\Actions\ApproveRequest;
+use App\Modules\Platform\Actions\ApprovalRecordTransition;
 use App\Modules\Platform\Actions\RecordAuditEvent;
 use App\Modules\Platform\Enums\ApprovalState;
 use App\Modules\Platform\Models\ApprovalRecord;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
-use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 
 final class ApproveStockTransferAction
@@ -22,7 +21,8 @@ final class ApproveStockTransferAction
     /** @param array{source_store_id: int, destination_store_id: int, lines: array<int, array{product_id: int, quantity_requested: string, allocations?: array<int|string, string>}>, reason_code?: ?string, notes?: ?string, invoice_reference?: ?string}|null $reviewed */
     public function execute(int $id, ?array $reviewed = null, ?int $expectedVersion = null): StockTransfer
     {
-        Gate::authorize('transfers.approve');
+        // Owner decision 2026-12-02: approvals removed; whoever may send transfers finishes an older pending one.
+        Gate::authorize('transfers.submit');
 
         return DB::transaction(function () use ($id, $reviewed, $expectedVersion): StockTransfer {
             $transfer = StockTransfer::query()->with('lines')->lockForUpdate()->findOrFail($id);
@@ -40,11 +40,6 @@ final class ApproveStockTransferAction
                 ->where('approval_state', ApprovalState::Pending->value)
                 ->lockForUpdate()
                 ->first();
-            if ($approval === null) {
-                throw ValidationException::withMessages([
-                    'approval' => __('This transfer has no pending approval request. Submit it for approval before approving.'),
-                ]);
-            }
             if ($expectedVersion !== null && (int) $transfer->lock_version !== $expectedVersion) {
                 throw new InvalidArgumentException(__('The transfer changed during review. Reload the review before confirming.'));
             }
@@ -57,8 +52,10 @@ final class ApproveStockTransferAction
             }
             $before = $transfer->only(['status', 'lock_version']);
             $transfer->update(['status' => 'approved', 'approved_by' => Auth::id(), 'approved_at' => now(), 'lock_version' => $transfer->lock_version + 1]);
-            app(ApproveRequest::class)->execute($approval, $requestedVersion, decisionNote: __('Stock transfer approved.'));
-            app(RecordAuditEvent::class)->execute('inventory', 'approve_stock_transfer', $transfer, $before, $transfer->only(['status', 'approved_by', 'approved_at', 'lock_version']), storeId: $transfer->source_store_id, metadata: ['approval_record_id' => $approval->id]);
+            if ($approval !== null) {
+                app(ApprovalRecordTransition::class)->execute(record: $approval, state: ApprovalState::Approved, event: 'approval_approved', attributes: ['approver_id' => Auth::id(), 'decision_note' => __('Posted directly.'), 'decided_at' => now()]);
+            }
+            app(RecordAuditEvent::class)->execute('inventory', 'approve_stock_transfer', $transfer, $before, $transfer->only(['status', 'approved_by', 'approved_at', 'lock_version']), storeId: $transfer->source_store_id, metadata: ['approval_record_id' => $approval?->id, 'direct_post' => true]);
 
             return app(DispatchStockTransferAction::class)->dispatchApproved($transfer->id);
         });
