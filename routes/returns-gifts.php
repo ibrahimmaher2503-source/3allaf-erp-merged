@@ -105,7 +105,7 @@ Route::middleware('auth')->group(function (): void {
     Route::post('returns/{return}/submit', function (Request $request, int $return, RetailReturnAction $action) {
         try {
             // Owner decision 2026-12-02: approvals removed; submitting also approves, ready to complete.
-            $action->approve($request->user(), $action->submit($request->user(), RetailReturn::query()->findOrFail($return)), direct: true);
+            \Illuminate\Support\Facades\DB::transaction(fn () => $action->approve($request->user(), $action->submit($request->user(), RetailReturn::query()->findOrFail($return)), direct: true));
 
             return back()->with('success', __('Return approved. It can now be completed.'));
         } catch (Throwable $e) {
