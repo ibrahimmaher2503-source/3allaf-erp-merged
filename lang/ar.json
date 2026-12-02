@@ -7338,5 +7338,6 @@
     "Purchase invoice posted directly.": "تم ترحيل فاتورة الشراء مباشرة.",
     "Inventory movement saved and posted.": "تم حفظ الحركة وترحيلها للمخزون.",
     "Posted directly.": "تم الترحيل مباشرة.",
-    "Post": "ترحيل"
+    "Post": "ترحيل",
+    "Post this return to stock and the supplier account now?": "ترحيل المرتجع الآن للمخزون وحساب المورد؟"
 }

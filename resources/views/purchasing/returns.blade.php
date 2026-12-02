@@ -323,13 +323,22 @@ new #[Title('Supplier Returns')] class extends Component
                 ->findOrFail($this->selectedReturnId);
 
         try {
-            $return = $this->selectedReturnId === null
-                ? ($this->selectedInvoiceId === null
-                    ? $create->executeWithoutInvoice($this->selectedSupplierId, $this->selectedStoreId, $this->selectedReasonId, $this->returnLines, $this->createKey, $this->returnNotes)
-                    : $create->execute($this->selectedInvoiceId, $this->selectedReasonId, $this->returnLines, $this->createKey, $this->returnNotes, $this->selectedStoreId))
-                : $update->execute($this->selectedReturnId, $this->selectedReasonId, $this->returnLines, $existingReturn->lock_version, $this->returnNotes);
+            // Owner decision 2026-12-02: approvals removed; saving posts the supplier return in the same transaction.
+            $return = \Illuminate\Support\Facades\DB::transaction(function () use ($create, $update, $existingReturn): PurchaseReturn {
+                $saved = $this->selectedReturnId === null
+                    ? ($this->selectedInvoiceId === null
+                        ? $create->executeWithoutInvoice($this->selectedSupplierId, $this->selectedStoreId, $this->selectedReasonId, $this->returnLines, $this->createKey, $this->returnNotes)
+                        : $create->execute($this->selectedInvoiceId, $this->selectedReasonId, $this->returnLines, $this->createKey, $this->returnNotes, $this->selectedStoreId))
+                    : $update->execute($this->selectedReturnId, $this->selectedReasonId, $this->returnLines, $existingReturn->lock_version, $this->returnNotes);
+                if ($saved->status === 'approved') {
+                    return $saved;
+                }
+                $submitted = $saved->status === 'draft' ? app(SubmitPurchaseReturnAction::class)->execute($saved->id, $saved->fresh()->lock_version) : $saved;
+
+                return app(ApprovePurchaseReturnAction::class)->execute($submitted->id, $submitted->fresh()->lock_version, direct: true);
+            });
             $this->showFormModal = false;
-            Flux::toast(__('Supplier return saved as draft.'), variant: 'success');
+            Flux::toast(__('Supplier return approved and stock cost reversed.'), variant: 'success');
             $this->dispatch('supplier-return-created', id: $return->id);
             if ($this->isCreatePage) {
                 $this->redirectRoute('purchasing.returns.show', ['return' => $return->id]);
@@ -348,8 +357,11 @@ new #[Title('Supplier Returns')] class extends Component
             ->whereIn('store_id', Store::query()->visibleTo($actor)->select('id'))
             ->findOrFail($id);
         try {
-            $action->execute($return->id, $return->lock_version);
-            Flux::toast(__('Supplier return submitted for approval.'), variant: 'success');
+            \Illuminate\Support\Facades\DB::transaction(function () use ($action, $return): void {
+                $submitted = $action->execute($return->id, $return->lock_version);
+                app(ApprovePurchaseReturnAction::class)->execute($submitted->id, $submitted->fresh()->lock_version, direct: true);
+            });
+            Flux::toast(__('Supplier return approved and stock cost reversed.'), variant: 'success');
         } catch (Throwable $exception) {
             Flux::toast(\App\Support\UserSafeError::message($exception), variant: 'danger');
         }
@@ -357,14 +369,14 @@ new #[Title('Supplier Returns')] class extends Component
 
     public function approveReturn(int $id, ApprovePurchaseReturnAction $action): void
     {
-        Gate::authorize('purchase_returns.approve');
+        Gate::authorize('purchase_returns.create');
         $actor = Auth::user();
         abort_unless($actor instanceof User, 403);
         $return = PurchaseReturn::query()
             ->whereIn('store_id', Store::query()->visibleTo($actor)->select('id'))
             ->findOrFail($id);
         try {
-            $action->execute($return->id, $return->lock_version);
+            $action->execute($return->id, $return->lock_version, direct: true);
             Flux::toast(__('Supplier return approved and stock cost reversed.'), variant: 'success');
         } catch (Throwable $exception) {
             Flux::toast(\App\Support\UserSafeError::message($exception), variant: 'danger');
@@ -532,14 +544,14 @@ new #[Title('Supplier Returns')] class extends Component
                             @if ($return->status === 'draft')
                                 @can('purchase_returns.edit')
                                     <x-actions.button semantic="edit" :label="__('Edit')" wire:click="editDraft({{ $return->id }})">{{ __('Edit') }}</x-actions.button>
-                                    <flux:button size="sm" variant="subtle" wire:click="submitReturn({{ $return->id }})">{{ __('Submit') }}</flux:button>
+                                    <flux:button size="sm" variant="primary" wire:click="submitReturn({{ $return->id }})" wire:confirm="{{ __('Post this return to stock and the supplier account now?') }}">{{ __('Post') }}</flux:button>
                                 @endcan
                                 @can('purchase_returns.cancel')
                                     <flux:button size="sm" variant="subtle" wire:click="openTransitionModal({{ $return->id }}, 'cancel')">{{ __('Cancel') }}</flux:button>
                                 @endcan
                             @elseif ($return->status === 'submitted')
-                                @can('purchase_returns.approve')
-                                    <x-actions.button semantic="approve" :label="__('Approve')" wire:click="approveReturn({{ $return->id }})">{{ __('Approve') }}</x-actions.button>
+                                @can('purchase_returns.create')
+                                    <x-actions.button semantic="approve" :label="__('Post')" wire:click="approveReturn({{ $return->id }})">{{ __('Post') }}</x-actions.button>
                                 @endcan
                                 @can('purchase_returns.reject')
                                     <x-actions.button semantic="reject" :label="__('Reject')" wire:click="openTransitionModal({{ $return->id }}, 'reject')">{{ __('Reject') }}</x-actions.button>
@@ -588,7 +600,7 @@ new #[Title('Supplier Returns')] class extends Component
 
     @if ($showFormModal)
         <flux:modal wire:model.self="showFormModal" class="md:w-[min(96vw,900px)]">
-            <form wire:submit="saveDraft" class="space-y-5" data-product-line-editor>
+            <form wire:submit="saveDraft" wire:confirm="{{ __('Post this return to stock and the supplier account now?') }}" class="space-y-5" data-product-line-editor>
                 <flux:heading size="lg">{{ __('New supplier return draft') }}</flux:heading>
                 @unless($hasReasonCatalog)<flux:callout variant="danger" icon="exclamation-triangle">{{ __('No active supplier return reasons are configured yet. Add a reason in Return settings before saving.') }}</flux:callout>@endunless
                 <flux:callout variant="warning" icon="shield-check">{{ $selectedInvoiceId ? 'تكلفة الوحدة من فاتورة الشراء الأصلية.' : 'تكلفة الوحدة محفوظة من بطاقة الصنف عند إنشاء المسودة.' }}</flux:callout>
@@ -645,7 +657,7 @@ new #[Title('Supplier Returns')] class extends Component
                 @endif
                 <div class="flex justify-end gap-2">
                     <flux:button type="button" variant="subtle" wire:click="$set('showFormModal', false)">{{ __('Cancel') }}</flux:button>
-                    <flux:button type="submit" variant="primary" :disabled="$returnLines === []">{{ __('Save draft') }}</flux:button>
+                    <flux:button type="submit" variant="primary" :disabled="$returnLines === []" wire:loading.attr="disabled" wire:target="saveDraft">{{ __('Save and post') }}</flux:button>
                 </div>
             </form>
         </flux:modal>
