@@ -90,7 +90,6 @@ new #[Title('Product Import')] class extends Component
 
     public function approve(StageProductImportAction $action): void
     {
-        Gate::authorize('products_categories_brands.approve');
         $batch = ProductImportBatch::query()->findOrFail($this->selectedBatchId);
 
         try {
@@ -334,14 +333,14 @@ new #[Title('Product Import')] class extends Component
                     @if (in_array($selectedBatch->status, ['staging', 'mapping_required', 'ready_for_review'], true))
                         <x-actions.button semantic="cancel" :label="__('Cancel batch')" variant="danger" wire:click="cancelBatch" wire:loading.attr="disabled" wire:target="cancelBatch">{{ __('Cancel batch') }}</x-actions.button>
                     @endif
-                    @can('products_categories_brands.approve')
+                    @if ($selectedBatch->created_by === auth()->id() || auth()->user()->can('products_categories_brands.approve'))
                         <flux:button variant="primary" wire:click="approve" wire:loading.attr="disabled" wire:target="approve" :disabled="$selectedBatch->status !== 'ready_for_review' || $selectedBatch->valid_rows < 1" data-guide="import-approve-button"><span wire:loading.remove wire:target="approve">{{ __('Approve valid rows') }}</span><span wire:loading wire:target="approve">{{ __('Approving...') }}</span></flux:button>
-                    @endcan
+                    @endif
                 </div>
             </div>
 
             @cannot('products_categories_brands.approve')
-                @if ($selectedBatch->status === 'ready_for_review')
+                @if ($selectedBatch->status === 'ready_for_review' && $selectedBatch->created_by !== auth()->id())
                     <flux:callout variant="info" icon="lock-closed">{{ __('This batch is ready for review, but approval requires an authorized catalog approver.') }}</flux:callout>
                 @endif
             @endcannot
