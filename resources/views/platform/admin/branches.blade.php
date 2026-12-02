@@ -219,7 +219,7 @@ new #[Title('Branch Management')] class extends Component
         try {
             $branch = Branch::visibleTo(auth()->user())->findOrFail($id);
             $approvalAction->request('branch_delete', $branch->id, ['deleted' => true], $branch->getAttributes(), $branch->id);
-            Flux::toast(variant: 'success', text: auth()->user()?->canBypassApproval() ? __('Super Admin action completed without separate approval.') : __('Branch deletion submitted for independent approval.'));
+            Flux::toast(variant: 'success', text: __('Change applied.'));
         } catch (Exception $e) {
             Flux::toast(variant: 'danger', text: $this->branchErrorMessage($e));
         }

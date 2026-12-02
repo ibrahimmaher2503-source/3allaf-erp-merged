@@ -4,6 +4,7 @@ namespace App\Modules\Platform\Actions;
 
 use App\Models\User;
 use App\Modules\Platform\Data\ApprovalRequestData;
+use App\Modules\Platform\Enums\ApprovalState;
 use App\Modules\Platform\Models\ApprovalRecord;
 use App\Modules\Platform\Models\Branch;
 use App\Modules\Platform\Models\CashDrawer;
@@ -110,16 +111,15 @@ final class PlatformSettingsApprovalAction
             decisionPermission: 'company_settings.approve',
         ));
 
-        if ($requester instanceof User && $requester->canBypassApproval()) {
-            $this->approve($approval);
-        }
+        // Owner decision 2026-12-02: approvals removed; whoever may request the change applies it immediately.
+        $this->approve($approval, direct: true);
 
         return $approval->fresh();
     }
 
-    public function approve(ApprovalRecord $record): void
+    public function approve(ApprovalRecord $record, bool $direct = false): void
     {
-        DB::transaction(function () use ($record): void {
+        DB::transaction(function () use ($record, $direct): void {
             $record = ApprovalRecord::query()->lockForUpdate()->findOrFail($record->id);
             $context = $record->limit_context ?? [];
             $resource = (string) ($context['resource'] ?? '');
@@ -134,7 +134,16 @@ final class PlatformSettingsApprovalAction
                 // row are locked, immediately before the approval transition.
                 app(SaveStoreAction::class)->assertStoreDependencyFree($id, 'archive', true);
             }
-            $approved = app(ApproveRequest::class)->execute($record, $record->source_version, $record->source_hash, __('Platform master change approved.'));
+            $approved = $direct
+                ? app(ApprovalRecordTransition::class)->execute(
+                    record: $record,
+                    state: ApprovalState::Approved,
+                    event: 'approval_approved',
+                    attributes: ['approver_id' => auth()->id(), 'decision_note' => __('Posted directly.'), 'decided_at' => now()],
+                    expectedSourceVersion: $record->source_version,
+                    expectedSourceHash: $record->source_hash,
+                )
+                : app(ApproveRequest::class)->execute($record, $record->source_version, $record->source_hash, __('Platform master change approved.'));
             $id = isset($context['id']) && $context['id'] !== null ? (int) $context['id'] : null;
             $proposed = is_array($context['proposed'] ?? null) ? $context['proposed'] : [];
 

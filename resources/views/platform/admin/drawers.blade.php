@@ -221,7 +221,7 @@ new #[Title('Cash Drawer Masters')] class extends Component
                 $drawer->store_id,
                 expectedLockVersion: $lockVersion,
             );
-            Flux::toast(variant: 'success', text: auth()->user()?->canBypassApproval() ? __('Super Admin action completed without separate approval.') : __('Cash drawer deletion submitted for independent approval.'));
+            Flux::toast(variant: 'success', text: __('Change applied.'));
         } catch (ValidationException $e) {
             if (! $this->handleDrawerVersionConflict($e)) {
                 Flux::toast(variant: 'danger', text: UserSafeError::message($e));

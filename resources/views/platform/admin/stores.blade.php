@@ -250,7 +250,7 @@ new #[Title('Store & Inventory Mapping Masters')] class extends Component
             $storeAction->assertStoreDependencyFree($store->id, 'archive', false);
             $approvalAction->request('store_archive', $store->id, ['status' => 'inactive'], $store->getAttributes(), $store->branch_id, $store->id);
             $this->showArchiveModal = false;
-            Flux::toast(variant: 'success', text: auth()->user()?->canBypassApproval() ? __('Super Admin action completed without separate approval.') : __('Archive request submitted for independent approval.'));
+            Flux::toast(variant: 'success', text: __('Change applied.'));
         } catch (Exception $e) {
             Flux::toast(variant: 'danger', text: \App\Support\UserSafeError::message($e));
         }
@@ -739,7 +739,7 @@ new #[Title('Store & Inventory Mapping Masters')] class extends Component
 
         <flux:callout icon="archive-box" variant="warning">
             <strong>{{ __('History is preserved.') }}</strong>
-            {{ __('After independent approval, this location will remain in the system and be marked Inactive / Archived. It will not be hard-deleted.') }}
+            {{ __('This location will remain in the system and be marked Inactive / Archived. It will not be hard-deleted.') }}
         </flux:callout>
         <flux:callout icon="exclamation-triangle" variant="warning">
             {{ __('Archive and delete are dependency-checked. Inventory, stock movements, transactions, POS links, open counts, transfers, drawers, and historical references can block the action; the exact dependency category is shown in the error.') }}

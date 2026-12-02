@@ -7344,5 +7344,7 @@
     "Adjustments are applied immediately and recorded in the approval history.": "التسويات بتتطبق فوراً وبتتسجل في سجل الاعتمادات.",
     "Apply immediately": "تطبيق فوراً",
     "Activate price": "تفعيل السعر",
-    "Activate this price now (or on its effective date)?": "تفعيل السعر ده دلوقتي (أو من تاريخ سريانه)؟"
+    "Activate this price now (or on its effective date)?": "تفعيل السعر ده دلوقتي (أو من تاريخ سريانه)؟",
+    "Change applied.": "تم تطبيق التعديل.",
+    "This location will remain in the system and be marked Inactive / Archived. It will not be hard-deleted.": "الموقع ده هيفضل في السيستم وهيتعلّم غير نشط / مؤرشف، ومش هيتمسح نهائياً."
 }
