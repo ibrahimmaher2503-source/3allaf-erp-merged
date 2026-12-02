@@ -104,16 +104,17 @@ Route::middleware('auth')->group(function (): void {
 
     Route::post('returns/{return}/submit', function (Request $request, int $return, RetailReturnAction $action) {
         try {
-            $action->submit($request->user(), RetailReturn::query()->findOrFail($return));
+            // Owner decision 2026-12-02: approvals removed; submitting also approves, ready to complete.
+            $action->approve($request->user(), $action->submit($request->user(), RetailReturn::query()->findOrFail($return)), direct: true);
 
-            return back()->with('success', __('Return submitted for approval.'));
+            return back()->with('success', __('Return approved. It can now be completed.'));
         } catch (Throwable $e) {
             return back()->withErrors(['return' => UserSafeError::message($e)]);
         }
     })->whereNumber('return')->name('returns.submit');
     Route::post('returns/{return}/approve', function (Request $request, int $return, RetailReturnAction $action) {
         try {
-            $action->approve($request->user(), RetailReturn::query()->findOrFail($return));
+            $action->approve($request->user(), RetailReturn::query()->findOrFail($return), direct: true);
 
             return back()->with('success', __('Return approved. It can now be completed.'));
         } catch (Throwable $e) {
@@ -134,7 +135,7 @@ Route::middleware('auth')->group(function (): void {
         try {
             $validated = $request->validate(['idempotency_key' => ['nullable', 'string', 'max:190'], 'payment_method_id' => ['nullable', 'integer'], 'original_payment_id' => ['nullable', 'integer'], 'allocations' => ['nullable', 'array', 'max:12'], 'allocations.*.original_payment_id' => ['nullable', 'integer'], 'allocations.*.method_id' => ['nullable', 'integer'], 'allocations.*.amount' => ['required_with:allocations', 'numeric', 'gt:0'], 'allocations.*.safe_reference' => ['nullable', 'string', 'max:190']]);
             $document = RetailReturn::query()->findOrFail($return);
-            $action->complete($request->user(), $document, (string) ($validated['idempotency_key'] ?? 'return-complete:'.$document->id), isset($validated['payment_method_id']) ? (int) $validated['payment_method_id'] : null, isset($validated['original_payment_id']) ? (int) $validated['original_payment_id'] : null, $validated['allocations'] ?? []);
+            $action->complete($request->user(), $document, (string) ($validated['idempotency_key'] ?? 'return-complete:'.$document->id), isset($validated['payment_method_id']) ? (int) $validated['payment_method_id'] : null, isset($validated['original_payment_id']) ? (int) $validated['original_payment_id'] : null, $validated['allocations'] ?? [], direct: true);
 
             return back()->with('success', __('Return completed and settlement recorded.'));
         } catch (Throwable $e) {

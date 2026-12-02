@@ -22,6 +22,7 @@ use App\Support\UserSafeError;
 use Illuminate\Contracts\View\View;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Str;
 use Livewire\Attributes\On;
@@ -498,19 +499,21 @@ final class RefundWizard extends Component
             }
             /** @var User $actor */
             $actor = auth()->user();
-            $document = $action->create($actor, [
-                'source_sale_id' => $sale->id,
-                'source_gift_receipt_id' => $this->giftReceiptId,
-                'settlement_type' => $this->refundMethod,
-                'reason' => $this->reasonNote === '' ? $this->reason : $this->reason.' — '.trim($this->reasonNote),
-                'lines' => $this->selectedLines(),
-            ], $this->idempotencyKey);
-            $document = $action->submit($actor, $document);
+            // Owner decision 2026-12-02: approvals removed; the cashier completes the refund immediately,
+            // all in one transaction so a failed payout leaves no half-finished refund behind.
+            $document = DB::transaction(function () use ($action, $actor, $sale): RetailReturn {
+                $document = $action->create($actor, [
+                    'source_sale_id' => $sale->id,
+                    'source_gift_receipt_id' => $this->giftReceiptId,
+                    'settlement_type' => $this->refundMethod,
+                    'reason' => $this->reasonNote === '' ? $this->reason : $this->reason.' — '.trim($this->reasonNote),
+                    'lines' => $this->selectedLines(),
+                ], $this->idempotencyKey);
+                $document = $action->submit($actor, $document);
+                $document = $action->approve($actor, $document, direct: true);
 
-            if ($actor->canBypassApproval() && Gate::forUser($actor)->allows('returns.approve') && Gate::forUser($actor)->allows('returns.complete')) {
-                $document = $action->approve($actor, $document);
-                $document = $action->complete($actor, $document, $this->idempotencyKey.':complete', allocations: $this->refundMethod === 'gift_card' ? [] : $this->allocations);
-            }
+                return $action->complete($actor, $document, $this->idempotencyKey.':complete', allocations: $this->refundMethod === 'gift_card' ? [] : $this->allocations, direct: true);
+            });
 
             $this->resultReturnId = (int) $document->id;
             $this->resultStatus = (string) $document->status;
