@@ -15,13 +15,17 @@ use Illuminate\Validation\ValidationException;
 
 final class ApproveAssetEventAction
 {
-    public function execute(User $user, AssetEvent $event): void
+    /**
+     * With `$direct` (owner decision 2026-12-02, approvals removed) the user who records the event applies it at
+     * once: the create permission authorizes it and there is no requester/approver separation.
+     */
+    public function execute(User $user, AssetEvent $event, bool $direct = false): void
     {
-        Gate::forUser($user)->authorize('rental_assets.approve');
-        DB::transaction(function () use ($user, $event): void {
+        Gate::forUser($user)->authorize($direct ? 'rental_assets.create' : 'rental_assets.approve');
+        DB::transaction(function () use ($user, $event, $direct): void {
             $lockedEvent = AssetEvent::query()->whereKey($event->id)->lockForUpdate()->firstOrFail();
             $approval = $lockedEvent->approvalRecord()->lockForUpdate()->firstOrFail();
-            if ($approval->requester_id === $user->id && ! $user->canBypassApproval()) {
+            if (! $direct && $approval->requester_id === $user->id && ! $user->canBypassApproval()) {
                 throw ValidationException::withMessages(['approval' => __('The requester and approver must be different users.')]);
             }
             if ($approval->approval_state !== ApprovalState::Pending || $lockedEvent->status !== 'submitted') {
@@ -30,7 +34,7 @@ final class ApproveAssetEventAction
             $asset = RentalAsset::query()->whereKey($lockedEvent->asset_id)->lockForUpdate()->firstOrFail();
             abort_unless(RentalAsset::query()->visibleTo($user)->whereKey($asset->id)->exists(), 403);
             $before = $asset->only(['status', 'condition']);
-            $approval->transitionTo(ApprovalState::Approved, ['approver_id' => $user->id, 'decided_at' => now(), 'decision_note' => 'Approved asset event.']);
+            $approval->transitionTo(ApprovalState::Approved, ['approver_id' => $user->id, 'decided_at' => now(), 'decision_note' => $direct ? __('Posted directly.') : 'Approved asset event.']);
             $lockedEvent->transition(['status' => 'approved', 'lock_version' => $lockedEvent->lock_version + 1]);
             if ($lockedEvent->event_type !== 'depreciation' && $lockedEvent->resulting_status !== null) {
                 $asset->mutate(['status' => $lockedEvent->resulting_status, 'updated_by' => $user->id, 'lock_version' => $asset->lock_version + 1]);
