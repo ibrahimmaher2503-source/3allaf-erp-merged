@@ -7335,5 +7335,8 @@
     "Saving posts the invoice immediately: stock increases and the amount is added to the supplier account.": "الحفظ بيرحّل الفاتورة فوراً: المخزون بيزيد والمبلغ بيتضاف على حساب المورد.",
     "Purchase invoice saved and posted to stock.": "تم حفظ فاتورة الشراء وترحيلها للمخزون.",
     "Purchase invoice posted and the supplier payment recorded.": "تم ترحيل فاتورة الشراء وتسجيل دفعة المورد.",
-    "Purchase invoice posted directly.": "تم ترحيل فاتورة الشراء مباشرة."
+    "Purchase invoice posted directly.": "تم ترحيل فاتورة الشراء مباشرة.",
+    "Inventory movement saved and posted.": "تم حفظ الحركة وترحيلها للمخزون.",
+    "Posted directly.": "تم الترحيل مباشرة.",
+    "Post": "ترحيل"
 }

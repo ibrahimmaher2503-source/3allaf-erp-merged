@@ -625,7 +625,7 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
         try {
             $action->execute($adjustment->id);
 
-            return back()->with('success', __('Adjustment submitted in Local Demo.'));
+            return back()->with('success', __('Adjustment approved and movement posted.'));
         } catch (Throwable $exception) {
             if ($exception instanceof AuthorizationException) {
                 throw $exception;
@@ -639,7 +639,7 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
 
     $router->post('inventory/adjustments/{adjustment}/approve', function (InventoryAdjustment $adjustment, ApproveInventoryAdjustmentAction $action) {
         try {
-            $action->execute($adjustment->id);
+            $action->execute($adjustment->id, direct: true);
 
             return back()->with('success', __('Adjustment approved and movement posted.'));
         } catch (AuthorizationException $exception) {
@@ -651,7 +651,7 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
 
             return back()->with('error', __('Inventory operation failed. Please review the record and try again.'));
         }
-    })->whereNumber('adjustment')->middleware('can:inventory_stock_card.approve')->name('inventory.adjustments.approve');
+    })->whereNumber('adjustment')->middleware('can:inventory_stock_card.create')->name('inventory.adjustments.approve');
 
     $router->post('inventory/documents/{documentType}', function (string $documentType, SaveInventoryAdjustmentAction $action) {
         $validated = request()->validate([
@@ -665,9 +665,10 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
             'lines.*.unit_cost' => ['nullable', 'numeric', 'min:0'],
         ]);
         try {
-            $document = $action->execute([...$validated, 'adjustment_type' => $documentType], $validated['lines']);
+            // Owner decision 2026-12-02: approvals removed; saving posts the movement immediately.
+            $document = DB::transaction(fn () => app(ApproveInventoryAdjustmentAction::class)->execute($action->execute([...$validated, 'adjustment_type' => $documentType], $validated['lines'])->id, direct: true));
 
-            return redirect()->route('inventory.adjustments.edit', $document)->with('success', __('Inventory movement saved as draft.'));
+            return redirect()->route('inventory.adjustments.edit', $document)->with('success', __('Inventory movement saved and posted.'));
         } catch (AuthorizationException|ValidationException $exception) {
             throw $exception;
         } catch (InvalidArgumentException $exception) {
@@ -678,9 +679,9 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
     $router->post('inventory/adjustments', function (SaveInventoryAdjustmentAction $action) {
         $validated = request()->validate(['store_id' => ['required', 'integer'], 'adjustment_type' => ['required', 'in:entry,exit,exchange,adjustment'], 'reason_code' => ['required', 'in:opening_stock,opening_inventory,count_variance,reversal,opened_bag,weight_loss,damage,moisture,scale_variance,entry_error'], 'reason_notes' => ['nullable', 'string', 'max:1000'], 'allow_negative' => ['nullable', 'boolean'], 'lines' => ['required', 'array', 'min:1'], 'lines.*.product_id' => ['required', 'integer'], 'lines.*.quantity_delta' => ['required', 'decimal:0,6', 'not_in:0'], 'lines.*.unit_cost' => ['nullable', 'numeric', 'min:0']]);
         try {
-            $document = $action->execute($validated, $validated['lines']);
+            $document = DB::transaction(fn () => app(ApproveInventoryAdjustmentAction::class)->execute($action->execute($validated, $validated['lines'])->id, direct: true));
 
-            return redirect()->route('inventory.adjustments.edit', $document)->with('success', __('Inventory movement saved as draft.'));
+            return redirect()->route('inventory.adjustments.edit', $document)->with('success', __('Inventory movement saved and posted.'));
         } catch (AuthorizationException $exception) {
             throw $exception;
         } catch (InvalidArgumentException $exception) {
@@ -695,9 +696,9 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
     $router->post('inventory/adjustments/{adjustment}', function (InventoryAdjustment $adjustment, SaveInventoryAdjustmentAction $action) {
         $validated = request()->validate(['store_id' => ['required', 'integer'], 'adjustment_type' => ['required', 'in:entry,exit,exchange,adjustment'], 'reason_code' => ['required', 'in:opening_stock,opening_inventory,count_variance,reversal,opened_bag,weight_loss,damage,moisture,scale_variance,entry_error'], 'reason_notes' => ['nullable', 'string', 'max:1000'], 'allow_negative' => ['nullable', 'boolean'], 'lines' => ['required', 'array', 'min:1'], 'lines.*.product_id' => ['required', 'integer'], 'lines.*.quantity_delta' => ['required', 'decimal:0,6', 'not_in:0'], 'lines.*.unit_cost' => ['nullable', 'numeric', 'min:0']]);
         try {
-            $document = $action->execute($validated, $validated['lines'], $adjustment->id, $adjustment->lock_version);
+            $document = DB::transaction(fn () => app(ApproveInventoryAdjustmentAction::class)->execute($action->execute($validated, $validated['lines'], $adjustment->id, $adjustment->lock_version)->id, direct: true));
 
-            return redirect()->route('inventory.adjustments.edit', $document)->with('success', __('Inventory movement draft updated.'));
+            return redirect()->route('inventory.adjustments.edit', $document)->with('success', __('Inventory movement saved and posted.'));
         } catch (AuthorizationException $exception) {
             throw $exception;
         } catch (Throwable $exception) {
