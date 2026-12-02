@@ -867,7 +867,7 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         // or variance figure (docs/32 §15 redaction).
         $request->session()->forget('pos.shift.close_token.'.$shift->getKey().'.'.$shift->getAttribute('recount_count'));
 
-        return redirect()->route('pos.shift')->with('success', __('Count submitted for review.'))->with('shift_close_print_shift_id', $shift->getKey());
+        return redirect()->route('pos.shift')->with('success', __('Shift closed.'))->with('shift_close_print_shift_id', $shift->getKey());
     })->middleware('can:shifts_cash_movements.submit')->name('pos.shift.blind-close');
 
     Route::get('pos/shift-variance', function (Request $request) {
