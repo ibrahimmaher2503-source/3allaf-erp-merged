@@ -17,20 +17,25 @@ use Illuminate\Validation\ValidationException;
 
 final class ApprovePriceProposalAction
 {
-    public function execute(PriceVersion $version): PriceVersion
+    /**
+     * With `$direct` (owner decision 2026-12-02, approvals removed) whoever may submit price proposals activates
+     * the version at once (or on its future effective date), with no proposer/approver separation.
+     */
+    public function execute(PriceVersion $version, bool $direct = false): PriceVersion
     {
         /** @var User $approver */
         $approver = Auth::user() ?? throw new \LogicException('An authenticated pricing approver is required.');
-        Gate::forUser($approver)->authorize('pricing_labels.approve');
+        $ability = $direct ? 'pricing_labels.submit' : 'pricing_labels.approve';
+        Gate::forUser($approver)->authorize($ability);
 
-        return DB::transaction(function () use ($version, $approver): PriceVersion {
+        return DB::transaction(function () use ($version, $approver, $direct, $ability): PriceVersion {
             $version = PriceVersion::query()->lockForUpdate()->with(['lines', 'approvalRecord'])->findOrFail($version->id);
             if ($version->state !== PriceVersionState::Submitted || $version->approvalRecord === null) {
                 throw ValidationException::withMessages(['state' => __('Only a submitted proposal with a pending approval can be approved.')]);
             }
             /** @var ApprovalRecord $approvalRecord */
             $approvalRecord = $version->approvalRecord;
-            if ($approvalRecord->requester_id === $approver->id && ! $approver->canBypassApproval()) {
+            if (! $direct && $approvalRecord->requester_id === $approver->id && ! $approver->canBypassApproval()) {
                 throw ValidationException::withMessages(['approval' => __('The proposer cannot approve the same price version.')]);
             }
             /** @var PriceLine $line */
@@ -41,10 +46,10 @@ final class ApprovePriceProposalAction
                 record: $approvalRecord,
                 state: ApprovalState::Approved,
                 event: 'price_approval_approved',
-                attributes: ['approver_id' => $approver->id, 'decided_at' => now(), 'decision_note' => __('Approved for the configured Local/Dev pricing workflow.')],
+                attributes: ['approver_id' => $approver->id, 'decided_at' => now(), 'decision_note' => $direct ? __('Posted directly.') : __('Approved for the configured Local/Dev pricing workflow.')],
                 expectedSourceVersion: (string) $version->lock_version,
                 expectedSourceHash: $version->source_hash,
-                authorize: fn ($record): mixed => Gate::forUser($approver)->authorize('pricing_labels.approve'),
+                authorize: fn ($record): mixed => Gate::forUser($approver)->authorize($ability),
             );
 
             $activeNow = $version->effective_from === null || $version->effective_from->lte(now());

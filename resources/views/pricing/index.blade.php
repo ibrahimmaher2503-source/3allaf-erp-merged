@@ -231,17 +231,19 @@ new #[Title('Pricing Workspace')] class extends Component
 
     public function submitProposal(int $versionId): void
     {
-        app(SubmitPriceProposalAction::class)->execute($this->scopedVersion($versionId));
-        session()->flash('status', __('Price proposal submitted for approval.'));
+        $this->approveProposal($versionId, submit: true);
     }
 
-    public function approveProposal(int $versionId): void
+    public function approveProposal(int $versionId, bool $submit = false): void
     {
         $this->resetErrorBag('approval');
         session()->forget('status');
 
         try {
-            app(ApprovePriceProposalAction::class)->execute($this->scopedVersion($versionId));
+            // Owner decision 2026-12-02: approvals removed; submitting (or finishing an older submitted proposal) activates it.
+            $submit
+                ? app(SubmitPriceProposalAction::class)->execute($this->scopedVersion($versionId))
+                : app(ApprovePriceProposalAction::class)->execute($this->scopedVersion($versionId), direct: true);
             session()->flash('status', __('Price version approved and effective where its date allows.'));
         } catch (AuthorizationException) {
             $this->addError('approval', __('Unable to complete the request. Please review the data and try again.'));
@@ -445,16 +447,14 @@ new #[Title('Pricing Workspace')] class extends Component
                             <td data-label="{{ __('State') }}"><x-status.badge :status="$version->state->value" /><div class="mt-1 text-xs text-text-muted">{{ $version->approvalRecord ? __('Approval') . ': ' . UiLabel::status($version->approvalRecord->approval_state->value) : __('No approval yet') }}</div><p class="mt-2 max-w-xs text-xs text-text-muted">{{ $priceStateHelp[$version->state->value] ?? '' }}</p></td>
                             <td data-label="{{ __('Actions') }}" class="space-y-2">
                                 @can('pricing_labels.view')<x-actions.button semantic="history" :label="__('Compare history')" wire:click="openDiff({{ $version->id }})">{{ __('Compare history') }}</x-actions.button>@endcan
-                                @can('pricing_labels.submit') @if ($version->state === PriceVersionState::Draft)<flux:button size="sm" wire:click="submitProposal({{ $version->id }})">{{ __('Submit') }}</flux:button>@endif @endcan
-                                @can('pricing_labels.approve') @if ($version->state === PriceVersionState::Submitted)
-                                    @if ($version->approvalRecord?->requester_id === $user->id && ! $user->canBypassApproval())
-                                        <flux:callout variant="warning" class="text-xs">{{ __('The proposer cannot approve the same price version.') }} {{ __('A requester cannot reject their own request.') }}</flux:callout>
-                                    @else
-                                        <x-actions.button semantic="approve" :label="__('Approve')" wire:click="approveProposal({{ $version->id }})">{{ __('Approve') }}</x-actions.button>
-                                        <flux:input size="sm" wire:model="rejectionReason" placeholder="{{ __('Rejection reason if rejecting') }}" />
-                                        @error('rejectionReason')<p class="text-sm text-red-600">{{ $message }}</p>@enderror
-                                        <x-actions.button semantic="reject" :label="__('Reject')" wire:click="rejectProposal({{ $version->id }})">{{ __('Reject') }}</x-actions.button>
-                                    @endif
+                                @can('pricing_labels.submit') @if ($version->state === PriceVersionState::Draft)<flux:button size="sm" variant="primary" wire:click="submitProposal({{ $version->id }})" wire:confirm="{{ __('Activate this price now (or on its effective date)?') }}">{{ __('Activate price') }}</flux:button>@endif @endcan
+                                @can('pricing_labels.submit') @if ($version->state === PriceVersionState::Submitted)
+                                    <x-actions.button semantic="approve" :label="__('Activate price')" wire:click="approveProposal({{ $version->id }})">{{ __('Activate price') }}</x-actions.button>
+                                @endif @endcan
+                                @can('pricing_labels.approve') @if ($version->state === PriceVersionState::Submitted && ($version->approvalRecord?->requester_id !== $user->id || $user->canBypassApproval()))
+                                    <flux:input size="sm" wire:model="rejectionReason" placeholder="{{ __('Rejection reason if rejecting') }}" />
+                                    @error('rejectionReason')<p class="text-sm text-red-600">{{ $message }}</p>@enderror
+                                    <x-actions.button semantic="reject" :label="__('Reject')" wire:click="rejectProposal({{ $version->id }})">{{ __('Reject') }}</x-actions.button>
                                 @endif @endcan
                             </td>
                         </tr>

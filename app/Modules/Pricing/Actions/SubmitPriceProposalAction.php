@@ -60,7 +60,8 @@ final class SubmitPriceProposalAction
                 reasonText: $version->reason_text,
             );
 
-            return $version->fresh(['lines.product', 'priceList', 'approvalRecord']);
+            // Owner decision 2026-12-02: approvals removed; submitting activates the price version.
+            return app(ApprovePriceProposalAction::class)->execute($version, direct: true);
         });
     }
 }

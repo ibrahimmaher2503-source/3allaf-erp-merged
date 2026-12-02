@@ -7341,5 +7341,8 @@
     "Post": "ترحيل",
     "Post this return to stock and the supplier account now?": "ترحيل المرتجع الآن للمخزون وحساب المورد؟",
     "Shift closed.": "تم قفل الوردية.",
-    "Adjustments are applied immediately and recorded in the approval history.": "التسويات بتتطبق فوراً وبتتسجل في سجل الاعتمادات."
+    "Adjustments are applied immediately and recorded in the approval history.": "التسويات بتتطبق فوراً وبتتسجل في سجل الاعتمادات.",
+    "Apply immediately": "تطبيق فوراً",
+    "Activate price": "تفعيل السعر",
+    "Activate this price now (or on its effective date)?": "تفعيل السعر ده دلوقتي (أو من تاريخ سريانه)؟"
 }
