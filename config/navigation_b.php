@@ -53,8 +53,6 @@ return [
         $item('inventory.counts', 'الجرد والتسويات', 'Counts & adjustments'),
     ]),
     $group('purchasing', 'truck', 'المشتريات والموردون', 'Purchasing & suppliers', [
-        $item('purchasing.orders', 'نظرة عامة عن المشتريات', 'Purchasing overview'),
-        $item('purchasing.orders.create', 'إضافة أمر شراء', 'New purchase order'),
         $item('purchasing.invoices', 'فواتير المشتريات', 'Purchase invoices'),
         $item('purchasing.returns', 'مرتجعات الموردين', 'Supplier returns'),
         $item('catalog.suppliers', 'بيانات الموردين', 'Suppliers', ['section' => 'supplier-masters']),

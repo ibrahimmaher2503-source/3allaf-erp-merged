@@ -228,7 +228,7 @@ final class SavePurchaseInvoiceAction
             ];
 
             if ($invoice === null) {
-                $attributes['idempotency_key'] = (string) Str::uuid();
+                $attributes['idempotency_key'] = filled($data['idempotency_key'] ?? null) ? (string) $data['idempotency_key'] : (string) Str::uuid();
                 $attributes['created_by'] = $userId;
                 $attributes['lock_version'] = 0;
                 $invoice = PurchaseInvoice::query()->create($attributes);

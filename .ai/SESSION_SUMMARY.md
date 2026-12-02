@@ -2177,3 +2177,11 @@ Verification actually run:
 - Root cause (server agent): the live c5c8211e directory had an untracked local `config/trustedproxy.php` that trusts the Nginx proxy on 127.0.0.1. New releases cloned from Git lacked it, so `X-Forwarded-Proto` was ignored.
 - Added `config/trustedproxy.php`: `proxies => env('TRUSTED_PROXIES', '127.0.0.1')`. It's read by Laravel's TrustProxies middleware. It trusts only the local proxy, not `*`.
 - Verified locally against the dev server: with `X-Forwarded-Proto: https` the guest `/pos` Location is `https://3allaf.duckdns.org/login`; without the header it is `http://…`. Pint passed.
+
+## 2026-12-02 — Purchasing: retire purchase orders, invoices post on save (owner-approved Core change)
+
+- Branch `feature/purchasing-direct-post` from `35672490`. Owner approved the Core change in chat; see DECISIONS.md 2026-12-02.
+- Code: `ApprovePurchaseInvoiceAction` gained a `directPost` path; new `SaveAndPostPurchaseInvoiceAction`; `SavePurchaseInvoiceAction` accepts a form idempotency key; invoice screen uses "Save and post", pay-now moved into the form, "Post invoice" for legacy unposted invoices, purchase-order prefill/receive removed. New `config/purchasing.php`, `Gate::before` denial of order write abilities, order routes redirect to invoices, menu entries removed, ar/ar-EG strings added.
+- Verification actually run: `php -l` on changed PHP, `php artisan view:cache` (compiled), Pint passed. Not run: feature tests, `scripts/test-core-baseline.sh`, browser checks — local MySQL (127.0.0.1:3306) was down and the current task has no test authorization. Existing tests that drive the old submit/approve UI or order pages are expected to need updates.
+- Observed: another process switched this checkout's branch twice during the session (reflog 19:38/19:41); working-tree changes were intact afterwards.
+- No commit or push yet.

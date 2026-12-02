@@ -118,6 +118,11 @@ class AppServiceProvider extends ServiceProvider
                 return false;
             }
 
+            // Owner decision 2026-12-02: purchase orders are retired (config/purchasing.php). Order history stays readable.
+            if (! config('purchasing.purchase_orders_enabled') && preg_match('/^purchase_orders\.(create|edit|approve|cancel)$/', $ability)) {
+                return false;
+            }
+
             // The active System Administrator role owns every application
             // permission, including future dotted permission codes. Model
             // policy abilities (view/decide/etc.) must still run so workflow

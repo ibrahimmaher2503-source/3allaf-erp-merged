@@ -7327,5 +7327,13 @@
     "You will receive": "هتستلم",
     "units paid": "مدفوعة",
     "units free": "ببلاش",
-    "The bonus is calculated from the offer whenever the quantity changes.": "البونص بيتحسب لوحده من العرض كل ما الكمية تتغير."
+    "The bonus is calculated from the offer whenever the quantity changes.": "البونص بيتحسب لوحده من العرض كل ما الكمية تتغير.",
+    "Post invoice": "ترحيل الفاتورة",
+    "Save and post": "حفظ وترحيل",
+    "Posting...": "جارٍ الترحيل...",
+    "Post this invoice to stock and the supplier account now?": "ترحيل الفاتورة الآن للمخزون وحساب المورد؟",
+    "Saving posts the invoice immediately: stock increases and the amount is added to the supplier account.": "الحفظ بيرحّل الفاتورة فوراً: المخزون بيزيد والمبلغ بيتضاف على حساب المورد.",
+    "Purchase invoice saved and posted to stock.": "تم حفظ فاتورة الشراء وترحيلها للمخزون.",
+    "Purchase invoice posted and the supplier payment recorded.": "تم ترحيل فاتورة الشراء وتسجيل دفعة المورد.",
+    "Purchase invoice posted directly.": "تم ترحيل فاتورة الشراء مباشرة."
 }
