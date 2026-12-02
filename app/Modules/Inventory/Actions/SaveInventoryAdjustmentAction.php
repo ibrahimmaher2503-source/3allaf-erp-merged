@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\Inventory\Actions;
 
 use App\Modules\Catalog\Models\Product;
+use App\Modules\Inventory\Models\BagOpeningRule;
 use App\Modules\Inventory\Models\InventoryAdjustment;
 use App\Modules\Platform\Actions\AllocateDocumentNumber;
 use App\Modules\Platform\Actions\RecordAuditEvent;
@@ -18,15 +19,20 @@ use InvalidArgumentException;
 final class SaveInventoryAdjustmentAction
 {
     private const REASONS = ['opening_stock', 'opening_inventory', 'count_variance', 'reversal', 'opened_bag', 'weight_loss', 'damage', 'moisture', 'scale_variance', 'entry_error'];
+
     /** @param array<string, mixed> $data @param array<int, array<string, mixed>> $lines */
-    public function execute(array $data, array $lines, ?int $id = null, ?int $expectedVersion = null): InventoryAdjustment
+    public function execute(array $data, array $lines, ?int $id = null, ?int $expectedVersion = null, ?BagOpeningRule $bagOpeningRule = null): InventoryAdjustment
     {
-        Gate::authorize($id === null ? 'inventory_stock_card.create' : 'inventory_stock_card.edit');
+        Gate::authorize(match (true) {
+            $bagOpeningRule !== null => 'inventory_stock_card.open_bag',
+            $id === null => 'inventory_stock_card.create',
+            default => 'inventory_stock_card.edit',
+        });
         if ($lines === []) {
             throw new InvalidArgumentException(__('An inventory document must contain at least one line.'));
         }
 
-        return DB::transaction(function () use ($data, $lines, $id, $expectedVersion): InventoryAdjustment {
+        return DB::transaction(function () use ($data, $lines, $id, $expectedVersion, $bagOpeningRule): InventoryAdjustment {
             $adjustment = $id === null ? null : InventoryAdjustment::query()->with('lines')->lockForUpdate()->findOrFail($id);
             if ($adjustment !== null) {
                 if ($adjustment->status !== 'draft') {
@@ -51,6 +57,13 @@ final class SaveInventoryAdjustmentAction
             if (! in_array($reason, self::REASONS, true)) {
                 throw new InvalidArgumentException(__('An inventory document reason is required.'));
             }
+            if (($adjustment?->reason_code === 'opened_bag' || $reason === 'opened_bag') && $bagOpeningRule === null) {
+                throw new InvalidArgumentException(__('Use the dedicated bag opening page for this operation.'));
+            }
+            if ($bagOpeningRule !== null && ($id !== null || $type !== 'exchange' || $reason !== 'opened_bag')) {
+                throw new InvalidArgumentException(__('The bag opening document has invalid stock lines.'));
+            }
+
             $allowNegative = filter_var($data['allow_negative'] ?? false, FILTER_VALIDATE_BOOLEAN);
             if ($allowNegative) {
                 Gate::authorize('inventory_stock_card.override');
@@ -97,6 +110,7 @@ final class SaveInventoryAdjustmentAction
             if ($adjustment === null) {
                 $adjustment = InventoryAdjustment::query()->create([
                     ...$attributes,
+                    ...($bagOpeningRule === null ? [] : ['bag_opening_rule_id' => $bagOpeningRule->id]),
                     'adjustment_number' => app(AllocateDocumentNumber::class)->executeForBranch(match ($type) {
                         'entry' => 'inventory_addition',
                         'exit' => 'inventory_deduction',

@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Http\Controllers\InventoryBagOpeningController;
 use App\Models\User;
 use App\Modules\Catalog\Models\Category;
 use App\Modules\Catalog\Models\Product;
@@ -415,12 +416,26 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
 
         return $renderInventory(null, 'transfer-differences', $transfer->load(['sourceStore', 'destinationStore', 'lines.product']));
     })->middleware('can:transfers.difference')->name('inventory.transfers.differences');
+    $router->get('inventory/bag-opening', [InventoryBagOpeningController::class, 'index'])
+        ->middleware('can:inventory_stock_card.view')->name('inventory.bag-opening');
+    $router->post('inventory/bag-opening/rules', [InventoryBagOpeningController::class, 'saveRule'])
+        ->middleware(['can:inventory_stock_card.view', 'can:products_categories_brands.edit'])->name('inventory.bag-opening.rules.save');
+    $router->post('inventory/bag-opening', [InventoryBagOpeningController::class, 'submit'])
+        ->middleware(['can:inventory_stock_card.view', 'can:inventory_stock_card.open_bag'])->name('inventory.bag-opening.submit');
+    $router->get('inventory/bag-opening/{adjustment}', [InventoryBagOpeningController::class, 'show'])
+        ->whereNumber('adjustment')->middleware('can:inventory_stock_card.view')->name('inventory.bag-opening.show');
     $router->get('inventory/adjustments', fn () => $renderInventory(null, 'adjustments'))->middleware('can:inventory_stock_card.view')->name('inventory.adjustments');
     $router->get('inventory/additions', fn () => $renderInventory(null, 'addition'))->middleware('can:inventory_stock_card.view')->name('inventory.additions');
     $router->get('inventory/deductions', fn () => $renderInventory(null, 'deduction'))->middleware('can:inventory_stock_card.view')->name('inventory.deductions');
     $router->get('inventory/adjustments/create', fn () => $renderInventory(null, request('type') === 'exit' ? 'deduction' : 'addition'))->middleware('can:inventory_stock_card.create')->name('inventory.adjustments.create');
     $router->get('inventory/adjustments/{adjustment}/edit', function (InventoryAdjustment $adjustment) use ($renderInventory) {
         app(AssertInventoryStoreScope::class)->execute((int) $adjustment->store_id);
+
+        if ($adjustment->reason_code === 'opened_bag') {
+            return $adjustment->bag_opening_rule_id === null
+                ? to_route('inventory.adjustments')->with('error', __('Use the dedicated bag opening page for this operation.'))
+                : to_route('inventory.bag-opening.show', $adjustment);
+        }
 
         $focus = match ($adjustment->adjustment_type) {
             'entry' => 'addition',
@@ -676,7 +691,7 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
     })->whereIn('documentType', ['entry', 'exit'])->middleware('can:inventory_stock_card.create')->name('inventory.documents.store');
 
     $router->post('inventory/adjustments', function (SaveInventoryAdjustmentAction $action) {
-        $validated = request()->validate(['store_id' => ['required', 'integer'], 'adjustment_type' => ['required', 'in:entry,exit,exchange,adjustment'], 'reason_code' => ['required', 'in:opening_stock,opening_inventory,count_variance,reversal,opened_bag,weight_loss,damage,moisture,scale_variance,entry_error'], 'reason_notes' => ['nullable', 'string', 'max:1000'], 'allow_negative' => ['nullable', 'boolean'], 'lines' => ['required', 'array', 'min:1'], 'lines.*.product_id' => ['required', 'integer'], 'lines.*.quantity_delta' => ['required', 'decimal:0,6', 'not_in:0'], 'lines.*.unit_cost' => ['nullable', 'numeric', 'min:0']]);
+        $validated = request()->validate(['store_id' => ['required', 'integer'], 'adjustment_type' => ['required', 'in:entry,exit,exchange,adjustment'], 'reason_code' => ['required', 'in:opening_stock,opening_inventory,count_variance,reversal,weight_loss,damage,moisture,scale_variance,entry_error'], 'reason_notes' => ['nullable', 'string', 'max:1000'], 'allow_negative' => ['nullable', 'boolean'], 'lines' => ['required', 'array', 'min:1'], 'lines.*.product_id' => ['required', 'integer'], 'lines.*.quantity_delta' => ['required', 'decimal:0,6', 'not_in:0'], 'lines.*.unit_cost' => ['nullable', 'numeric', 'min:0']]);
         try {
             $document = $action->execute($validated, $validated['lines']);
 
@@ -693,7 +708,7 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
     })->middleware('can:inventory_stock_card.create')->name('inventory.adjustments.store');
 
     $router->post('inventory/adjustments/{adjustment}', function (InventoryAdjustment $adjustment, SaveInventoryAdjustmentAction $action) {
-        $validated = request()->validate(['store_id' => ['required', 'integer'], 'adjustment_type' => ['required', 'in:entry,exit,exchange,adjustment'], 'reason_code' => ['required', 'in:opening_stock,opening_inventory,count_variance,reversal,opened_bag,weight_loss,damage,moisture,scale_variance,entry_error'], 'reason_notes' => ['nullable', 'string', 'max:1000'], 'allow_negative' => ['nullable', 'boolean'], 'lines' => ['required', 'array', 'min:1'], 'lines.*.product_id' => ['required', 'integer'], 'lines.*.quantity_delta' => ['required', 'decimal:0,6', 'not_in:0'], 'lines.*.unit_cost' => ['nullable', 'numeric', 'min:0']]);
+        $validated = request()->validate(['store_id' => ['required', 'integer'], 'adjustment_type' => ['required', 'in:entry,exit,exchange,adjustment'], 'reason_code' => ['required', 'in:opening_stock,opening_inventory,count_variance,reversal,weight_loss,damage,moisture,scale_variance,entry_error'], 'reason_notes' => ['nullable', 'string', 'max:1000'], 'allow_negative' => ['nullable', 'boolean'], 'lines' => ['required', 'array', 'min:1'], 'lines.*.product_id' => ['required', 'integer'], 'lines.*.quantity_delta' => ['required', 'decimal:0,6', 'not_in:0'], 'lines.*.unit_cost' => ['nullable', 'numeric', 'min:0']]);
         try {
             $document = $action->execute($validated, $validated['lines'], $adjustment->id, $adjustment->lock_version);
 
@@ -710,11 +725,20 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
     $router->post('inventory/adjustments/{adjustment}/reverse', function (InventoryAdjustment $adjustment, ReverseInventoryAdjustmentAction $action) {
         $validated = request()->validate(['reason' => ['required', 'string', 'max:1000']]);
         try {
-            $action->execute($adjustment->id, $validated['reason']);
+            $reversal = $action->execute($adjustment->id, $validated['reason']);
+            $redirect = $reversal->bag_opening_rule_id === null ? back() : to_route('inventory.bag-opening.show', $reversal);
 
-            return back()->with('success', __('Approved movement reversed with a linked corrective document.'));
+            return $redirect->with('success', __('Approved movement reversed with a linked corrective document.'));
         } catch (AuthorizationException $exception) {
             throw $exception;
+        } catch (InvalidArgumentException $exception) {
+            if ($adjustment->bag_opening_rule_id !== null) {
+                return back()->withErrors(['opening' => $exception->getMessage()]);
+            }
+
+            report($exception);
+
+            return back()->with('error', __('Inventory operation failed. Please review the record and try again.'));
         } catch (Throwable $exception) {
             report($exception);
 

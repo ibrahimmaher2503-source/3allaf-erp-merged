@@ -17,6 +17,7 @@ final class InventoryMovementLabel
         'transfer_out' => 'Transfer out', 'transfer_in' => 'Transfer in',
         'inventory_entry' => 'Inventory entry', 'inventory_exit' => 'Inventory exit',
         'inventory_adjustment' => 'Inventory adjustment', 'inventory_reversal' => 'Inventory reversal',
+        'inventory_exchange' => 'Inventory exchange',
         'count_reconciliation' => 'Count reconciliation', 'retail_sale' => 'Retail sale',
         'sale' => 'Sale', 'sale_reversal' => 'Sale reversal', 'retail_return' => 'Retail return',
         'retail_return_damaged' => 'Damaged retail return', 'retail_exchange_out' => 'Retail exchange out',
@@ -26,8 +27,13 @@ final class InventoryMovementLabel
     public static function label(?string $value): string
     {
         $key = strtolower(trim((string) $value));
-        if (isset(self::LABELS[$key])) return __(self::LABELS[$key]);
-        if ($key !== '') Log::warning('Unknown inventory movement type encountered in presentation.', ['movement_type' => $key]);
+        if (isset(self::LABELS[$key])) {
+            return __(self::LABELS[$key]);
+        }
+        if ($key !== '') {
+            Log::warning('Unknown inventory movement type encountered in presentation.', ['movement_type' => $key]);
+        }
+
         return __('Unknown movement');
     }
 

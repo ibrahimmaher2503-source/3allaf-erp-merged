@@ -154,7 +154,9 @@ final class DecideApprovalSource
             'purchase_orders' => route('purchasing.orders'),
             'purchase_invoices' => route('purchasing.invoices'),
             'purchase_returns' => route('purchasing.returns.show', $record->source_id),
-            'inventory_adjustments' => route('inventory.adjustments'),
+            'inventory_adjustments' => $record->request_permission === 'inventory_stock_card.open_bag' || $record->reason_code === 'opened_bag'
+                ? route('inventory.bag-opening.show', $record->source_id)
+                : route('inventory.adjustments'),
             'stock_counts' => route('inventory.counts.reconcile-page', $record->source_id),
             'stock_transfers' => route('inventory.transfers.approval-review', $record->source_id),
             'loyalty_adjustments' => ($adjustment = LoyaltyAdjustment::query()->find($record->source_id)) !== null

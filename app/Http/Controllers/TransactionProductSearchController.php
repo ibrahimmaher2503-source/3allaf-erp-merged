@@ -8,6 +8,7 @@ use App\Models\User;
 use App\Modules\Catalog\Models\Product;
 use App\Modules\Catalog\Models\ProductSupplier;
 use App\Modules\Catalog\Models\Supplier;
+use App\Modules\Inventory\Models\BagOpeningRule;
 use App\Modules\Inventory\Models\StockBalance;
 use App\Modules\Platform\Models\Store;
 use App\Modules\Platform\Support\AuthorizedCompanyContext;
@@ -36,11 +37,21 @@ final class TransactionProductSearchController extends Controller
     {
         /** @var User|null $actor */
         $actor = $request->user();
-        abort_unless($actor instanceof User && ($actor->is_super_admin || collect(self::ABILITIES)->contains(fn (string $ability): bool => $actor->can($ability))), 403);
+        $bagOpeningLookup = $request->query('context') === 'bag_opening';
+        abort_unless($actor instanceof User && ($actor->is_super_admin
+            || ($bagOpeningLookup && $actor->can('inventory_stock_card.open_bag'))
+            || collect(self::ABILITIES)->contains(fn (string $ability): bool => $actor->can($ability))), 403);
 
         $term = trim((string) $request->query('q', ''));
         if ($term === '' || mb_strlen($term) > 190) {
             return response()->json(['data' => []]);
+        }
+
+        $bagRuleLookup = $request->query('context') === 'bag_rule';
+        $bagStore = null;
+        if ($bagOpeningLookup || $bagRuleLookup) {
+            abort_unless($actor->can('inventory_stock_card.view') && $actor->can($bagOpeningLookup ? 'inventory_stock_card.open_bag' : 'products_categories_brands.edit'), 403);
+            $bagStore = Store::query()->visibleTo($actor)->where('status', 'active')->whereNotNull('company_id')->findOrFail($request->integer('source_store_id'));
         }
 
         $supplierReturnLookup = $request->query('context') === 'purchase_return';
@@ -53,10 +64,10 @@ final class TransactionProductSearchController extends Controller
         }
         $purchasing = $request->query('context') === 'purchasing' || $supplierReturnLookup;
         $transferLookup = $request->query('context') === 'transfer';
-        $supplierId = $request->integer('supplier_id');
+        $supplierId = $bagStore === null ? $request->integer('supplier_id') : 0;
         $supplierOnly = $purchasing && $request->boolean('supplier_only', true);
         $currencyCode = trim((string) $request->query('currency_code', '')) ?: null;
-        $sourceInvoiceId = $request->integer('purchase_invoice_id');
+        $sourceInvoiceId = $bagStore === null ? $request->integer('purchase_invoice_id') : 0;
         $sourceStore = null;
         if ($transferLookup) {
             $sourceStore = Store::query()->visibleTo($actor)->where('status', 'active')->findOrFail($request->integer('source_store_id'));
@@ -81,14 +92,16 @@ final class TransactionProductSearchController extends Controller
 
         $company = app(AuthorizedCompanyContext::class)->resolve(
             $actor,
-            $request->integer('company_id') ?: $sourceInvoice?->store?->company_id ?: $sourceStore?->company_id,
+            $bagStore?->company_id ?: $request->integer('company_id') ?: $sourceInvoice?->store?->company_id ?: $sourceStore?->company_id,
         );
 
         $escaped = addcslashes($term, '\\%_');
         $prefix = $escaped.'%';
         $contained = '%'.$escaped.'%';
-        $productsQuery = Product::query()->when(! $catalogLookup, fn ($query) => $query->sellable())
-            ->availableToCompany((int) $company->id)
+        $productsQuery = $bagStore === null
+            ? Product::query()->when(! $catalogLookup, fn ($query) => $query->sellable())->availableToCompany((int) $company->id)
+            : BagOpeningRule::eligibleProducts($bagStore, atStore: $bagOpeningLookup);
+        $productsQuery->when($bagOpeningLookup, fn ($query) => $query->whereIn('products.id', BagOpeningRule::query()->where('company_id', $company->id)->select('bag_product_id')))
             ->with([
                 'barcodes' => fn ($query) => $query->active()->orderByDesc('is_primary'),
                 'productSuppliers' => fn ($query) => $query->where('supplier_id', $supplierId),
