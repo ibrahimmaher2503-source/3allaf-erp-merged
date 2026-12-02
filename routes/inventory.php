@@ -727,7 +727,7 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
         try {
             $action->execute($count->id);
 
-            return back()->with('success', __('Stock count submitted with movement-window calculation.'));
+            return back()->with('success', __('Stock count reconciled; uncounted products were preserved.'));
         } catch (InvalidArgumentException $exception) {
             return back()->with('error', $exception->getMessage());
         } catch (Throwable $exception) {
@@ -936,7 +936,7 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
 
     $router->post('inventory/counts/{count}/reconcile', function (StockCount $count, ReconcileStockCountAction $action) {
         try {
-            $action->execute($count->id);
+            $action->execute($count->id, direct: true);
 
             return back()->with('success', __('Stock count reconciled; uncounted products were preserved.'));
         } catch (Throwable $exception) {
@@ -948,5 +948,5 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
 
             return back()->with('error', __('Inventory operation failed. Please review the record and try again.'));
         }
-    })->whereNumber('count')->middleware('can:stock_counts.reconcile')->name('inventory.counts.reconcile');
+    })->whereNumber('count')->middleware('can:stock_counts.submit')->name('inventory.counts.reconcile');
 });
