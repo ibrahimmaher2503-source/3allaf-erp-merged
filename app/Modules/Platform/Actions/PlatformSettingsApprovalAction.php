@@ -309,10 +309,10 @@ final class PlatformSettingsApprovalAction
         app(SaveStoreAction::class)->assertStoreDependencyFree($store->id, 'archive', true);
 
         $before = $store->getAttributes();
-        $store->update(['status' => 'inactive']);
+        $store->update(['status' => 'inactive', 'is_default_warehouse' => null]);
         app(RecordAuditEvent::class)->execute(
             category: 'master_data', event: 'delete_store', source: $store, before: $before,
-            after: ['deleted' => true, 'status' => 'inactive'], branchId: $store->branch_id, storeId: $store->id,
+            after: ['deleted' => true, 'status' => 'inactive', 'is_default_warehouse' => null], branchId: $store->branch_id, storeId: $store->id,
             metadata: ['logical_delete' => true, 'approval_required' => true, 'approval_record_id' => $approval->id],
         );
     }

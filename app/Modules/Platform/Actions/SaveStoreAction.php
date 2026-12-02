@@ -7,6 +7,7 @@ use App\Modules\Platform\Models\BranchSellingStore;
 use App\Modules\Platform\Models\Company;
 use App\Modules\Platform\Models\Store;
 use App\Modules\Pricing\Models\PriceList;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Schema;
@@ -141,42 +142,47 @@ class SaveStoreAction
                 throw new InvalidArgumentException(__('Select an active valid price list for this Sales Outlet.'));
             }
 
-            if ($id) {
-                $store = $storeQuery->lockForUpdate()->findOrFail($id);
+            $store = $id ? $storeQuery->lockForUpdate()->findOrFail($id) : new Store;
 
-                // A status=inactive mutation is the approval-backed archive
-                // path, never a silent edit-form bypass.
-                if ($attributes['status'] === 'inactive' && $store->status === 'active') {
-                    throw new InvalidArgumentException(__('Use Request archive for the approval-backed inactive transition.'));
+            if ($attributes['status'] === 'inactive' && $store->status === 'active') {
+                throw new InvalidArgumentException(__('Use Request archive for the approval-backed inactive transition.'));
+            }
+
+            $canBeDefault = $type === 'warehouse' && $attributes['status'] === 'active';
+            $requestedDefault = $data['is_default_warehouse'] ?? null;
+            if ($requestedDefault && ! $canBeDefault) {
+                throw ValidationException::withMessages([
+                    'storeForm.is_default_warehouse' => __('Only an active warehouse can be the default.'),
+                ]);
+            }
+            $attributes['is_default_warehouse'] = $canBeDefault && ($requestedDefault ?? $store->is_default_warehouse)
+                ? true
+                : null;
+
+            $before = $store->exists ? $store->toArray() : null;
+            try {
+                $store->fill($attributes)->save();
+            } catch (UniqueConstraintViolationException $exception) {
+                if (! $attributes['is_default_warehouse'] || ! str_ends_with((string) ($exception->errorInfo[2] ?? ''), "stores_default_warehouse_unique'")) {
+                    throw $exception;
                 }
 
-                $oldData = $store->toArray();
-                $store->update($attributes);
-                $actionName = 'update_store';
-                $changes = [
-                    'before' => $oldData,
-                    'after' => $store->toArray(),
-                ];
-            } else {
-                $store = Store::create($attributes);
+                throw ValidationException::withMessages([
+                    'storeForm.is_default_warehouse' => __('A default warehouse is already set. Clear it before choosing another.'),
+                ]);
+            }
 
-                if ($store->type === 'selling' && $store->status === 'active' && $store->branch_id !== null
-                    && ! BranchSellingStore::query()->where('branch_id', $store->branch_id)->where('status', 'active')->exists()) {
-                    app(SaveBranchSellingStoreMappingAction::class)->execute($store->branch_id, $store->id);
-                }
-
-                $actionName = 'create_store';
-                $changes = [
-                    'after' => $store->toArray(),
-                ];
+            if (! $id && $store->type === 'selling' && $store->status === 'active' && $store->branch_id !== null
+                && ! BranchSellingStore::query()->where('branch_id', $store->branch_id)->where('status', 'active')->exists()) {
+                app(SaveBranchSellingStoreMappingAction::class)->execute($store->branch_id, $store->id);
             }
 
             app(RecordAuditEvent::class)->execute(
                 category: 'master_data',
-                event: $actionName,
+                event: $id ? 'update_store' : 'create_store',
                 source: $store,
-                before: $changes['before'] ?? null,
-                after: $changes['after'] ?? null,
+                before: $before,
+                after: $store->toArray(),
                 branchId: $store->branch_id,
                 storeId: $store->id,
             );
@@ -204,6 +210,7 @@ class SaveStoreAction
 
             if ($newStatus === 'inactive') {
                 $this->assertDeactivationSafe($store->id, true);
+                $store = $storeQuery->lockForUpdate()->findOrFail($id);
             } elseif ($store->branch_id !== null) {
                 $branchQuery = Branch::query();
                 if (auth()->check()) {
@@ -216,15 +223,15 @@ class SaveStoreAction
                 $store = $storeQuery->lockForUpdate()->findOrFail($id);
             }
 
-            $oldStatus = $store->status;
-            $store->update(['status' => $newStatus]);
+            $before = $store->only(['status', 'is_default_warehouse']);
+            $store->update(['status' => $newStatus, 'is_default_warehouse' => null]);
 
             app(RecordAuditEvent::class)->execute(
                 category: 'master_data',
                 event: 'toggle_store_status',
                 source: $store,
-                before: ['status' => $oldStatus],
-                after: ['status' => $newStatus],
+                before: $before,
+                after: $store->only(['status', 'is_default_warehouse']),
                 branchId: $store->branch_id,
                 storeId: $store->id,
             );

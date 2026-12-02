@@ -143,7 +143,7 @@ new #[Title('Purchase Orders')] class extends Component
         $this->orderForm = [
             'supplier_id' => '',
             'branch_id' => '',
-            'store_id' => (string) (app(DefaultOperatingContext::class)->warehouse(auth()->user())?->id ?? ''),
+            'store_id' => '',
             'order_date' => now()->toDateString(),
             'expected_delivery_date' => '',
             'payment_terms' => '',
@@ -156,17 +156,15 @@ new #[Title('Purchase Orders')] class extends Component
         $this->supplierProductsOnly = true;
 
         $actor = auth()->user();
-        $contextStoreId = $actor ? app(\App\Modules\Platform\Support\WorkContext::class)->id($actor) : null;
-        $contextStore = $contextStoreId ? Store::query()->visibleTo($actor)->find($contextStoreId) : null;
-        if ($actor && $contextStore?->branch_id && $contextStore?->company_id) {
-            $this->orderForm['branch_id'] = (string) $contextStore->branch_id;
-            $warehouse = app(DefaultReceivingWarehouse::class)->resolve($actor, (int) $contextStore->company_id, (int) $contextStore->branch_id);
-            $this->orderForm['store_id'] = $warehouse ? (string) $warehouse->id : '';
-        } elseif ($actor && ($contextBranch = app(\App\Modules\Platform\Support\WorkContext::class)->branch($actor)) !== null) {
-            $this->orderForm['branch_id'] = (string) $contextBranch->id;
-            $warehouse = app(DefaultReceivingWarehouse::class)->resolve($actor, (int) $contextBranch->company_id, (int) $contextBranch->id);
-            $this->orderForm['store_id'] = $warehouse ? (string) $warehouse->id : '';
-        }
+        $workContext = app(\App\Modules\Platform\Support\WorkContext::class);
+        $contextStore = $workContext->selected($actor);
+        $contextBranch = $workContext->branch($actor);
+        $branchId = $contextStore?->branch_id ?? $contextBranch?->id;
+        $companyId = $contextStore?->company_id ?? $contextBranch?->company_id;
+        $warehouse = app(DefaultReceivingWarehouse::class)->resolve($actor, $companyId, $branchId, requiresBranch: true);
+
+        $this->orderForm['branch_id'] = (string) ($branchId ?? $warehouse?->branch_id ?? '');
+        $this->orderForm['store_id'] = (string) ($warehouse?->id ?? '');
     }
 
     public function openEditModal(int $id): void

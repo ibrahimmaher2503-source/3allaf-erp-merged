@@ -161,7 +161,7 @@ new #[Title('Purchase Invoices')] class extends Component
         $this->editingInvoiceId = null;
         $this->invoiceForm = [
             'supplier_id' => '',
-            'store_id' => (string) (app(DefaultOperatingContext::class)->warehouse(Auth::user())?->id ?? ''),
+            'store_id' => '',
             'purchase_order_id' => '',
             'supplier_reference' => '',
             'invoice_date' => now()->toDateString(),
@@ -175,17 +175,15 @@ new #[Title('Purchase Invoices')] class extends Component
         $this->supplierProductsOnly = true;
         $actor = Auth::user();
         $workContext = app(\App\Modules\Platform\Support\WorkContext::class);
-        $contextStoreId = $actor instanceof User ? $workContext->id($actor) : null;
-        $contextStore = $contextStoreId && $actor instanceof User ? Store::query()->visibleTo($actor)->find($contextStoreId) : null;
-        $contextBranch = $actor instanceof User ? $workContext->branch($actor) : null;
-        if ($actor instanceof User && $contextStore?->company_id) {
-            $warehouse = app(DefaultReceivingWarehouse::class)->resolve($actor, (int) $contextStore->company_id, $contextStore->branch_id ? (int) $contextStore->branch_id : null);
-            $this->invoiceForm['store_id'] = $warehouse ? (string) $warehouse->id : '';
-            $this->invoiceForm['currency_code'] = (string) Company::query()->whereKey($contextStore->company_id)->value('currency_code');
-        } elseif ($actor instanceof User && $contextBranch !== null) {
-            $warehouse = app(DefaultReceivingWarehouse::class)->resolve($actor, (int) $contextBranch->company_id, (int) $contextBranch->id);
-            $this->invoiceForm['store_id'] = $warehouse ? (string) $warehouse->id : '';
-            $this->invoiceForm['currency_code'] = (string) Company::query()->whereKey($contextBranch->company_id)->value('currency_code');
+        $contextStore = $workContext->selected($actor);
+        $contextBranch = $workContext->branch($actor);
+        $companyId = $contextStore?->company_id ?? $contextBranch?->company_id;
+        $branchId = $contextStore?->company_id !== null ? $contextStore->branch_id : $contextBranch?->id;
+        $warehouse = app(DefaultReceivingWarehouse::class)->resolve($actor, $companyId, $branchId);
+        $this->invoiceForm['store_id'] = (string) ($warehouse?->id ?? '');
+        $companyId ??= $warehouse?->company_id;
+        if ($companyId !== null) {
+            $this->invoiceForm['currency_code'] = (string) Company::query()->whereKey($companyId)->value('currency_code');
         }
         $this->showFormModal = true;
     }

@@ -1,4 +1,8 @@
 {
+    "Default warehouse": "المخزن الافتراضي",
+    "Prefill this warehouse on new purchases when it is available in the selected scope.": "يُختار هذا المخزن تلقائيًا في المشتريات الجديدة عندما يكون متاحًا ضمن النطاق المحدد.",
+    "Only an active warehouse can be the default.": "يمكن تعيين مخزن نشط فقط كمخزن افتراضي.",
+    "A default warehouse is already set. Clear it before choosing another.": "يوجد مخزن افتراضي بالفعل. ألغِ تعيينه قبل اختيار مخزن آخر.",
     "Archive :code? It will be unavailable for new transactions, while all history remains unchanged.": "هل تريد أرشفة الصنف :code؟ لن يكون متاحًا للمعاملات الجديدة، مع الاحتفاظ بكل سجلاته السابقة.",
     "Archive :code? It will be unavailable for new transactions.": "هل تريد أرشفة الصنف :code؟ لن يكون متاحًا للمعاملات الجديدة.",
     "Archive product": "أرشفة الصنف",

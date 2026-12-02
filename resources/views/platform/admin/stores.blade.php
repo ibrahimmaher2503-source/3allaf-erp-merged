@@ -50,6 +50,7 @@ new #[Title('Store & Inventory Mapping Masters')] class extends Component
         'name_en' => '',
         'status' => 'active',
         'allows_negative_stock' => false,
+        'is_default_warehouse' => false,
         'policy_notes' => '',
     ];
 
@@ -121,6 +122,7 @@ new #[Title('Store & Inventory Mapping Masters')] class extends Component
             'name_en' => '',
             'status' => 'active',
             'allows_negative_stock' => false,
+            'is_default_warehouse' => false,
             'policy_notes' => '',
         ];
         $this->resetValidation();
@@ -142,10 +144,19 @@ new #[Title('Store & Inventory Mapping Masters')] class extends Component
             'name_en' => $store->name_en,
             'status' => $store->status,
             'allows_negative_stock' => (bool) $store->allows_negative_stock,
+            'is_default_warehouse' => (bool) $store->is_default_warehouse,
             'policy_notes' => $store->policy_notes ?? '',
         ];
         $this->resetValidation();
         $this->showStoreModal = true;
+    }
+
+    public function updatedStoreFormType(string $type): void
+    {
+        if ($type !== 'warehouse') {
+            $this->storeForm['is_default_warehouse'] = false;
+            $this->resetValidation('storeForm.is_default_warehouse');
+        }
     }
 
     public function saveStore(SaveStoreAction $action): void
@@ -170,6 +181,7 @@ new #[Title('Store & Inventory Mapping Masters')] class extends Component
             'storeForm.name_en' => ['required', 'string', 'max:255'],
             'storeForm.status' => ['required', 'in:active,inactive'],
             'storeForm.allows_negative_stock' => ['boolean'],
+            'storeForm.is_default_warehouse' => ['required', 'boolean'],
             'storeForm.policy_notes' => ['nullable', 'string'],
         ], [], [
             'storeForm.code' => str_starts_with(app()->getLocale(), 'ar') ? 'رمز المخزن' : __('Location Code'),
@@ -183,6 +195,8 @@ new #[Title('Store & Inventory Mapping Masters')] class extends Component
             $action->execute($validated, $this->editingStoreId);
             Flux::toast(variant: 'success', text: $this->editingStoreId ? __('Location updated successfully.') : __('Location created successfully.'));
             $this->showStoreModal = false;
+        } catch (ValidationException $exception) {
+            throw $exception;
         } catch (Exception $e) {
             Flux::toast(variant: 'danger', text: \App\Support\UserSafeError::message($e));
         }
@@ -450,6 +464,9 @@ new #[Title('Store & Inventory Mapping Masters')] class extends Component
                                     @break
                                 @case('warehouse')
                                     <flux:badge size="sm" variant="subtle" color="zinc"><span data-testid="store-type-{{ $st->id }}">{{ __('Warehouse') }}</span></flux:badge>
+                                    @if ($st->is_default_warehouse && $st->status === 'active')
+                                        <flux:badge size="sm" color="emerald">{{ __('Default warehouse') }}</flux:badge>
+                                    @endif
                                     @break
                                 @case('party')
                                     <flux:badge size="sm" variant="subtle" color="zinc">{{ __('Service Center') }}</flux:badge>
@@ -549,6 +566,9 @@ new #[Title('Store & Inventory Mapping Masters')] class extends Component
                                     @break
                                 @case('warehouse')
                                     <flux:badge size="sm" variant="subtle" color="zinc"><span data-testid="store-type-{{ $st->id }}">{{ __('Warehouse') }}</span></flux:badge>
+                                    @if ($st->is_default_warehouse && $st->status === 'active')
+                                        <flux:badge size="sm" color="emerald">{{ __('Default warehouse') }}</flux:badge>
+                                    @endif
                                     @break
                                 @case('party')
                                     <flux:badge size="sm" variant="subtle" color="zinc">{{ __('Service Center') }}</flux:badge>
@@ -682,6 +702,17 @@ new #[Title('Store & Inventory Mapping Masters')] class extends Component
                     :label="__('Allow negative stock')"
                 />
             </div>
+
+            @if ($storeForm['type'] === 'warehouse')
+                <flux:field>
+                    <flux:checkbox
+                        wire:model="storeForm.is_default_warehouse"
+                        :label="__('Default warehouse')"
+                        :description="__('Prefill this warehouse on new purchases when it is available in the selected scope.')"
+                    />
+                    <flux:error name="storeForm.is_default_warehouse" />
+                </flux:field>
+            @endif
 
             <flux:select wire:model="storeForm.branch_id" :label="__('Branch')" :required="$storeForm['type'] === 'selling'" class="w-full" data-testid="store-branch-context-selector">
                 @if ($storeForm['type'] === 'selling')

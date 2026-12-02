@@ -2177,3 +2177,9 @@ Verification actually run:
 - Root cause (server agent): the live c5c8211e directory had an untracked local `config/trustedproxy.php` that trusts the Nginx proxy on 127.0.0.1. New releases cloned from Git lacked it, so `X-Forwarded-Proto` was ignored.
 - Added `config/trustedproxy.php`: `proxies => env('TRUSTED_PROXIES', '127.0.0.1')`. It's read by Laravel's TrustProxies middleware. It trusts only the local proxy, not `*`.
 - Verified locally against the dev server: with `X-Forwarded-Proto: https` the guest `/pos` Location is `https://3allaf.duckdns.org/login`; without the header it is `http://…`. Pint passed.
+
+## 2026-12-02 — Enforce one configured default warehouse
+
+- Owner approved the bounded Platform and Purchasing Core change. Added the globally unique designation, bilingual warehouse management control, audited lifecycle handling, and scoped prefill for new orders and standalone invoices.
+- Source: `35672490a4b7308be411f4eabfd4d3b09b80ebbb`. The local commit is on `fix/inventory-qa`, the latest published branch at that baseline. The separate purchasing worktree had ongoing changes in overlapping files and was left alone.
+- Verified scoped PHP lint, Pint, compilation and PHP lint for the three changed Livewire/Blade components, Arabic locale JSON and key parity, and offline MySQL/MariaDB migration and rollback SQL generation. No automated suite, browser run, database migration, push, or deployment occurred. Runtime acceptance and migration execution remain pending under the verification directive.

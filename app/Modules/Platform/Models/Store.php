@@ -31,11 +31,13 @@ class Store extends Model
         'name_en',
         'status',
         'allows_negative_stock',
+        'is_default_warehouse',
         'policy_notes',
     ];
 
     protected $casts = [
         'allows_negative_stock' => 'boolean',
+        'is_default_warehouse' => 'boolean',
     ];
 
     public function company(): BelongsTo

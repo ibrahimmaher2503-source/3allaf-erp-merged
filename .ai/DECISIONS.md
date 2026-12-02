@@ -174,3 +174,9 @@
 - Old behavior: POS sales never passed a batch, so any product with `track_batches` or `track_expiry` failed at checkout ("A batch is required for this tracked product.").
 - New behavior: `InventoryBatch::firstExpiringIdFor()` picks the active batch with the nearest unexpired expiry date (earliest id breaks ties; expiry required when the product tracks expiry). Used by POS sale posting, retail exchange-out and unverified returns. A verified return goes back into the batch of the original sale movement, falling back to the same rule for legacy sales without a batch. Untracked products post exactly as before.
 - No migration. Rollback: revert the code; posted movements keep their batch ids.
+
+## 2026-12-02 — Owner-authorized Core change: one configured default warehouse
+
+- Previously the purchase forms only preselected a sole eligible warehouse. The owner authorized one explicitly configured active warehouse system-wide, with other eligible warehouses still available for manual selection. The configured warehouse takes priority in new purchase orders and standalone purchase invoices only when it is eligible in the user's existing company, branch and location scope. The sole-eligible fallback continues to apply.
+- The Platform store master uses its existing create/edit authorization and audit paths. Setting a second default is rejected; removing, deactivating, archiving or retyping the current default releases the slot. Orders and order-linked invoices keep their existing destination rules.
+- Migration adds a nullable unique store flag without backfilling warehouse designations or rewriting operational records. Rollback reverts the application code before dropping the flag and index; only the configured designation is discarded. Regression scope covers designation and duplicate rejection, lifecycle changes, new order/invoice defaults, manual warehouse selection, and cross-scope denial.
