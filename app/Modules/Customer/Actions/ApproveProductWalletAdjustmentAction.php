@@ -14,7 +14,6 @@ use App\Modules\Platform\Actions\RecordAuditEvent;
 use App\Modules\Platform\Enums\ApprovalState;
 use App\Modules\Platform\Models\ApprovalRecord;
 use App\Modules\Platform\Models\Store;
-use App\Modules\Retail\Models\Sale;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\ValidationException;
@@ -22,16 +21,22 @@ use InvalidArgumentException;
 
 final class ApproveProductWalletAdjustmentAction
 {
-    public function execute(User $approver, ApprovalRecord $approval, Store $store): ProductWalletLedger
+    /**
+     * With `$direct` (owner decision 2026-12-02, approvals removed) the requester's own submission posts at once:
+     * the adjust permission authorizes it and there is no requester/approver separation.
+     */
+    public function execute(User $approver, ApprovalRecord $approval, Store $store, bool $direct = false): ProductWalletLedger
     {
-        Gate::forUser($approver)->authorize('decide', $approval);
+        Gate::forUser($approver)->authorize(...($direct ? ['product_wallet.adjust'] : ['decide', $approval]));
         abort_unless($approval->source_type === 'product_wallet_adjustments' && $approval->decisionPermission() === 'product_wallet.approve', 403);
 
-        return DB::transaction(function () use ($approver, $approval, $store): ProductWalletLedger {
+        return DB::transaction(function () use ($approver, $approval, $store, $direct): ProductWalletLedger {
             $approval = ApprovalRecord::query()->lockForUpdate()->findOrFail($approval->id);
-            Gate::forUser($approver)->authorize('decide', $approval);
+            if (! $direct) {
+                Gate::forUser($approver)->authorize('decide', $approval);
+            }
             $adjustment = ProductWalletAdjustment::query()->lockForUpdate()->findOrFail((int) $approval->source_id);
-            if ((int) $adjustment->requested_by === (int) $approver->id && ! $approver->canBypassApproval()) {
+            if (! $direct && (int) $adjustment->requested_by === (int) $approver->id && ! $approver->canBypassApproval()) {
                 throw ValidationException::withMessages(['approval' => __('The requester cannot approve the same Product Wallet adjustment.')]);
             }
             $store = Store::query()->visibleTo($approver)->whereKey($store->id)->where('status', 'active')->firstOrFail();
@@ -49,7 +54,7 @@ final class ApproveProductWalletAdjustmentAction
                 ['approver_id' => $approver->id, 'decided_at' => now(), 'decision_note' => __('Product Wallet adjustment approved.')],
                 expectedSourceVersion: (string) $adjustment->lock_version,
                 expectedSourceHash: $payloadHash,
-                authorize: static function (ApprovalRecord $record) use ($approver): void {
+                authorize: $direct ? null : static function (ApprovalRecord $record) use ($approver): void {
                     Gate::forUser($approver)->authorize('decide', $record);
                 },
             );

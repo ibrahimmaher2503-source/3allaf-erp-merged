@@ -701,7 +701,7 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
             return back()->withInput()->withErrors(['adjustment' => UserSafeError::message($exception)]);
         }
 
-        return back()->with('success', __('Loyalty adjustment submitted for approval.'));
+        return back()->with('success', __('Loyalty adjustment approved and posted.'));
     })->middleware('can:loyalty.adjust')->name('customers.loyalty.adjustments.store');
 
     Route::post('customers/{customerId}/loyalty/expire', function (Request $request, int $customerId, ExpireLoyaltyAction $action) use ($sellingStore) {
@@ -888,7 +888,7 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
             return back()->withInput()->withErrors(['wallet' => UserSafeError::message($exception)]);
         }
 
-        return back()->with('success', __('Product Wallet adjustment submitted for approval.'));
+        return back()->with('success', __('Product Wallet adjustment approved and posted.'));
     })->middleware('can:product_wallet.adjust')->name('customers.product-wallet.adjustments.store');
 
     Route::post('customers/{customerId}/party-wallet/adjustments', function (Request $request, int $customerId, RequestPartyWalletAdjustmentAction $action) {
@@ -904,7 +904,7 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
             return back()->withInput()->withErrors(['wallet' => UserSafeError::message($exception)]);
         }
 
-        return back()->with('success', __('Party Wallet adjustment submitted for approval.'));
+        return back()->with('success', __('Party Wallet adjustment approved and posted.'));
     })->middleware('can:party_wallet.adjust')->name('customers.party-wallet.adjustments.store');
 
     Route::post('pos/session-legacy/customer/select', function (Request $request) use ($sellingStore) {

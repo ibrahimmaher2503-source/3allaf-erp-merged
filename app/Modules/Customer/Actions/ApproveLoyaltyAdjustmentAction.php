@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\Customer\Actions;
 
 use App\Models\User;
+use App\Modules\Customer\Models\LoyaltyAdjustment;
 use App\Modules\Platform\Actions\ApprovalRecordTransition;
 use App\Modules\Platform\Enums\ApprovalState;
 use App\Modules\Platform\Models\ApprovalRecord;
@@ -17,16 +18,22 @@ final class ApproveLoyaltyAdjustmentAction
 {
     public function __construct(private readonly PostLoyaltyAdjustmentAction $poster) {}
 
-    public function execute(User $approver, ApprovalRecord $approval, Store $store): void
+    /**
+     * With `$direct` (owner decision 2026-12-02, approvals removed) the requester's own submission posts at once:
+     * the adjust permission authorizes it and there is no requester/approver separation.
+     */
+    public function execute(User $approver, ApprovalRecord $approval, Store $store, bool $direct = false): void
     {
-        Gate::forUser($approver)->authorize('decide', $approval);
+        Gate::forUser($approver)->authorize(...($direct ? ['loyalty.adjust'] : ['decide', $approval]));
         abort_unless($approval->decisionPermission() === 'loyalty.approve', 403);
 
-        DB::transaction(function () use ($approver, $approval, $store): void {
+        DB::transaction(function () use ($approver, $approval, $store, $direct): void {
             $approval = ApprovalRecord::query()->lockForUpdate()->findOrFail($approval->id);
-            Gate::forUser($approver)->authorize('decide', $approval);
-            $adjustment = \App\Modules\Customer\Models\LoyaltyAdjustment::query()->lockForUpdate()->findOrFail((int) $approval->source_id);
-            if ((int) $adjustment->requested_by === (int) $approver->id && ! $approver->canBypassApproval()) {
+            if (! $direct) {
+                Gate::forUser($approver)->authorize('decide', $approval);
+            }
+            $adjustment = LoyaltyAdjustment::query()->lockForUpdate()->findOrFail((int) $approval->source_id);
+            if (! $direct && (int) $adjustment->requested_by === (int) $approver->id && ! $approver->canBypassApproval()) {
                 throw ValidationException::withMessages(['approval' => __('The requester cannot approve the same loyalty adjustment.')]);
             }
 
@@ -44,7 +51,7 @@ final class ApproveLoyaltyAdjustmentAction
                 ['approver_id' => $approver->id, 'decided_at' => now(), 'decision_note' => __('Loyalty adjustment approved.')],
                 expectedSourceVersion: (string) $adjustment->lock_version,
                 expectedSourceHash: $hash,
-                authorize: static function (ApprovalRecord $record) use ($approver): void {
+                authorize: $direct ? null : static function (ApprovalRecord $record) use ($approver): void {
                     Gate::forUser($approver)->authorize('decide', $record);
                 },
             );

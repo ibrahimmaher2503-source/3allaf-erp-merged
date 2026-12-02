@@ -55,7 +55,7 @@ final class RequestProductWalletAdjustmentAction
         $payloadHash = WalletPolicy::payloadHash($payload);
 
         try {
-            $requested = DB::transaction(function () use ($actor, $customer, $store, $operation, $amount, $targetLedgerId, $sourceType, $sourceId, $sourceLineId, $sourceReference, $reason, $idempotencyKey, $payload, $payloadHash, $adjustmentPolicyVersion): ProductWalletAdjustment {
+            $requested = DB::transaction(function () use ($actor, $customer, $store, $operation, $amount, $targetLedgerId, $sourceType, $sourceId, $sourceLineId, $sourceReference, $reason, $idempotencyKey, $payloadHash, $adjustmentPolicyVersion): ProductWalletAdjustment {
                 Customer::query()->lockForUpdate()->findOrFail($customer->id);
                 $existing = ProductWalletAdjustment::query()->where('idempotency_key', $idempotencyKey)->lockForUpdate()->first();
                 if ($existing !== null) {
@@ -107,8 +107,9 @@ final class RequestProductWalletAdjustmentAction
                 return $adjustment->fresh(['approvalRecord']);
             }, 5);
 
-            if ($actor->canBypassApproval() && $requested->approvalRecord?->approval_state->value === 'pending') {
-                app(ApproveProductWalletAdjustmentAction::class)->execute($actor, $requested->approvalRecord, $store);
+            // Owner decision 2026-12-02: approvals removed; the adjustment posts immediately.
+            if ($requested->approvalRecord?->approval_state->value === 'pending') {
+                app(ApproveProductWalletAdjustmentAction::class)->execute($actor, $requested->approvalRecord, $store, direct: true);
             }
 
             return $requested->fresh(['approvalRecord']);

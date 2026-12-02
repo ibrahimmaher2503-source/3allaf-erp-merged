@@ -111,12 +111,12 @@
         @endif
 
         @if ($customer !== null && ! $policyError && $canAdjust)
-            @php($superAdminDirectAction = auth()->user()?->canBypassApproval())
+            @php($superAdminDirectAction = true) {{-- Owner decision 2026-12-02: approvals removed; adjustments apply immediately. --}}
             <section class="rounded-2xl border border-violet-200 bg-violet-50/50 p-5 shadow-sm" data-guide="{{ $guidePrefix }}-adjustment">
                 <div class="flex items-center gap-2">
                     <h2 class="text-lg font-semibold text-violet-950">{{ $superAdminDirectAction ? __('Apply sensitive adjustment') : __('Request sensitive adjustment') }}</h2>
                     <x-context-help :title="$superAdminDirectAction ? __('Apply sensitive adjustment') : __('Request sensitive adjustment')" :label="__('Open contextual help')">
-                        <p>{{ $superAdminDirectAction ? __('Super Admin adjustments are applied immediately and recorded in the approval history.') : __('A correction requires a separate approval before it changes the balance.') }}</p>
+                        <p>{{ $superAdminDirectAction ? __('Adjustments are applied immediately and recorded in the approval history.') : __('A correction requires a separate approval before it changes the balance.') }}</p>
                     </x-context-help>
                 </div>
                 <form method="POST" action="{{ $adjustmentRoute }}" class="mt-5 grid min-w-0 gap-4 sm:grid-cols-2 lg:grid-cols-4">
