@@ -11,6 +11,7 @@ use App\Modules\Customer\Models\CustomerReceipt;
 use App\Modules\Customer\Models\CustomerReceiptAllocation;
 use App\Modules\Customer\Support\CustomerBalance;
 use App\Modules\Inventory\Actions\PostInventoryMovement;
+use App\Modules\Inventory\Models\InventoryBatch;
 use App\Modules\Inventory\Models\StockBalance;
 use App\Modules\Inventory\Models\StockMovement;
 use App\Modules\Platform\Models\Branch;
@@ -118,6 +119,94 @@ final class CombinedGiftReceiptReturnTest extends TestCase
         ]);
 
         $this->actingAs($this->actor)->withoutVite();
+    }
+
+    public function test_legacy_return_without_sale_movement_uses_batch_available_at_return_store(): void
+    {
+        $product = Product::factory()->withBatchTracking()->create([
+            'name_en' => 'Combined QA Batch Product',
+            'sale_price' => '100.00',
+            'average_cost' => '10.00',
+        ]);
+        $earlierBatch = InventoryBatch::query()->create([
+            'product_id' => $product->id,
+            'batch_number' => 'COMBINED-EARLIER',
+            'expiry_date' => now()->addDays(30)->toDateString(),
+            'status' => 'active',
+        ]);
+        $returnStoreBatch = InventoryBatch::query()->create([
+            'product_id' => $product->id,
+            'batch_number' => 'COMBINED-RETURN-STORE',
+            'expiry_date' => now()->addDays(60)->toDateString(),
+            'status' => 'active',
+        ]);
+        app(PostInventoryMovement::class)->execute($product->id, $this->outlet->id, '1', 'opening_inventory', '10.0000', 'combined-batch-outlet-opening', batchId: $earlierBatch->id);
+        app(PostInventoryMovement::class)->execute($product->id, $this->warehouse->id, '1', 'opening_inventory', '10.0000', 'combined-batch-warehouse-opening', batchId: $returnStoreBatch->id);
+
+        $sale = Sale::query()->create([
+            'branch_id' => $this->outlet->branch_id,
+            'cashier_id' => $this->actor->id,
+            'customer_id' => $this->customer->id,
+            'document_number' => 'COMBINED-QA-BATCH-SALE-0001',
+            'status' => 'approved',
+            'store_id' => $this->warehouse->id,
+            'idempotency_key' => 'combined-qa-batch-sale-0001',
+            'subtotal' => '100.00',
+            'discount_total' => '0.00',
+            'tax_total' => '0.00',
+            'tax_applicable' => false,
+            'total' => '100.00',
+            'paid_total' => '100.00',
+            'outstanding_amount' => '0.0000',
+            'payment_status' => 'paid',
+            'change_total' => '0.00',
+            'cash_rounding_amount' => '0.00',
+            'payable_total' => '100.00',
+            'currency_code' => 'EGP',
+            'approved_at' => now(),
+            'lock_version' => 1,
+        ]);
+        $line = $sale->lines()->create([
+            'product_id' => $product->id,
+            'line_number' => 1,
+            'item_code' => $product->item_code,
+            'name_ar' => $product->name_ar,
+            'name_en' => $product->name_en,
+            'quantity' => '1',
+            'unit_price' => '100.0000',
+            'gross_amount' => '100.00',
+            'discount_amount' => '0.00',
+            'net_amount' => '100.00',
+        ]);
+        $sale->payments()->create([
+            'payment_method_id' => $this->cash->id,
+            'method_code' => $this->cash->code,
+            'method_type' => 'cash',
+            'amount' => '100.00',
+            'tendered_amount' => '100.00',
+            'change_amount' => '0.00',
+            'idempotency_key' => 'combined-qa-batch-sale-payment-0001',
+            'created_by' => $this->actor->id,
+        ]);
+
+        $action = app(RetailReturnAction::class);
+        $draft = $action->create($this->actor, [
+            'source_sale_id' => $sale->id,
+            'settlement_type' => 'gift_card',
+            'reason' => 'Combined QA legacy batch return',
+            'lines' => [[
+                'sale_line_id' => $line->id,
+                'quantity' => '1',
+                'condition' => 'sellable',
+                'disposition' => 'restock',
+                'return_store_id' => $this->warehouse->id,
+            ]],
+        ], 'combined-batch-return-create-0001');
+        $approved = $action->approve($this->reviewer, $action->submit($this->actor, $draft));
+        $completed = $action->complete($this->reviewer, $approved, 'combined-batch-return-complete-0001');
+        $returnMovement = StockMovement::query()->where('source_type', RetailReturn::class)->where('source_id', $completed->id)->sole();
+
+        self::assertSame($returnStoreBatch->id, $returnMovement->batch_id);
     }
 
     public function test_linked_gift_card_return_restock_and_receipt_breakdown_are_single_postings(): void

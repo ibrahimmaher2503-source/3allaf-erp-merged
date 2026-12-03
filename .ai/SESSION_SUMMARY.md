@@ -2298,3 +2298,8 @@ Verification actually run:
 - Integrated feature/default-warehouse-operations at f21c1587 and hotfix/receipt-balance-breakdown at 8184fa20 on release/2026-12-03-single-warehouse. Preserved both append-only session records when resolving the only merge conflict. The merged refund flow retains both the original stock movement destination and the gift-card/debt split.
 - Focused isolated MariaDB checks passed on the merged code. Tested warehouse receipt through POS checkout and linked returns, the same checkout replay, cash remaining on the outlet, stock balances and stocktake reconciliation, legacy transfer receiving, and both A4 and thermal receipts. A partially paid warehouse sale returned one unit and settled 40 EGP of debt and a 24 EGP gift card exactly once. Full, partial, unpaid and consecutive rounded gift-card refunds also passed. Changed PHP files, locale JSON and the Git diff passed checks. Local test writes rolled back.
 - This is a separate publishing candidate with no new migrations relative to e837f0d2. No production reset, designation, or deployment was performed in this session.
+
+## 2026-12-03 — Scope legacy return batch fallback to its return store
+
+- Reproduced a legacy tracked return choosing a batch stocked at a different location. Kept the original movement batch when known and constrained the fallback to active eligible batches with stock at the return location.
+- Ten focused tests passed with 84 assertions against disposable socket-only MariaDB. No new migration or production data rewrite.

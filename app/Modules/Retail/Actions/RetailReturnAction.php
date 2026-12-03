@@ -297,9 +297,9 @@ final class RetailReturnAction
                         (int) $line->id,
                         false,
                         $saleLine->stock_movement_id === null ? null : (int) $saleLine->stock_movement_id,
-                        // A returned unit goes back into the batch it was sold from (FEFO for legacy sales without one).
+                        // Legacy returns use a local batch with stock; the inbound quantity need not already be on hand.
                         batchId: $saleLine->stockMovement?->batch_id
-                            ?? InventoryBatch::firstExpiringIdFor((int) $line->product_id),
+                            ?? InventoryBatch::firstExpiringIdFor((int) $line->product_id, (int) $returnStore->id, '0.000001'),
                     );
                     $inventoryCost = bcadd($inventoryCost, bcmul((string) $line->quantity, $unitCost, 4), 4);
                 }
