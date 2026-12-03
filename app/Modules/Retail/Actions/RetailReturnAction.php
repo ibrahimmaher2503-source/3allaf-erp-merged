@@ -145,16 +145,17 @@ final class RetailReturnAction
         }, 5);
     }
 
-    public function approve(User $actor, RetailReturn $return): RetailReturn
+    /** With `$direct` (owner decision 2026-12-02, approvals removed) the cashier who submitted the refund approves it. */
+    public function approve(User $actor, RetailReturn $return, bool $direct = false): RetailReturn
     {
-        $this->authorize($actor, 'returns.approve');
+        $this->authorize($actor, $direct ? 'returns.submit' : 'returns.approve');
 
-        return DB::transaction(function () use ($actor, $return): RetailReturn {
+        return DB::transaction(function () use ($actor, $return, $direct): RetailReturn {
             $locked = $this->lockVisible($actor, $return);
             if ($locked->status !== 'submitted') {
                 throw ValidationException::withMessages(['status' => __('Only a submitted refund can be approved.')]);
             }
-            if ((int) $locked->cashier_id === (int) $actor->id && ! $actor->canBypassApproval()) {
+            if (! $direct && (int) $locked->cashier_id === (int) $actor->id && ! $actor->canBypassApproval()) {
                 throw ValidationException::withMessages(['approval' => __('The refund creator cannot approve their own refund.')]);
             }
             $locked->update(['status' => 'approved', 'approved_by' => $actor->id, 'approved_at' => now(), 'lock_version' => (int) $locked->lock_version + 1]);
@@ -190,9 +191,9 @@ final class RetailReturnAction
     /**
      * @param  array<int, array<string, mixed>>  $allocations
      */
-    public function complete(User $actor, RetailReturn $return, string $idempotencyKey, ?int $paymentMethodId = null, ?int $originalPaymentId = null, array $allocations = []): RetailReturn
+    public function complete(User $actor, RetailReturn $return, string $idempotencyKey, ?int $paymentMethodId = null, ?int $originalPaymentId = null, array $allocations = [], bool $direct = false): RetailReturn
     {
-        $this->authorize($actor, 'returns.complete');
+        $this->authorize($actor, $direct ? 'returns.submit' : 'returns.complete');
         $idempotencyKey = trim($idempotencyKey);
         if ($idempotencyKey === '') {
             throw ValidationException::withMessages(['idempotency_key' => __('A refund completion idempotency key is required.')]);

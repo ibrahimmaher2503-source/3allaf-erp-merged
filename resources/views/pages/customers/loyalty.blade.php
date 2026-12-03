@@ -59,7 +59,7 @@
                             <flux:input name="source_reference" :label="__('Source reference')" />
                             <flux:textarea name="reason" :label="__('Reason')" required />
                             <input type="hidden" name="idempotency_key" value="{{ (string) \Illuminate\Support\Str::uuid() }}">
-                            <flux:button type="submit" variant="subtle">{{ __('Submit for approval') }}</flux:button>
+                            <flux:button type="submit" variant="subtle">{{ __('Apply immediately') }}</flux:button>
                         </form>
                     </section>
                 @endcan

@@ -65,7 +65,10 @@ final class CreateAssetEventAction
             $event->transition(['approval_record_id' => $approval->id]);
             app(RecordAuditEvent::class)->execute('assets', 'asset_event_submitted', $event, after: $event->only(['asset_id', 'event_type', 'status', 'resulting_status', 'cost_value', 'approval_record_id']), branchId: $locked->branch_id, storeId: $locked->store_id, reasonCode: $data['event_type']);
 
-            return $event;
+            // Owner decision 2026-12-02: approvals removed; the recorded event applies immediately.
+            app(ApproveAssetEventAction::class)->execute($user, $event, direct: true);
+
+            return $event->fresh();
         }, 5);
     }
 }

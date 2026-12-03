@@ -17,13 +17,13 @@ final class ApproveOpeningInventoryAction
 {
     public function execute(int $id): OpeningInventoryDocument
     {
-        Gate::authorize('inventory_stock_card.approve');
+        // Owner decision 2026-12-02: approvals removed; whoever may create the opening document posts it.
+        Gate::authorize('inventory_stock_card.create');
         $actor = Auth::user(); abort_unless($actor instanceof User, 403);
         $company = app(AuthorizedCompanyContext::class)->resolve($actor, request()->input('company_id'));
         return DB::transaction(function () use ($id, $company): OpeningInventoryDocument {
             $document = OpeningInventoryDocument::query()->lockForUpdate()->findOrFail($id);
             abort_unless((int) $document->company_id === (int) $company->id, 404);
-            if ((int) $document->created_by === (int) Auth::id() && ! Auth::user()?->canBypassApproval()) throw new InvalidArgumentException(__('The creator cannot approve the same Opening Inventory document.'));
             if ($document->status === 'approved') return $document;
             if ($document->status !== 'draft') throw new InvalidArgumentException(__('Only a draft opening inventory document can be approved.'));
             $lineCount = $document->lines()->count();

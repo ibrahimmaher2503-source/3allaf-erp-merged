@@ -21,16 +21,22 @@ use InvalidArgumentException;
 
 final class ApprovePartyWalletAdjustmentAction
 {
-    public function execute(User $approver, ApprovalRecord $approval, Store $store): PartyWalletLedger
+    /**
+     * With `$direct` (owner decision 2026-12-02, approvals removed) the requester's own submission posts at once:
+     * the adjust permission authorizes it and there is no requester/approver separation.
+     */
+    public function execute(User $approver, ApprovalRecord $approval, Store $store, bool $direct = false): PartyWalletLedger
     {
-        Gate::forUser($approver)->authorize('decide', $approval);
+        Gate::forUser($approver)->authorize(...($direct ? ['party_wallet.adjust'] : ['decide', $approval]));
         abort_unless($approval->source_type === 'party_wallet_adjustments' && $approval->decisionPermission() === 'party_wallet.approve', 403);
 
-        return DB::transaction(function () use ($approver, $approval, $store): PartyWalletLedger {
+        return DB::transaction(function () use ($approver, $approval, $store, $direct): PartyWalletLedger {
             $approval = ApprovalRecord::query()->lockForUpdate()->findOrFail($approval->id);
-            Gate::forUser($approver)->authorize('decide', $approval);
+            if (! $direct) {
+                Gate::forUser($approver)->authorize('decide', $approval);
+            }
             $adjustment = PartyWalletAdjustment::query()->lockForUpdate()->findOrFail((int) $approval->source_id);
-            if ((int) $adjustment->requested_by === (int) $approver->id && ! $approver->canBypassApproval()) {
+            if (! $direct && (int) $adjustment->requested_by === (int) $approver->id && ! $approver->canBypassApproval()) {
                 throw ValidationException::withMessages(['approval' => __('The requester cannot approve the same Party Wallet adjustment.')]);
             }
             $store = Store::query()->visibleTo($approver)->whereKey($store->id)->where('status', 'active')->firstOrFail();
@@ -47,7 +53,7 @@ final class ApprovePartyWalletAdjustmentAction
                 $approval, ApprovalState::Approved, 'approval_approved',
                 ['approver_id' => $approver->id, 'decided_at' => now(), 'decision_note' => __('Party Wallet adjustment approved.')],
                 expectedSourceVersion: (string) $adjustment->lock_version, expectedSourceHash: $payloadHash,
-                authorize: static function (ApprovalRecord $record) use ($approver): void {
+                authorize: $direct ? null : static function (ApprovalRecord $record) use ($approver): void {
                     Gate::forUser($approver)->authorize('decide', $record);
                 },
             );

@@ -365,7 +365,7 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
         $reviewProducts = Product::query()->whereIn('id', collect($reviewLines)->pluck('product_id')->filter())->get()->keyBy('id');
 
         return view('inventory.transfer-approval-review', compact('transfer', 'visibleStores', 'reviewLines', 'reviewProducts'));
-    })->middleware('can:transfers.approve')->name('inventory.transfers.approval-review');
+    })->middleware('can:transfers.submit')->name('inventory.transfers.approval-review');
     $router->get('inventory/transfers/receiving', function () {
         $actor = request()->user();
         abort_unless($actor instanceof User, 403);
@@ -468,7 +468,10 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
         try {
             $transfer = $action->execute((int) $validated['source_store_id'], (int) $validated['destination_store_id'], $validated['lines'], $validated['reason_code'], $validated['reason_notes'] ?? null, $validated['idempotency_key'] ?? null, $validated['invoice_reference'] ?? null);
 
-            return redirect()->route('inventory.transfers.edit', $transfer)->with('success', __('Transfer saved as draft.'));
+            // Owner decision 2026-12-02: approvals removed; saving sends the transfer to its destinations.
+            app(SubmitStockTransferAction::class)->execute($transfer->id);
+
+            return redirect()->route('inventory.transfers')->with('success', __('Transfer sent to its destinations for receiving.'));
         } catch (AuthorizationException $exception) {
             throw $exception;
         } catch (InvalidArgumentException $exception) {
@@ -486,7 +489,9 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
         try {
             $saved = $action->execute($transfer->id, (int) $validated['source_store_id'], (int) $validated['destination_store_id'], $validated['lines'], $validated['reason_code'], $validated['reason_notes'] ?? null, $validated['lock_version'] ?? $transfer->lock_version, $validated['invoice_reference'] ?? null);
 
-            return redirect()->route('inventory.transfers.edit', $saved)->with('success', __('Transfer draft updated.'));
+            app(SubmitStockTransferAction::class)->execute($saved->id);
+
+            return redirect()->route('inventory.transfers')->with('success', __('Transfer sent to its destinations for receiving.'));
         } catch (AuthorizationException $exception) {
             throw $exception;
         } catch (InvalidArgumentException $exception) {
@@ -554,7 +559,7 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
 
             return back()->withInput()->with('error', __('Inventory operation failed. Please review the record and try again.'));
         }
-    })->whereNumber('transfer')->middleware('can:transfers.approve')->name('inventory.transfers.approve');
+    })->whereNumber('transfer')->middleware('can:transfers.submit')->name('inventory.transfers.approve');
 
     $router->post('inventory/transfers/{transfer}/request-approval', function (StockTransfer $transfer, RequestStockTransferApprovalAction $action) {
         try {
@@ -640,7 +645,7 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
         try {
             $action->execute($adjustment->id);
 
-            return back()->with('success', __('Adjustment submitted in Local Demo.'));
+            return back()->with('success', __('Adjustment approved and movement posted.'));
         } catch (Throwable $exception) {
             if ($exception instanceof AuthorizationException) {
                 throw $exception;
@@ -654,7 +659,7 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
 
     $router->post('inventory/adjustments/{adjustment}/approve', function (InventoryAdjustment $adjustment, ApproveInventoryAdjustmentAction $action) {
         try {
-            $action->execute($adjustment->id);
+            $action->execute($adjustment->id, direct: true);
 
             return back()->with('success', __('Adjustment approved and movement posted.'));
         } catch (AuthorizationException $exception) {
@@ -666,7 +671,7 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
 
             return back()->with('error', __('Inventory operation failed. Please review the record and try again.'));
         }
-    })->whereNumber('adjustment')->middleware('can:inventory_stock_card.approve')->name('inventory.adjustments.approve');
+    })->whereNumber('adjustment')->middleware('can:inventory_stock_card.view')->name('inventory.adjustments.approve');
 
     $router->post('inventory/documents/{documentType}', function (string $documentType, SaveInventoryAdjustmentAction $action) {
         $validated = request()->validate([
@@ -680,9 +685,10 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
             'lines.*.unit_cost' => ['nullable', 'numeric', 'min:0'],
         ]);
         try {
-            $document = $action->execute([...$validated, 'adjustment_type' => $documentType], $validated['lines']);
+            // Owner decision 2026-12-02: approvals removed; saving posts the movement immediately.
+            $document = DB::transaction(fn () => app(ApproveInventoryAdjustmentAction::class)->execute($action->execute([...$validated, 'adjustment_type' => $documentType], $validated['lines'])->id, direct: true));
 
-            return redirect()->route('inventory.adjustments.edit', $document)->with('success', __('Inventory movement saved as draft.'));
+            return redirect()->route('inventory.adjustments.edit', $document)->with('success', __('Inventory movement saved and posted.'));
         } catch (AuthorizationException|ValidationException $exception) {
             throw $exception;
         } catch (InvalidArgumentException $exception) {
@@ -693,9 +699,9 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
     $router->post('inventory/adjustments', function (SaveInventoryAdjustmentAction $action) {
         $validated = request()->validate(['store_id' => ['required', 'integer'], 'adjustment_type' => ['required', 'in:entry,exit,exchange,adjustment'], 'reason_code' => ['required', 'in:opening_stock,opening_inventory,count_variance,reversal,weight_loss,damage,moisture,scale_variance,entry_error'], 'reason_notes' => ['nullable', 'string', 'max:1000'], 'allow_negative' => ['nullable', 'boolean'], 'lines' => ['required', 'array', 'min:1'], 'lines.*.product_id' => ['required', 'integer'], 'lines.*.quantity_delta' => ['required', 'decimal:0,6', 'not_in:0'], 'lines.*.unit_cost' => ['nullable', 'numeric', 'min:0']]);
         try {
-            $document = $action->execute($validated, $validated['lines']);
+            $document = DB::transaction(fn () => app(ApproveInventoryAdjustmentAction::class)->execute($action->execute($validated, $validated['lines'])->id, direct: true));
 
-            return redirect()->route('inventory.adjustments.edit', $document)->with('success', __('Inventory movement saved as draft.'));
+            return redirect()->route('inventory.adjustments.edit', $document)->with('success', __('Inventory movement saved and posted.'));
         } catch (AuthorizationException $exception) {
             throw $exception;
         } catch (InvalidArgumentException $exception) {
@@ -710,9 +716,9 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
     $router->post('inventory/adjustments/{adjustment}', function (InventoryAdjustment $adjustment, SaveInventoryAdjustmentAction $action) {
         $validated = request()->validate(['store_id' => ['required', 'integer'], 'adjustment_type' => ['required', 'in:entry,exit,exchange,adjustment'], 'reason_code' => ['required', 'in:opening_stock,opening_inventory,count_variance,reversal,weight_loss,damage,moisture,scale_variance,entry_error'], 'reason_notes' => ['nullable', 'string', 'max:1000'], 'allow_negative' => ['nullable', 'boolean'], 'lines' => ['required', 'array', 'min:1'], 'lines.*.product_id' => ['required', 'integer'], 'lines.*.quantity_delta' => ['required', 'decimal:0,6', 'not_in:0'], 'lines.*.unit_cost' => ['nullable', 'numeric', 'min:0']]);
         try {
-            $document = $action->execute($validated, $validated['lines'], $adjustment->id, $adjustment->lock_version);
+            $document = DB::transaction(fn () => app(ApproveInventoryAdjustmentAction::class)->execute($action->execute($validated, $validated['lines'], $adjustment->id, $adjustment->lock_version)->id, direct: true));
 
-            return redirect()->route('inventory.adjustments.edit', $document)->with('success', __('Inventory movement draft updated.'));
+            return redirect()->route('inventory.adjustments.edit', $document)->with('success', __('Inventory movement saved and posted.'));
         } catch (AuthorizationException $exception) {
             throw $exception;
         } catch (Throwable $exception) {
@@ -750,7 +756,7 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
         try {
             $action->execute($count->id);
 
-            return back()->with('success', __('Stock count submitted with movement-window calculation.'));
+            return back()->with('success', __('Stock count reconciled; uncounted products were preserved.'));
         } catch (InvalidArgumentException $exception) {
             return back()->with('error', $exception->getMessage());
         } catch (Throwable $exception) {
@@ -959,7 +965,7 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
 
     $router->post('inventory/counts/{count}/reconcile', function (StockCount $count, ReconcileStockCountAction $action) {
         try {
-            $action->execute($count->id);
+            $action->execute($count->id, direct: true);
 
             return back()->with('success', __('Stock count reconciled; uncounted products were preserved.'));
         } catch (Throwable $exception) {
@@ -971,5 +977,5 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
 
             return back()->with('error', __('Inventory operation failed. Please review the record and try again.'));
         }
-    })->whereNumber('count')->middleware('can:stock_counts.reconcile')->name('inventory.counts.reconcile');
+    })->whereNumber('count')->middleware('can:stock_counts.submit')->name('inventory.counts.reconcile');
 });

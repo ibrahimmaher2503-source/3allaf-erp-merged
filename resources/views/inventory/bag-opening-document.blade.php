@@ -47,16 +47,12 @@
         </dl>
 
         @if($document->status === 'submitted')
-            @can('inventory_stock_card.approve')
-                @if($document->created_by === auth()->id() && ! auth()->user()->canBypassApproval())
-                    <flux:text>{{ __('Ask another authorized user to approve this bag opening.') }}</flux:text>
-                @else
-                    <form method="POST" action="{{ route('inventory.adjustments.approve', $document) }}">
-                        @csrf
-                        <flux:button type="submit" variant="primary">{{ __('Approve and post') }}</flux:button>
-                    </form>
-                @endif
-            @endcan
+            @canany(['inventory_stock_card.create', 'inventory_stock_card.open_bag'])
+                <form method="POST" action="{{ route('inventory.adjustments.approve', $document) }}">
+                    @csrf
+                    <flux:button type="submit" variant="primary">{{ __('Post') }}</flux:button>
+                </form>
+            @endcanany
         @elseif($document->status === 'approved' && $document->reversed_at === null && $document->reversal_of_id === null)
             @can('inventory_stock_card.reverse')
                 <form method="POST" action="{{ route('inventory.adjustments.reverse', $document) }}" class="space-y-3 rounded-xl border border-zinc-200 p-4 dark:border-zinc-700">

@@ -170,7 +170,7 @@ final class StagePurchaseInvoiceImportAction
 
     public function createDrafts(PurchaseInvoiceImportBatch $batch, SavePurchaseInvoiceAction $saveAction): PurchaseInvoiceImportBatch
     {
-        Gate::authorize('purchase_invoices_supplier_returns.approve');
+        Gate::authorize('purchase_invoices_supplier_returns.create');
         $actor = Auth::user();
         abort_unless($actor instanceof User, 403);
         $actorId = (int) $actor->getAuthIdentifier();

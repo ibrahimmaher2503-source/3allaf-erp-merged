@@ -8,6 +8,7 @@ use App\Models\User;
 use App\Modules\CashControl\Actions\RecordCashTransactionAction;
 use App\Modules\CashControl\Models\CashAccount;
 use App\Modules\Platform\Actions\AllocateDocumentNumber;
+use App\Modules\Platform\Actions\ApprovalRecordTransition;
 use App\Modules\Platform\Actions\ApproveRequest;
 use App\Modules\Platform\Actions\RecordAuditEvent;
 use App\Modules\Platform\Actions\RejectRequest;
@@ -82,13 +83,15 @@ final class ReviewShiftVarianceAction
     }
 
     /**
-     * Approve the variance and close the shift immutably.
+     * Approve the variance and close the shift immutably. With `$direct` (owner decision 2026-12-02,
+     * approvals removed) the blind close itself closes the shift: no manager review and no
+     * cashier/reviewer separation. The variance, treasury transfer and audit trail are unchanged.
      */
-    public function approveAndClose(User $reviewer, PosShift $shift, ApprovalRecord $approval, int $expectedLockVersion, ?string $note = null): PosShift
+    public function approveAndClose(User $reviewer, PosShift $shift, ApprovalRecord $approval, int $expectedLockVersion, ?string $note = null, bool $direct = false): PosShift
     {
         abort_unless(Auth::id() === $reviewer->id, 403);
 
-        return DB::transaction(function () use ($reviewer, $shift, $approval, $expectedLockVersion, $note): PosShift {
+        return DB::transaction(function () use ($reviewer, $shift, $approval, $expectedLockVersion, $note, $direct): PosShift {
             $shift = $this->lockForReview($shift, $expectedLockVersion);
             /** @var ShiftState $state */
             $state = $shift->getAttribute('status');
@@ -101,18 +104,24 @@ final class ReviewShiftVarianceAction
                 throw new InvalidArgumentException(__('This shift has not been submitted for closing.'));
             }
 
-            $this->assertNotOwnShift($reviewer, $shift);
+            if (! $direct) {
+                $this->assertNotOwnShift($reviewer, $shift);
+            }
 
             $treasuryAccount = $this->treasuryAccount($shift);
             $transferAmount = $this->transferAmount($shift);
 
             $approval = $this->pendingApproval($shift, $approval);
-            app(ApproveRequest::class)->execute(
-                $approval,
-                (string) $shift->getAttribute('lock_version'),
-                $this->approvalHash($shift),
-                $note,
-            );
+            if ($direct) {
+                app(ApprovalRecordTransition::class)->execute(record: $approval, state: ApprovalState::Approved, event: 'approval_approved', attributes: ['approver_id' => $reviewer->id, 'decision_note' => __('Posted directly.'), 'decided_at' => now()], expectedSourceVersion: $approval->source_version, expectedSourceHash: $approval->source_hash);
+            } else {
+                app(ApproveRequest::class)->execute(
+                    $approval,
+                    (string) $shift->getAttribute('lock_version'),
+                    $this->approvalHash($shift),
+                    $note,
+                );
+            }
 
             $before = $shift->only(['status', 'closing_document_number', 'lock_version']);
             $shift->update([
@@ -139,6 +148,7 @@ final class ReviewShiftVarianceAction
                     sourceType: PosShift::class,
                     sourceId: (int) $shift->getKey(),
                     reference: (string) $shift->getAttribute('closing_document_number'),
+                    ability: $direct ? 'shifts_cash_movements.submit' : 'shifts_cash_movements.approve',
                 );
             }
 
@@ -147,6 +157,7 @@ final class ReviewShiftVarianceAction
             $this->audit('close_shift', $shift, $before, $reviewer, [
                 'closing_document_number' => $shift->getAttribute('closing_document_number'),
                 'note' => $note,
+                'direct_post' => $direct,
             ]);
 
             return $shift;

@@ -100,8 +100,9 @@ final class RequestPartyWalletAdjustmentAction
                 return $adjustment->fresh(['approvalRecord']);
             }, 5);
 
-            if ($actor->canBypassApproval() && $requested->approvalRecord?->approval_state->value === 'pending') {
-                app(ApprovePartyWalletAdjustmentAction::class)->execute($actor, $requested->approvalRecord, $store);
+            // Owner decision 2026-12-02: approvals removed; the adjustment posts immediately.
+            if ($requested->approvalRecord?->approval_state->value === 'pending') {
+                app(ApprovePartyWalletAdjustmentAction::class)->execute($actor, $requested->approvalRecord, $store, direct: true);
             }
 
             return $requested->fresh(['approvalRecord']);

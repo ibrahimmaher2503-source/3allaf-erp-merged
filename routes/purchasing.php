@@ -111,17 +111,24 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router): void
         return view('purchasing.history', compact('mode', 'purchaseOrders', 'invoices', 'costLines', 'supplierReturns', 'lastPrices', 'suppliers', 'products', 'supplierId', 'productId', 'dateFrom', 'dateTo'));
     };
 
-    $router->livewire('purchasing/orders', 'purchasing::orders')
-        ->middleware('can:purchase_orders.view')
-        ->name('purchasing.orders');
+    if (config('purchasing.purchase_orders_enabled')) {
+        $router->livewire('purchasing/orders', 'purchasing::orders')
+            ->middleware('can:purchase_orders.view')
+            ->name('purchasing.orders');
 
-    $router->livewire('purchasing/orders/create', 'purchasing::orders')
-        ->middleware('can:purchase_orders.create')
-        ->name('purchasing.orders.create');
+        $router->livewire('purchasing/orders/create', 'purchasing::orders')
+            ->middleware('can:purchase_orders.create')
+            ->name('purchasing.orders.create');
 
-    $router->livewire('purchasing/orders/{order}/edit', 'purchasing::orders')
-        ->whereNumber('order')->middleware('can:purchase_orders.edit')
-        ->name('purchasing.orders.edit');
+        $router->livewire('purchasing/orders/{order}/edit', 'purchasing::orders')
+            ->whereNumber('order')->middleware('can:purchase_orders.edit')
+            ->name('purchasing.orders.edit');
+    } else {
+        // Purchase orders are retired (config/purchasing.php): keep the route names so old links land on invoices.
+        $router->get('purchasing/orders', fn () => redirect()->route('purchasing.invoices'))->name('purchasing.orders');
+        $router->get('purchasing/orders/create', fn () => redirect()->route('purchasing.invoices'))->name('purchasing.orders.create');
+        $router->get('purchasing/orders/{order}/edit', fn () => redirect()->route('purchasing.invoices'))->whereNumber('order')->name('purchasing.orders.edit');
+    }
 
     $router->livewire('purchasing/invoices', 'purchasing::invoices')
         ->middleware('can:purchase_invoices_supplier_returns.view')

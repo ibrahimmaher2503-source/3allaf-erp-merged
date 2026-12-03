@@ -199,6 +199,17 @@ final class SubmitBlindShiftCloseAction
                 ],
             );
 
+            // Owner decision 2026-12-02: approvals removed. The submitted count closes the shift at once;
+            // any shortage or overage stays recorded on the submission and the closed shift.
+            app(ReviewShiftVarianceAction::class)->approveAndClose(
+                $cashier,
+                $shift,
+                $approval,
+                (int) $shift->getAttribute('lock_version'),
+                $notes,
+                direct: true,
+            );
+
             return $submission;
         });
     }

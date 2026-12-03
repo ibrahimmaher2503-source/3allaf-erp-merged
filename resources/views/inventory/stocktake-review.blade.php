@@ -61,7 +61,7 @@
     </table></div>
     <div class="border-t border-zinc-200 px-4 py-3 dark:border-zinc-800">{{ $countLines->links() }}</div>
     <div class="flex min-w-0 flex-wrap items-center justify-between gap-3 border-t border-zinc-100 bg-zinc-50/60 px-4 py-3 text-xs dark:border-zinc-800 dark:bg-zinc-800/20 sm:px-5"><p class="text-zinc-600 dark:text-zinc-300">{{ $t('راجع العناصر غير المعدودة قبل الاعتماد. لا تتحول إلى صفر تلقائياً.', 'Review uncounted items before approval. They are never silently converted to zero.') }}</p>
-        @if($count->status === 'submitted')@can('stock_counts.reconcile')@can('stock_counts.approve')@can('stock_counts.post_adjustment')<form method="POST" action="{{ route('inventory.counts.reconcile', $count) }}" onsubmit="return confirm(@js($t('اعتماد الفروقات وترحيل تسويات المخزون؟', 'Approve variances and post inventory adjustments?')))">@csrf<button class="{{ $button }} min-h-10 bg-emerald-700 text-white">{{ $t('اعتماد وترحيل التسوية', 'Approve and post settlement') }}</button></form>@endcan @endcan @endcan @endif
+        @if($count->status === 'submitted')@can('stock_counts.submit')@can('stock_counts.submit')@can('stock_counts.submit')<form method="POST" action="{{ route('inventory.counts.reconcile', $count) }}" onsubmit="return confirm(@js($t('اعتماد الفروقات وترحيل تسويات المخزون؟', 'Approve variances and post inventory adjustments?')))">@csrf<button class="{{ $button }} min-h-10 bg-emerald-700 text-white">{{ $t('اعتماد وترحيل التسوية', 'Approve and post settlement') }}</button></form>@endcan @endcan @endcan @endif
     </div>
 </section>
 @endif

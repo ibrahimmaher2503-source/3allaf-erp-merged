@@ -55,7 +55,7 @@ new #[Title('Purchase Invoice Import')] class extends Component
 
     public function createDrafts(StagePurchaseInvoiceImportAction $action): void
     {
-        Gate::authorize('purchase_invoices_supplier_returns.approve');
+        Gate::authorize('purchase_invoices_supplier_returns.create'); // Owner decision 2026-12-02: approvals removed.
         $batch = PurchaseInvoiceImportBatch::query()->where('created_by', auth()->id())->findOrFail($this->selectedBatchId);
 
         try {
@@ -173,7 +173,7 @@ new #[Title('Purchase Invoice Import')] class extends Component
                     @if (in_array($selectedBatch->status, ['staging', 'ready_for_review'], true))
                         <x-actions.button semantic="cancel" :label="__('Cancel batch')" variant="danger" wire:click="cancelBatch">{{ __('Cancel batch') }}</x-actions.button>
                     @endif
-                    @can('purchase_invoices_supplier_returns.approve')
+                    @can('purchase_invoices_supplier_returns.create')
                         <flux:button variant="primary" wire:click="createDrafts" :disabled="$selectedBatch->status !== 'ready_for_review' || $selectedBatch->invalid_rows > 0">{{ __('Create draft invoices') }}</flux:button>
                     @endcan
                 </div>

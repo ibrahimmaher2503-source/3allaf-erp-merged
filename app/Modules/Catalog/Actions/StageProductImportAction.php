@@ -24,7 +24,6 @@ use App\Support\DataExchange\ImportWorkbook;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Storage;
-use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use OpenSpout\Common\Entity\Cell\FormulaCell;
 use OpenSpout\Reader\Common\Creator\ReaderFactory;
@@ -283,15 +282,11 @@ class StageProductImportAction
 
     public function approve(ProductImportBatch $batch, SaveProductAction $saveProduct): ProductImportBatch
     {
-        Gate::authorize('products_categories_brands.approve');
+        // Owner decision 2026-12-02: approvals removed; the uploader imports their own reviewed batch, reviewers can still import others'.
+        Gate::authorize($batch->created_by === auth()->id() ? ($batch->mode === 'update_existing' ? 'products_categories_brands.edit' : 'products_categories_brands.create') : 'products_categories_brands.approve');
 
         return DB::transaction(function () use ($batch, $saveProduct): ProductImportBatch {
             $batch = ProductImportBatch::query()->lockForUpdate()->findOrFail($batch->id);
-            if ($batch->created_by === auth()->id() && ! auth()->user()?->canBypassApproval()) {
-                throw ValidationException::withMessages([
-                    'approval' => __('The requester cannot approve their own import batch.'),
-                ]);
-            }
             if ($batch->status !== 'ready_for_review' || ! $batch->rows()->where('status', 'valid')->exists()) {
                 throw new InvalidArgumentException(__('Only a reviewed import with at least one valid row can be approved.'));
             }

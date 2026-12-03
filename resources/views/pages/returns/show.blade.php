@@ -59,12 +59,12 @@
             @if ($return->status === 'draft')
                 <form method="POST" action="{{ route('returns.submit', $return) }}">
                     @csrf
-                    <flux:button type="submit" variant="primary">{{ __('Submit for approval') }}</flux:button>
+                    <flux:button type="submit" variant="primary">{{ __('Submit') }}</flux:button>
                 </form>
             @endif
 
             @if ($return->status === 'submitted')
-                @can('returns.approve')
+                @can('returns.submit')
                     <form method="POST" action="{{ route('returns.approve', $return) }}">
                         @csrf
                         <flux:button type="submit" variant="primary">{{ __('Approve') }}</flux:button>

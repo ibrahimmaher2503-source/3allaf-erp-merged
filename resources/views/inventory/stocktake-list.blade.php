@@ -26,11 +26,11 @@
                     @elseif($item->status === 'reconciled')<a class="{{ $button }} border border-zinc-300" href="{{ route('inventory.counts.reconcile-page', $item) }}">{{ $t('عرض الجرد المكتمل', 'View settled count') }}</a>@endif
                     @if((in_array($item->status, ['draft', 'in_progress', 'submitted', 'recount_required'], true) && auth()->user()->can('stock_counts.cancel'))
                         || ($item->status === 'in_progress' && auth()->user()->can('stock_counts.submit'))
-                        || ($item->status === 'submitted' && auth()->user()->can('stock_counts.reconcile')))
+                        || ($item->status === 'submitted' && auth()->user()->can('stock_counts.submit')))
                         <details class="relative" data-stocktake-row-menu><summary class="{{ $button }} cursor-pointer list-none border border-zinc-300 dark:border-zinc-700" aria-label="{{ $t('إجراءات أخرى', 'More actions') }}">⋯</summary>
                             <div class="absolute end-0 z-20 mt-1 flex w-56 flex-col gap-2 rounded-xl border border-zinc-200 bg-white p-3 shadow-lg dark:border-zinc-700 dark:bg-zinc-900">
                                 @if($item->status === 'in_progress')@can('stock_counts.submit')<form method="POST" action="{{ route('inventory.counts.submit', $item) }}">@csrf<x-actions.button type="submit" semantic="confirm" :label="__('Submit')">{{ $t('إرسال', 'Submit') }}</x-actions.button></form>@endcan @endif
-                                @if($item->status === 'submitted')@can('stock_counts.reconcile')<form method="POST" action="{{ route('inventory.counts.reconcile', $item) }}">@csrf<x-actions.button type="submit" semantic="approve" :label="__('Reconcile and approve')">{{ $t('مطابقة واعتماد', 'Reconcile and approve') }}</x-actions.button></form>@endcan @endif
+                                @if($item->status === 'submitted')@can('stock_counts.submit')<form method="POST" action="{{ route('inventory.counts.reconcile', $item) }}">@csrf<x-actions.button type="submit" semantic="approve" :label="__('Reconcile and approve')">{{ $t('مطابقة واعتماد', 'Reconcile and approve') }}</x-actions.button></form>@endcan @endif
                                 @can('stock_counts.cancel')<form method="POST" action="{{ route('inventory.counts.cancel', $item) }}" onsubmit="return confirm(@js($t('إلغاء جلسة الجرد؟', 'Cancel this stocktake?')))">@csrf<label class="text-xs font-semibold">{{ $t('سبب الإلغاء', 'Cancellation reason') }}<input name="reason" required maxlength="1000" class="{{ $field }}"></label><button class="{{ $button }} text-rose-700">{{ $t('إلغاء الجرد', 'Cancel count') }}</button></form>@endcan
                             </div>
                         </details>

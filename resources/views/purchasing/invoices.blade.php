@@ -17,12 +17,10 @@ use App\Modules\Purchasing\Actions\ApprovePurchaseInvoiceAction;
 use App\Modules\Purchasing\Actions\CancelPurchaseInvoiceAction;
 use App\Modules\Purchasing\Actions\RejectPurchaseInvoiceAction;
 use App\Modules\Purchasing\Actions\ReversePurchaseInvoiceAction;
-use App\Modules\Purchasing\Actions\SavePurchaseInvoiceAction;
-use App\Modules\Purchasing\Actions\SubmitPurchaseInvoiceAction;
+use App\Modules\Purchasing\Actions\SaveAndPostPurchaseInvoiceAction;
 use App\Modules\Purchasing\Actions\SavePurchaseDistributionAction;
 use App\Modules\Purchasing\Actions\DeletePurchaseDraftAction;
 use App\Modules\Purchasing\Models\PurchaseInvoice;
-use App\Modules\Purchasing\Models\PurchaseOrder;
 use App\Modules\Purchasing\Queries\SupplierProductPrice;
 use App\Modules\Purchasing\Services\PurchaseInvoiceCalculator;
 use App\Modules\Purchasing\Support\DefaultReceivingWarehouse;
@@ -80,6 +78,9 @@ new #[Title('Purchase Invoices')] class extends Component
 
     public ?int $editingInvoiceId = null;
 
+    /** Idempotency token of the open new-invoice form: a repeated submit cannot post twice. */
+    public string $formToken = '';
+
     public array $invoiceForm = [
         'supplier_id' => '',
         'store_id' => '',
@@ -129,9 +130,7 @@ new #[Title('Purchase Invoices')] class extends Component
         $this->storeFilter = $defaultWarehouse === null ? 'all' : (string) $defaultWarehouse->id;
         $this->invoiceForm['invoice_date'] = now()->toDateString();
 
-        if (($purchaseOrderId = request()->integer('purchase_order')) > 0) {
-            $this->openReceivingModal($purchaseOrderId);
-        } elseif (request()->boolean('create') && Gate::allows('purchase_invoices.draft')) {
+        if (request()->boolean('create') && Gate::allows('purchase_invoices.draft')) {
             $this->openCreateModal();
         }
     }
@@ -170,6 +169,10 @@ new #[Title('Purchase Invoices')] class extends Component
             'lock_version' => 0,
         ];
         $this->lineItems = [$this->emptyLine()];
+        $this->formToken = (string) \Illuminate\Support\Str::uuid();
+        $this->payNowAmount = '';
+        $this->payNowMethodId = '';
+        $this->payNowCashAccountId = '';
         $this->confirmedSupplierId = '';
         $this->pendingSupplierId = '';
         $this->supplierProductsOnly = true;
@@ -283,83 +286,6 @@ new #[Title('Purchase Invoices')] class extends Component
         $this->dispatch('purchase-line-label-ready', url: route('pricing.labels.preview.show'));
     }
 
-    public function openReceivingModal(int $purchaseOrderId): void
-    {
-        Gate::authorize('purchase_invoices.draft');
-        $actor = Auth::user();
-        abort_unless($actor instanceof User, 403);
-
-        $order = PurchaseOrder::query()
-            ->whereIn('store_id', Store::query()->visibleTo($actor)->select('id'))
-            ->with(['lines.product', 'lines.productUnit.unit'])
-            ->findOrFail($purchaseOrderId);
-        abort_unless(in_array($order->status, ['approved', 'partially_received'], true), 422, __('Only approved purchase orders can be received.'));
-
-        $lineItems = $order->lines
-            ->map(function ($line): ?array {
-                $remainingQuantity = bcsub((string) $line->quantity_ordered, (string) $line->quantity_received, 6);
-
-                if (bccomp($remainingQuantity, '0', 6) <= 0) {
-                    return null;
-                }
-
-                $factor = (string) ($line->conversion_factor_snapshot ?? '1');
-                $enteredQuantity = bcdiv($remainingQuantity, $factor, 6);
-                $precision = $line->product?->fractional_quantity ? min(6, (int) ($line->productUnit?->unit?->decimal_places ?? 6)) : 0;
-                $useOrderUnit = $line->product_unit_id !== null
-                    && bccomp($enteredQuantity, bcadd($enteredQuantity, '0', $precision), 6) === 0
-                    && bccomp(bcmul($enteredQuantity, $factor, 6), $remainingQuantity, 6) === 0;
-
-                $remainingBonus = bcsub((string) ($line->bonus_quantity ?? '0'), (string) ($line->bonus_quantity_received ?? '0'), 6);
-                if (bccomp($remainingBonus, '0', 6) < 0) {
-                    $remainingBonus = '0.000000';
-                }
-                $enteredBonus = bcdiv($remainingBonus, $factor, 6);
-                $useOrderUnit = $useOrderUnit && bccomp($enteredBonus, bcadd($enteredBonus, '0', $precision), 6) === 0;
-
-                $discountValue = $line->discount_type === 'amount' && bccomp((string) $line->quantity_ordered, '0', 6) > 0
-                    ? bcdiv(bcmul((string) $line->discount_amount, $remainingQuantity, 10), (string) $line->quantity_ordered, 4)
-                    : (string) $line->discount_value;
-
-                return [
-                    'product_id' => (string) $line->product_id,
-                    'product_unit_id' => $useOrderUnit ? (string) $line->product_unit_id : '',
-                    'purchase_order_line_id' => (string) $line->id,
-                    'quantity' => $useOrderUnit ? $enteredQuantity : $remainingQuantity,
-                    'bonus_quantity' => \App\Support\ProductQuantity::format($useOrderUnit ? $enteredBonus : $remainingBonus),
-                    'unit_cost' => (string) ($useOrderUnit ? $line->entered_unit_price : $line->unit_cost),
-                    'base_consumer_price' => (string) ($line->product?->sale_price ?? 0),
-                    'price_source' => 'approved_purchase_order_cost',
-                    'price_date' => '',
-                    'price_currency' => '',
-                    'discount_type' => $line->discount_type ?: '',
-                    'discount_value' => $discountValue,
-                ];
-            })
-            ->filter()
-            ->values()
-            ->all();
-
-        abort_unless($lineItems !== [], 422, __('This purchase order has no remaining quantity to receive.'));
-
-        $this->resetValidation();
-        $this->editingInvoiceId = null;
-        $this->invoiceForm = [
-            'supplier_id' => (string) $order->supplier_id,
-            'store_id' => (string) $order->store_id,
-            'purchase_order_id' => (string) $order->id,
-            'supplier_reference' => '',
-            'invoice_date' => now()->toDateString(),
-            'currency_code' => (string) Company::query()->whereKey($order->store?->company_id)->value('currency_code'),
-            'notes' => __('Receiving for :number', ['number' => $order->po_number]),
-            'lock_version' => 0,
-        ];
-        $this->lineItems = $lineItems;
-        $this->confirmedSupplierId = (string) $order->supplier_id;
-        $this->supplierProductsOnly = true;
-        $this->showFormModal = true;
-    }
-
     public function openEditModal(int $id): void
     {
         Gate::authorize('purchase_invoices_supplier_returns.edit');
@@ -374,6 +300,10 @@ new #[Title('Purchase Invoices')] class extends Component
 
         $this->resetValidation();
         $this->editingInvoiceId = $invoice->id;
+        $this->formToken = '';
+        $this->payNowAmount = '';
+        $this->payNowMethodId = '';
+        $this->payNowCashAccountId = '';
         $this->invoiceForm = [
             'supplier_id' => (string) $invoice->supplier_id,
             'store_id' => (string) $invoice->store_id,
@@ -687,9 +617,18 @@ new #[Title('Purchase Invoices')] class extends Component
         }
     }
 
-    public function saveInvoice(SavePurchaseInvoiceAction $action): void
+    public function saveInvoice(SaveAndPostPurchaseInvoiceAction $action): void
     {
         Gate::authorize('purchase_invoices.draft');
+        $this->resetErrorBag('approval');
+        $payNow = trim($this->payNowAmount) !== '' && Gate::allows('purchase_invoices.approve');
+        if ($payNow) {
+            $this->validate([
+                'payNowAmount' => 'required|decimal:0,2|gt:0',
+                'payNowMethodId' => 'required|integer|exists:payment_methods,id',
+                'payNowCashAccountId' => 'nullable|integer|exists:cash_accounts,id',
+            ]);
+        }
         $this->validate([
             'invoiceForm.supplier_id' => 'required|exists:suppliers,id',
             'invoiceForm.store_id' => 'required|exists:stores,id',
@@ -715,23 +654,34 @@ new #[Title('Purchase Invoices')] class extends Component
                 lines: $this->lineItems,
                 id: $this->editingInvoiceId,
                 expectedVersion: $this->editingInvoiceId ? (int) $this->invoiceForm['lock_version'] : null,
+                formToken: $this->editingInvoiceId ? null : $this->formToken,
+                payNow: $payNow ? ['amount' => $this->payNowAmount, 'method_id' => (int) $this->payNowMethodId, 'cash_account_id' => $this->payNowCashAccountId !== '' ? (int) $this->payNowCashAccountId : null] : null,
             );
             $this->showFormModal = false;
-            Flux::toast($this->editingInvoiceId ? __('Purchase invoice updated.') : __('Purchase invoice saved as draft.'), variant: 'success');
+            $this->payNowAmount = '';
+            $this->formToken = '';
+            Flux::toast($payNow ? __('Purchase invoice posted and the supplier payment recorded.') : __('Purchase invoice saved and posted to stock.'), variant: 'success');
             $this->editingInvoiceId = $invoice->id;
+        } catch (\Illuminate\Validation\ValidationException $exception) {
+            throw $exception;
+        } catch (\InvalidArgumentException $exception) {
+            $this->addError('approval', $exception->getMessage());
+            Flux::toast($exception->getMessage(), variant: 'danger');
         } catch (Throwable $exception) {
             Flux::toast(\App\Support\UserSafeError::message($exception), variant: 'danger');
         }
     }
 
-    public function submitInvoice(int $id, SubmitPurchaseInvoiceAction $action): void
+    /** Post an older invoice that was saved or submitted before direct posting existed. */
+    public function postInvoice(int $id, ApprovePurchaseInvoiceAction $action): void
     {
-        Gate::authorize('purchase_invoices_supplier_returns.edit');
+        Gate::authorize('purchase_invoices.draft');
         try {
-            $invoice = PurchaseInvoice::query()->findOrFail($id);
-            $action->execute($invoice->id, $invoice->lock_version);
-            $this->showFormModal = false;
-            Flux::toast(__('Purchase invoice submitted for approval.'), variant: 'success');
+            $invoice = PurchaseInvoice::query()->whereIn('store_id', Store::query()->visibleTo(Auth::user())->select('id'))->findOrFail($id);
+            $action->execute($invoice->id, $invoice->lock_version, directPost: true);
+            Flux::toast(__('Purchase invoice saved and posted to stock.'), variant: 'success');
+        } catch (\InvalidArgumentException $exception) {
+            Flux::toast($exception->getMessage(), variant: 'danger');
         } catch (Throwable $exception) {
             Flux::toast(\App\Support\UserSafeError::message($exception), variant: 'danger');
         }
@@ -898,8 +848,8 @@ new #[Title('Purchase Invoices')] class extends Component
             'lineProducts' => Product::query()->with('productUnits.unit')->whereIn('id', collect($this->lineItems)->pluck('product_id')->filter()->map(fn($id)=>(int)$id))->get()->keyBy('id'),
             'categories' => Category::query()->where('status','active')->orderBy('name_en')->get(),
             'brands' => Brand::query()->where('status','active')->orderBy('name_en')->get(),
-            'payNowMethods' => $this->showReceiving ? \App\Modules\Platform\Models\PaymentMethod::query()->where('status', 'active')->whereNotIn('type', ['gift_card'])->orderBy('id')->get() : collect(),
-            'payNowCashAccounts' => $this->showReceiving ? \App\Modules\CashControl\Models\CashAccount::query()->where('type', 'cash')->where('status', 'active')->orderBy('id')->get() : collect(),
+            'payNowMethods' => ($this->showReceiving || $this->showFormModal) ? \App\Modules\Platform\Models\PaymentMethod::query()->where('status', 'active')->whereNotIn('type', ['gift_card'])->orderBy('id')->get() : collect(),
+            'payNowCashAccounts' => ($this->showReceiving || $this->showFormModal) ? \App\Modules\CashControl\Models\CashAccount::query()->where('type', 'cash')->where('status', 'active')->orderBy('id')->get() : collect(),
             'receivingInvoice' => $this->showReceiving && $this->editingInvoiceId ? PurchaseInvoice::query()->whereIn('store_id', Store::query()->visibleTo(Auth::user())->select('id'))->with(['lines.product','store'])->find($this->editingInvoiceId) : null,
             'distributionInvoice' => $this->showDistribution && $this->editingInvoiceId ? PurchaseInvoice::query()->whereIn('store_id', Store::query()->visibleTo(Auth::user())->select('id'))->with(['lines.product','distributions.destination'])->find($this->editingInvoiceId) : null,
             'invoicePreview' => $this->invoicePreview(),
@@ -1076,7 +1026,7 @@ new #[Title('Purchase Invoices')] class extends Component
             @php($remaining=$invoice->lines->reduce(fn($total,$line)=>bcadd($total,bcsub((string)$line->quantity,$line->distributions->reduce(fn($allocated,$distribution)=>bcadd($allocated,(string)$distribution->quantity,6),'0'),6),6),'0'))
                         @php($stageOneComplete=$invoice->lines->isNotEmpty())
             @php($stage=\App\Modules\Platform\Support\UiLabel::status($invoice->status))
-            @php($nextAction=match($invoice->status){'draft'=>$stageOneComplete?__('Submit for approval'):__('Complete invoice'),'submitted','awaiting_distribution'=>__('Approve invoice'),default=>__('No further action')})
+            @php($nextAction=match($invoice->status){'draft'=>$stageOneComplete?__('Post invoice'):__('Complete invoice'),'submitted','awaiting_distribution'=>__('Post invoice'),default=>__('No further action')})
             <flux:card class="overflow-x-auto !p-3 transition-colors hover:bg-zinc-50/70 dark:hover:bg-zinc-800/40" wire:key="invoice-card-{{ $invoice->id }}">
                 <div class="grid min-w-0 grid-cols-2 items-center gap-x-3 gap-y-2 text-sm sm:grid-cols-4 md:min-w-[52rem] md:grid-cols-[3.5rem_4.5rem_6rem_5rem_5.5rem_6rem_4.5rem_5.5rem_8.5rem] md:gap-x-1 xl:grid-cols-[4rem_5rem_minmax(7rem,1fr)_6rem_6rem_6.5rem_5rem_7rem_9rem] xl:gap-x-2">
                     <div class="min-w-0" x-data="{ copied: false, async copyNumber() { try { await navigator.clipboard.writeText(this.$refs.number.textContent.trim()); this.copied = true; setTimeout(() => this.copied = false, 1500); } catch { this.copied = false; } } }">
@@ -1102,19 +1052,19 @@ new #[Title('Purchase Invoices')] class extends Component
                     <div class="col-span-2 min-w-0 md:col-span-1"><div class="text-[11px] text-text-muted">{{ __('Actions') }}</div><div class="flex items-center gap-1 whitespace-nowrap pb-1">
                             @if ($invoice->status === 'draft')
                                 @if($stageOneComplete)
-                                    @can('purchase_invoices_supplier_returns.edit')
-                                        <flux:button size="sm" variant="primary" wire:click="submitInvoice({{ $invoice->id }})">{{ __('Submit for approval') }}</flux:button>
+                                    @can('purchase_invoices.draft')
+                                        <flux:button size="sm" variant="primary" wire:click="postInvoice({{ $invoice->id }})" wire:loading.attr="disabled" wire:target="postInvoice" wire:confirm="{{ __('Post this invoice to stock and the supplier account now?') }}">{{ __('Post invoice') }}</flux:button>
                                     @else
-                                        <flux:button size="sm" disabled title="{{__('You do not have permission to complete Stage 1.')}}">{{ __('Submit for approval') }}</flux:button>
+                                        <flux:button size="sm" disabled>{{ __('Post invoice') }}</flux:button>
                                     @endcan
                                 @else
                                     <flux:button size="sm" variant="primary" wire:click="openEditModal({{ $invoice->id }})">{{ __('Complete invoice') }}</flux:button>
                                 @endif
                             @elseif (in_array($invoice->status, ['submitted','awaiting_distribution'], true))
-                                @can('purchase_invoices.approve')
-                                    <flux:button size="sm" variant="primary" wire:click="openReceivingReview({{ $invoice->id }})">{{ __('Approve invoice') }}</flux:button>
+                                @can('purchase_invoices.draft')
+                                    <flux:button size="sm" variant="primary" wire:click="postInvoice({{ $invoice->id }})" wire:loading.attr="disabled" wire:target="postInvoice" wire:confirm="{{ __('Post this invoice to stock and the supplier account now?') }}">{{ __('Post invoice') }}</flux:button>
                                 @else
-                                    <flux:button size="sm" disabled>{{ __('Approve invoice') }}</flux:button>
+                                    <flux:button size="sm" disabled>{{ __('Post invoice') }}</flux:button>
                                 @endcan
                             @elseif ($invoice->status === 'approved')
                                 @can('purchase_invoices.approve')
@@ -1182,7 +1132,7 @@ new #[Title('Purchase Invoices')] class extends Component
 
     @if ($showFormModal)
         <flux:card class="space-y-3 p-3 sm:p-4" aria-label="{{ __('Stage 1 — Purchase invoice') }}" data-purchase-invoice-editor x-on:purchase-line-label-ready.window="if (window.purchaseLabelWindow) { window.purchaseLabelWindow.location = $event.detail.url; window.purchaseLabelWindow = null }" x-on:purchase-line-label-error.window="window.purchaseLabelWindow?.close(); window.purchaseLabelWindow = null">
-            <form wire:submit.prevent="saveInvoice" class="space-y-4" data-product-line-editor data-authoritative-financial-preview data-autofocus="true">
+            <form wire:submit.prevent="saveInvoice" wire:confirm="{{ __('Post this invoice to stock and the supplier account now?') }}" class="space-y-4" data-product-line-editor data-authoritative-financial-preview data-autofocus="true">
                 <div class="flex flex-wrap items-center justify-between gap-2"><flux:heading size="lg">{{ __('Stage 1 — Purchase invoice') }}</flux:heading><x-context-help :title="__('Stage 1 — Purchase invoice')" :label="__('Open contextual help')"><p>{{ __('Scan or search products, then save the invoice safely as a draft.') }}</p><p>{{ __('Purchase cost uses only the latest approved cost for this product and supplier in the current company. If no history exists, the cost starts at zero.') }}</p><p>{{ __('The Base Consumer Price List 0 value is a separate selling price and is never used as purchase cost. Line and invoice totals use the supplier-gross unit cost, less any configured discount.') }}</p></x-context-help></div>
                 @if (filled($invoiceForm['purchase_order_id']))
                     <input type="hidden" wire:model="invoiceForm.purchase_order_id" />
@@ -1268,9 +1218,24 @@ new #[Title('Purchase Invoices')] class extends Component
 
                 <flux:input wire:model="invoiceForm.notes" :label="__('Notes')" />
 
-                <div class="flex flex-wrap justify-end gap-2 border-t border-border pt-3">
+                @can('purchase_invoices.approve')
+                    {{-- Owner-approved: optional supplier payment recorded in the same step as posting. --}}
+                    <section class="space-y-3 rounded-lg border border-sky-200 bg-sky-50/60 p-3 dark:border-sky-900 dark:bg-sky-950/30" data-pay-now x-data="{ cashMethods: @js($payNowMethods->filter->isCash()->pluck('id')->map(fn ($id) => (string) $id)->values()) }">
+                        <div><flux:heading size="sm">{{ __('Pay the supplier now (optional)') }}</flux:heading><flux:text class="text-xs">{{ __('Leave empty to keep the whole invoice as supplier debt. Any amount above this invoice pays older invoices first, then old supplier debt, then stays as an advance.') }}</flux:text></div>
+                        <div class="grid gap-3 sm:grid-cols-3">
+                            <flux:input wire:model.live.debounce.300ms="payNowAmount" type="number" min="0.01" step="0.01" :label="__('Paid now')" :placeholder="__('e.g. :amount', ['amount' => number_format((float) $invoicePreview['total'], 2, '.', '')])" />
+                            <flux:select wire:model.live="payNowMethodId" :label="__('Payment method')"><flux:select.option value="">{{ __('Select payment method') }}</flux:select.option>@foreach($payNowMethods as $payMethod)<flux:select.option :value="$payMethod->id">{{ str_starts_with(app()->getLocale(), 'ar') ? $payMethod->name_ar : $payMethod->name_en }}</flux:select.option>@endforeach</flux:select>
+                            <div x-show="cashMethods.includes(String($wire.payNowMethodId))" x-cloak><flux:select wire:model="payNowCashAccountId" :label="__('Cash account')"><flux:select.option value="">{{ __('Select cash account') }}</flux:select.option>@foreach($payNowCashAccounts as $cashAccount)<flux:select.option :value="$cashAccount->id">{{ str_starts_with(app()->getLocale(), 'ar') ? $cashAccount->name_ar : ($cashAccount->name_en ?: $cashAccount->name_ar) }}</flux:select.option>@endforeach</flux:select></div>
+                        </div>
+                        <flux:error name="payNowAmount" /><flux:error name="payNowMethodId" /><flux:error name="payNowCashAccountId" />
+                    </section>
+                @endcan
+                <flux:error name="approval" />
+
+                <div class="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-3">
+                    <flux:text class="me-auto text-xs">{{ __('Saving posts the invoice immediately: stock increases and the amount is added to the supplier account.') }}</flux:text>
                     <flux:button type="button" variant="subtle" wire:click="$set('showFormModal', false)">{{ __('Cancel') }}</flux:button>
-                    <flux:button type="submit" variant="primary">{{ __('Save draft') }}</flux:button>
+                    <flux:button type="submit" variant="primary" wire:loading.attr="disabled" wire:target="saveInvoice"><span wire:loading.remove wire:target="saveInvoice">{{ __('Save and post') }}</span><span wire:loading wire:target="saveInvoice">{{ __('Posting...') }}</span></flux:button>
                 </div>
             </form>
         </flux:card>
@@ -1333,7 +1298,7 @@ new #[Title('Purchase Invoices')] class extends Component
                     @foreach($stores->whereIn('id',array_map('intval',$selectedDestinationIds)) as $store)<td wire:key="distribution-cell-{{ $distributionInvoice->id }}-{{ $line->id }}-{{ $store->id }}" class="p-2"><flux:input wire:key="distribution-input-{{ $distributionInvoice->id }}-{{ $line->id }}-{{ $store->id }}" wire:model.live="distributionMatrix.{{ $line->id }}.{{ $store->id }}" type="number" min="0" step="1" aria-label="{{__('Distribution quantity')}}" /><flux:error name="distributionMatrix.{{ $line->id }}.{{ $store->id }}" />@php($saved=$distributionInvoice->distributions->first(fn($d)=>$d->purchase_invoice_line_id===$line->id&&$d->destination_store_id===$store->id))@if($saved?->effective_selling_price)<div class="mt-1 text-center"><x-money :amount="$saved->effective_selling_price" :currency="$distributionInvoice->currency_code" /></div>@endif</td>@endforeach
                     <td class="p-2 text-center" dir="ltr">{{ $this->formatQuantity($distributed) }}</td><td class="p-2 text-center {{ bccomp(bcsub((string)$line->quantity,$distributed,6),'0',6)!==0?'text-red-600':'text-green-700' }}" dir="ltr">{{ $this->formatQuantity(bcsub((string)$line->quantity,$distributed,6)) }}</td></tr>
                 @endforeach</tbody></table>
-                <div class="flex flex-wrap justify-end gap-2"><flux:button type="button" variant="subtle" wire:click="$set('showDistribution', false)">{{__('Back to invoices')}}</flux:button><flux:button type="submit" variant="primary">{{__('Save distribution')}}</flux:button>@can('purchase_invoices.approve')<flux:button type="button" wire:click="openReceivingReview({{$distributionInvoice->id}})" variant="primary">{{__('Approve invoice')}}</flux:button>@endcan</div>
+                <div class="flex flex-wrap justify-end gap-2"><flux:button type="button" variant="subtle" wire:click="$set('showDistribution', false)">{{__('Back to invoices')}}</flux:button><flux:button type="submit" variant="primary">{{__('Save distribution')}}</flux:button>@can('purchase_invoices.draft')<flux:button type="button" wire:click="postInvoice({{$distributionInvoice->id}})" wire:loading.attr="disabled" wire:target="postInvoice" wire:confirm="{{ __('Post this invoice to stock and the supplier account now?') }}" variant="primary">{{__('Post invoice')}}</flux:button>@endcan</div>
             </form>
         </flux:card>
     @endif

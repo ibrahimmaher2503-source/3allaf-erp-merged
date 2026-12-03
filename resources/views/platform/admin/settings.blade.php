@@ -501,7 +501,7 @@ new #[Title('System Settings')] class extends Component
 
         $this->taxModalOpen = false;
 
-        Flux::toast(variant: 'success', text: auth()->user()?->canBypassApproval() ? __('Super Admin action completed without separate approval.') : __('Tax setting submitted for independent approval.'));
+        Flux::toast(variant: 'success', text: __('Change applied.'));
     }
 
     public function editTaxSetting(int $id): void
@@ -615,7 +615,7 @@ new #[Title('System Settings')] class extends Component
 
         $this->sequenceModalOpen = false;
 
-        Flux::toast(variant: 'success', text: auth()->user()?->canBypassApproval() ? __('Super Admin action completed without separate approval.') : __('Document sequence submitted for independent approval.'));
+        Flux::toast(variant: 'success', text: __('Change applied.'));
     }
 
     public function editDocumentSequence(int $id): void
@@ -659,7 +659,7 @@ new #[Title('System Settings')] class extends Component
             before: $sequence->only(['document_type', 'next_value', 'lock_version']),
             reason: $validated['sequenceOverride']['reason'],
         );
-        Flux::toast(variant: 'success', text: auth()->user()?->canBypassApproval() ? __('Super Admin action completed without separate approval.') : __('Sequence counter override submitted for independent approval.'));
+        Flux::toast(variant: 'success', text: __('Change applied.'));
     }
 
     public function resetDocumentSequenceForm(): void

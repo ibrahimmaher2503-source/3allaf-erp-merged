@@ -10,6 +10,7 @@ use App\Modules\Catalog\Models\Supplier;
 use App\Modules\Inventory\Actions\AllocateStockTransferNumberAction;
 use App\Modules\Inventory\Actions\PostInventoryMovement;
 use App\Modules\Inventory\Models\StockTransfer;
+use App\Modules\Platform\Actions\ApprovalRecordTransition;
 use App\Modules\Platform\Actions\ApproveRequest;
 use App\Modules\Platform\Actions\RecordAuditEvent;
 use App\Modules\Platform\Enums\ApprovalState;
@@ -31,15 +32,22 @@ use InvalidArgumentException;
 
 final class ApprovePurchaseInvoiceAction
 {
-    public function execute(int $id, ?int $expectedVersion = null): PurchaseInvoice
+    /**
+     * Post a purchase invoice: stock, WAC, product card and supplier payable.
+     *
+     * The default path approves a submitted invoice from the approval workflow. With `$directPost`
+     * (owner decision 2026-12-02) a draft is posted immediately by anyone allowed to save purchase
+     * invoices: no approval request, no creator/approver separation. Posting rules are identical.
+     */
+    public function execute(int $id, ?int $expectedVersion = null, bool $directPost = false): PurchaseInvoice
     {
-        Gate::authorize('purchase_invoices.approve');
+        Gate::authorize($directPost ? 'purchase_invoices.draft' : 'purchase_invoices.approve');
 
         $actor = Auth::user();
         abort_unless($actor instanceof User, 403);
         $actorId = (int) $actor->getAuthIdentifier();
 
-        return DB::transaction(function () use ($actor, $actorId, $id, $expectedVersion): PurchaseInvoice {
+        return DB::transaction(function () use ($actor, $actorId, $id, $expectedVersion, $directPost): PurchaseInvoice {
             $visibleStoreIds = Store::query()->visibleTo($actor)->select('id');
             $invoice = PurchaseInvoice::query()
                 ->whereIn('store_id', $visibleStoreIds)
@@ -52,22 +60,27 @@ final class ApprovePurchaseInvoiceAction
             if ($expectedVersion !== null && $invoice->lock_version !== $expectedVersion) {
                 throw new InvalidArgumentException(__('This invoice was modified in another session. Please reload before approving.'));
             }
-            if (! in_array($invoice->status, ['awaiting_distribution', 'submitted'], true)) {
+            $postableStatuses = $directPost ? ['draft', 'awaiting_distribution', 'submitted'] : ['awaiting_distribution', 'submitted'];
+            if (! in_array($invoice->status, $postableStatuses, true)) {
                 throw new InvalidArgumentException(__('Only submitted purchase invoices can be approved.'));
             }
-            if ($invoice->created_by === $actorId && ! $actor->canBypassPurchaseInvoiceApproval()) {
+            if ($invoice->lines->isEmpty()) {
+                throw new InvalidArgumentException(__('A purchase invoice must contain at least one line item.'));
+            }
+            if (! $directPost && $invoice->created_by === $actorId && ! $actor->canBypassPurchaseInvoiceApproval()) {
                 throw new InvalidArgumentException(__('The invoice creator cannot approve the same invoice.'));
             }
             $receivingStore = Store::query()->visibleTo($actor)->where('status', 'active')->lockForUpdate()->findOrFail($invoice->store_id);
 
             $before = $invoice->only(['invoice_number', 'status', 'total_amount', 'lock_version']);
-            $approval = ApprovalRecord::query()
+            $approvalQuery = ApprovalRecord::query()
                 ->where('source_type', 'purchase_invoices')
                 ->where('source_id', (string) $invoice->id)
                 ->where('requested_action', 'approve')
                 ->where('approval_state', ApprovalState::Pending->value)
-                ->lockForUpdate()
-                ->firstOrFail();
+                ->lockForUpdate();
+            // Direct posting has no approval request; a legacy pending one is closed below.
+            $approval = $directPost ? $approvalQuery->first() : $approvalQuery->firstOrFail();
             $this->snapshotLandedCost($invoice);
             $supplier = Supplier::query()->lockForUpdate()->findOrFail($invoice->supplier_id);
             $this->validateSupplierCreditLimit($invoice, $supplier);
@@ -101,8 +114,14 @@ final class ApprovePurchaseInvoiceAction
                     app(SyncSupplierProductAssociation::class)->recordApprovedPrice($invoice, $line, $actorId);
                 }
             }
-            app(ApproveRequest::class)->execute($approval, (string) $before['lock_version'], decisionNote: __('Purchase invoice and stock receipt approved.'));
-            app(RecordAuditEvent::class)->execute(category: 'procurement', event: 'approve_purchase_invoice', source: $invoice, before: $before, after: $invoice->only(['invoice_number', 'status', 'approved_at', 'approved_by', 'lock_version']), storeId: $invoice->store_id, metadata: ['stock_posted' => true, 'wac_posted' => true, 'approval_record_id' => $approval->id]);
+            if ($directPost) {
+                if ($approval !== null) {
+                    app(ApprovalRecordTransition::class)->execute(record: $approval, state: ApprovalState::Approved, event: 'approval_approved', attributes: ['approver_id' => $actorId, 'decision_note' => __('Purchase invoice posted directly.'), 'decided_at' => now()], expectedSourceVersion: $approval->source_version, expectedSourceHash: $approval->source_hash);
+                }
+            } else {
+                app(ApproveRequest::class)->execute($approval, (string) $before['lock_version'], decisionNote: __('Purchase invoice and stock receipt approved.'));
+            }
+            app(RecordAuditEvent::class)->execute(category: 'procurement', event: $directPost ? 'post_purchase_invoice' : 'approve_purchase_invoice', source: $invoice, before: $before, after: $invoice->only(['invoice_number', 'status', 'approved_at', 'approved_by', 'lock_version']), storeId: $invoice->store_id, metadata: ['stock_posted' => true, 'wac_posted' => true, 'direct_post' => $directPost, 'approval_record_id' => $approval?->id]);
 
             return $invoice->fresh(['supplier', 'store', 'lines.product']);
         });

@@ -26,14 +26,18 @@ use InvalidArgumentException;
 
 final class ApprovePurchaseReturnAction
 {
-    public function execute(int $id, ?int $expectedVersion = null): PurchaseReturn
+    /**
+     * Post a supplier return. With `$direct` (owner decision 2026-12-02, approvals removed) the user who may
+     * create supplier returns posts it at once: no creator/approver separation and no approval limit.
+     */
+    public function execute(int $id, ?int $expectedVersion = null, bool $direct = false): PurchaseReturn
     {
-        Gate::authorize('purchase_returns.approve');
+        Gate::authorize($direct ? 'purchase_returns.create' : 'purchase_returns.approve');
         $actor = Auth::user();
         abort_unless($actor instanceof User, 403);
         $actorId = (int) $actor->getAuthIdentifier();
 
-        return DB::transaction(function () use ($actor, $actorId, $id, $expectedVersion): PurchaseReturn {
+        return DB::transaction(function () use ($actor, $actorId, $id, $expectedVersion, $direct): PurchaseReturn {
             $return = PurchaseReturn::query()
                 ->whereIn('store_id', Store::query()->visibleTo($actor)->select('id'))
                 ->with(['lines', 'reason'])
@@ -48,7 +52,7 @@ final class ApprovePurchaseReturnAction
             if ($return->status !== 'submitted') {
                 throw new InvalidArgumentException(__('Only submitted supplier returns can be approved.'));
             }
-            if ($return->created_by === $actorId && ! $actor->canBypassApproval()) {
+            if (! $direct && $return->created_by === $actorId && ! $actor->canBypassApproval()) {
                 throw new InvalidArgumentException(__('The supplier return creator cannot approve the same return.'));
             }
             if ($return->reason === null || ! $return->reason->is_active) {
@@ -66,7 +70,7 @@ final class ApprovePurchaseReturnAction
                 ->lockForUpdate()
                 ->firstOrFail();
             $configuredLimit = app(SupplierReturnPolicy::class)->approvalLimit();
-            if ($configuredLimit !== null && $this->compare($return->total_amount, $configuredLimit) > 0 && ! Gate::forUser($actor)->allows('purchase_returns.approve_over_limit')) {
+            if (! $direct && $configuredLimit !== null && $this->compare($return->total_amount, $configuredLimit) > 0 && ! Gate::forUser($actor)->allows('purchase_returns.approve_over_limit')) {
                 throw new InvalidArgumentException(__('This supplier return exceeds the configured approval limit and requires elevated approval permission.'));
             }
             if ($approval->source_type !== 'purchase_returns'
@@ -79,10 +83,12 @@ final class ApprovePurchaseReturnAction
             if ($approval->source_version !== null && $approval->source_version !== (string) $return->lock_version) {
                 throw ValidationException::withMessages(['source_version' => __('The approval request is stale. Reload the source record and try again.')]);
             }
-            if ($approval->requester_id === $actorId && ! $actor->canBypassApproval()) {
+            if (! $direct && $approval->requester_id === $actorId && ! $actor->canBypassApproval()) {
                 throw ValidationException::withMessages(['approver' => __('A requester cannot approve their own request.')]);
             }
-            Gate::forUser($actor)->authorize('decide', $approval);
+            if (! $direct) {
+                Gate::forUser($actor)->authorize('decide', $approval);
+            }
 
             $invoice = $return->purchase_invoice_id === null ? null : PurchaseInvoice::query()
                 ->where('supplier_id', $return->supplier_id)
@@ -263,7 +269,7 @@ final class ApprovePurchaseReturnAction
                 event: 'approval_approved',
                 attributes: ['approver_id' => $actorId, 'decision_note' => 'Supplier return stock/cost posting approved.', 'decided_at' => now()],
                 expectedSourceVersion: (string) $return->lock_version,
-                authorize: function (ApprovalRecord $locked) use ($actor): mixed {
+                authorize: $direct ? null : function (ApprovalRecord $locked) use ($actor): mixed {
                     if ($locked->requester_id === $actor->id && ! $actor->canBypassApproval()) {
                         throw ValidationException::withMessages(['approver' => __('A requester cannot approve their own request.')]);
                     }

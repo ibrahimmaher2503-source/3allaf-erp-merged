@@ -54,7 +54,8 @@ final class SubmitStockCountAction
             ));
             app(RecordAuditEvent::class)->execute('inventory', 'submit_stock_count', $count, $before, $count->only(['status', 'submitted_at', 'lock_version']), storeId: $count->store_id, metadata: ['uncounted_lines' => $count->lines->where('is_counted', false)->count()]);
 
-            return $count->fresh(['store', 'lines.product']);
+            // Owner decision 2026-12-02: approvals removed; submitting settles the variances immediately.
+            return app(ReconcileStockCountAction::class)->execute($count->id, direct: true);
         });
     }
 }

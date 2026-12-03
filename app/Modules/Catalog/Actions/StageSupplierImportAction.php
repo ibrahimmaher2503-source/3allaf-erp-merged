@@ -17,7 +17,6 @@ use App\Support\DataExchange\ImportWorkbook;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Storage;
-use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use OpenSpout\Common\Entity\Cell\FormulaCell;
 use OpenSpout\Reader\Common\Creator\ReaderFactory;
@@ -184,10 +183,8 @@ class StageSupplierImportAction
 
     public function approve(SupplierImportBatch $batch): SupplierImportBatch
     {
-        Gate::authorize('suppliers.edit');
-        if ($batch->created_by === auth()->id() && ! auth()->user()?->canBypassApproval()) {
-            throw ValidationException::withMessages(['approval' => __('The requester cannot approve their own import batch.')]);
-        }
+        // Owner decision 2026-12-02: approvals removed; the uploader imports their own reviewed batch, reviewers can still import others'.
+        Gate::authorize($batch->created_by === auth()->id() && $batch->mode !== 'update_existing' ? 'suppliers.create' : 'suppliers.edit');
 
         return DB::transaction(function () use ($batch) {
             $batch = SupplierImportBatch::lockForUpdate()->findOrFail($batch->id);

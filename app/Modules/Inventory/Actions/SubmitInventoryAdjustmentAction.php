@@ -63,10 +63,7 @@ final class SubmitInventoryAdjustmentAction
             return $adjustment->fresh(['store', 'lines.product']);
         });
 
-        if (Auth::user()?->canBypassApproval()) {
-            return app(ApproveInventoryAdjustmentAction::class)->execute($submitted->id);
-        }
-
-        return $submitted;
+        // Owner decision 2026-12-02: approvals removed; submitting posts immediately.
+        return app(ApproveInventoryAdjustmentAction::class)->execute($submitted->id, direct: true);
     }
 }

@@ -100,6 +100,9 @@ final class RequestLoyaltyAdjustmentAction
                 metadata: ['actor_id' => $actor->id, 'idempotency_key' => $idempotencyKey, 'approval_record_id' => $approval->id],
             );
 
+            // Owner decision 2026-12-02: approvals removed; the adjustment posts immediately.
+            app(ApproveLoyaltyAdjustmentAction::class)->execute($actor, $approval, $store, direct: true);
+
             return $adjustment->fresh(['approvalRecord']);
         }, 5);
     }
