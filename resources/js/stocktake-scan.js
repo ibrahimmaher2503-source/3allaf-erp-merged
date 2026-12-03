@@ -188,12 +188,15 @@ class StocktakeQuantityEditor {
         this.quantity = root.querySelector('[data-count-quantity]');
         this.note = root.querySelector('[data-count-note]');
         this.status = root.querySelector('[data-count-save-state]');
+        this.messages = document.documentElement.lang.startsWith('ar')
+            ? { pending: 'بانتظار الحفظ', saving: 'جارٍ الحفظ…', saved: 'تم الحفظ', failed: 'تعذر حفظ العد. راجع المدخلات وأعد المحاولة.' }
+            : { pending: 'Waiting to save', saving: 'Saving…', saved: 'Saved', failed: 'Could not save the count. Check the inputs and try again.' };
         this.key = `stocktake:${root.dataset.countId}:${root.dataset.userId}:${root.dataset.storeId}:${root.dataset.lookup}:draft`;
         this.pending = this.readPending();
         if (this.pending) {
             this.quantity.value = this.pending.quantity;
             this.note.value = this.pending.note;
-            this.status.textContent = 'بانتظار الحفظ';
+            this.status.textContent = this.messages.pending;
         }
         this.timer = null;
         this.saving = false;
@@ -202,12 +205,26 @@ class StocktakeQuantityEditor {
                 quantity: this.quantity.value, note: this.note.value, request_id: crypto.randomUUID(),
                 device_id: `browser-${root.dataset.userId}` };
             localStorage.setItem(this.key, JSON.stringify(this.pending));
-            this.status.textContent = 'جارٍ الحفظ…';
+            this.status.textContent = this.messages.pending;
             clearTimeout(this.timer);
             this.timer = setTimeout(() => this.save(), 700);
         };
         this.quantity.addEventListener('input', changed);
         this.note.addEventListener('input', changed);
+        const saveButton = root.querySelector('[data-count-save]');
+        if (saveButton) {
+            const saveNow = () => {
+                if (!this.quantity.reportValidity()) return;
+                clearTimeout(this.timer);
+                this.save();
+            };
+            saveButton.addEventListener('click', saveNow);
+            this.quantity.addEventListener('keydown', (event) => {
+                if (event.key !== 'Enter' || event.isComposing || event.defaultPrevented) return;
+                event.preventDefault();
+                saveNow();
+            });
+        }
         this.online = () => this.save();
         window.addEventListener('online', this.online);
         if (this.pending) this.save();
@@ -220,6 +237,7 @@ class StocktakeQuantityEditor {
     async save() {
         if (this.saving || !this.pending || this.pending.quantity === '') return;
         this.saving = true;
+        this.status.textContent = this.messages.saving;
         const payload = this.pending;
         try {
             const response = await fetch(this.root.dataset.endpoint, {
@@ -227,15 +245,18 @@ class StocktakeQuantityEditor {
                 headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content || '' },
                 body: JSON.stringify(payload),
             });
-            const result = await response.json();
-            if (!response.ok) throw new Error(result.message || 'تعذر حفظ العد. راجع المدخلات وأعد المحاولة.');
+            if (!response.ok) {
+                const result = await response.json().catch(() => null);
+                throw new Error(response.status === 422 && result?.message ? result.message : this.messages.failed);
+            }
+            await response.json();
             if (this.pending?.request_id === payload.request_id) {
                 this.pending = null;
                 localStorage.removeItem(this.key);
-                this.status.textContent = 'تم الحفظ';
+                this.status.textContent = this.messages.saved;
             }
         } catch (error) {
-            this.status.textContent = error.message || 'خطأ في الحفظ';
+            this.status.textContent = error instanceof SyntaxError ? this.messages.failed : error.message || this.messages.failed;
         } finally {
             this.saving = false;
             if (this.pending && this.pending.request_id !== payload.request_id) this.save();
