@@ -124,7 +124,16 @@ final class ReceiveStockTransferAction
             foreach ($transfer->allocations->pluck('destination_store_id')->unique() as $destinationId) {
                 $this->scope->execute((int) $destinationId);
             }
-            // [merge rajeh] Multi-destination (allocation) transfers keep rajeh's per-allocation receiving path.
+            $allocations = $transfer->lines->flatMap(fn ($line) => $line->allocations);
+            if ($allocations->pluck('destination_store_id')->unique()->count() > 1) {
+                $validKeys = $transfer->lines->flatMap(fn ($line) => $line->allocations
+                    ->map(fn ($allocation) => $line->id.'.'.$allocation->id));
+                if ($receivedQuantities === [] || collect(array_keys($receivedQuantities))->diff($validKeys)->isNotEmpty()) {
+                    throw new InvalidArgumentException(__('The receipt contains a line outside this destination allocation.'));
+                }
+            }
+
+            // Multi-destination transfers must use the per-allocation receiving path.
             if ($this->isAllocationReceipt($transfer, $receivedQuantities)) {
                 if ($transfer->status !== 'in_transit') {
                     throw new InvalidArgumentException(__('Only in-transit transfers can be received.'));

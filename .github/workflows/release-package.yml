@@ -61,5 +61,11 @@ jobs:
           name: public-build-${{ steps.commit.outputs.short }}
           path: dist/
           if-no-files-found: error
-      - name: Focused check — opening stock fills only empty product costs (disposable MariaDB)
-        run: ./scripts/qa/mariadb-run.sh focused tests/Feature/OpeningInventoryCostFillTest.php
+      - name: Focused checks — opening stock, shared warehouse checkout and returns (disposable MariaDB)
+        run: >-
+          ./scripts/qa/mariadb-run.sh focused
+          tests/Feature/OpeningInventoryCostFillTest.php
+          tests/Feature/QA/CombinedWarehouseCheckoutTest.php
+          tests/Feature/QA/CombinedGiftReceiptReturnTest.php
+          tests/Feature/QA/CombinedWarehouseTransferTest.php
+          tests/Feature/MergeTransferReceivingRegressionTest.php

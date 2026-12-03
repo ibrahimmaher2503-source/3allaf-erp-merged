@@ -79,6 +79,9 @@ final class MergeTransferReceivingRegressionTest extends TestCase
     {
         $actor = User::factory()->create(['status' => 'active', 'is_super_admin' => true]);
         $this->actingAs($actor);
+        foreach (['transfers.dispatch', 'transfers.receive'] as $ability) {
+            \Illuminate\Support\Facades\Gate::define($ability, static fn (): bool => true);
+        }
         $company = Company::factory()->create();
         $branch = Branch::factory()->create(['company_id' => $company->id]);
         $actor->branchScopes()->create(['branch_id' => $branch->id, 'status' => 'active']);
