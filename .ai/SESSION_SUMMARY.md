@@ -2056,3 +2056,8 @@ Reviewed d9b5319b in isolated clone on review/merge-fixes. Four local fix commit
 - Added Save quantity and Enter on the existing row quantity field, with Arabic and English save feedback. The existing autosave, participation rules, quantity request, and stock settlement flow still apply.
 - JavaScript syntax, Blade PHP compilation, Vite build, and diff hygiene passed. The worktree used the existing lockfile-matched Flux files for the build and emitted the optional Fontaine warning.
 - Code committed as `2e8430b3560e5e3bfaf2d5576eaeda7713f84f1a` and entered in the pending UI batch. No database operation, automated suite, authenticated browser check, push, or deployment occurred. Live acceptance remains pending.
+
+## 2026-12-03 — Publish stocktake row editing to GitHub
+
+- Owner asked to upload the existing stocktake row editing change to GitHub. Pushed only `hotfix/stocktake-inline-edit` to the configured 3allaf ERP repository and verified the remote ref at `12fb08c68d1ed7d22b576874f80530ca453f0250`, which includes implementation commit `2e8430b3560e5e3bfaf2d5576eaeda7713f84f1a`.
+- No application code, tests, authenticated browser checks, merge, database operation, or deployment in this follow-up. The change remains in the pending UI batch.
