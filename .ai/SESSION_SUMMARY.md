@@ -2315,6 +2315,7 @@ Verification actually run:
 - I4 data repair. SOURCE_BASELINE and last verified PRODUCTION_BASELINE: `d915d243`. Read-only production checks found that the original count-session migration was recorded but the participation permission was absent from the catalog. An active System Administrator held the role and could see the warehouse, but the application gate denied the missing permission.
 - The new migration restores only the missing catalog row. It preserves existing permission status and role grants and does not change session membership, store scope, or other authorization checks.
 - Isolated socket-only MariaDB verification covered insertion, safe rerun, preservation of an inactive row, and no deletion on rollback. No production writes, deployment, or authenticated end-to-end verification.
+- Follow-up (D3, source `0055aa44`, production `d915d243`): canonical authorization setup now registers the missing participation permission before the existing default System Administrator grant selection, without reactivating an existing disabled row. An isolated synthetic MariaDB run of authorization setup confirmed the default administrator grant, no cashier grant, and preservation of an inactive entry. No production writes or deployment.
 
 ## 2026-12-03 — Save stocktake quantity in the product row
 

@@ -104,6 +104,7 @@ final class ProductionSeeder extends Seeder
             }
         }
 
+        Permission::query()->firstOrCreate(['code' => 'stock_counts.participate'], ['module' => 'stock_counts', 'action' => 'participate', 'sensitivity' => 'normal', 'status' => 'active']);
         Permission::query()->updateOrCreate(['code' => 'purchase_returns.approve_over_limit'], ['module' => 'purchase_returns', 'action' => 'approve_over_limit', 'sensitivity' => 'sensitive', 'status' => 'active']);
         foreach (['draft', 'distribute', 'approve', 'reverse', 'view_cost', 'change_cost', 'change_list0_price', 'print_labels'] as $action) {
             Permission::query()->updateOrCreate(['code' => 'purchase_invoices.'.$action], ['module' => 'purchase_invoices', 'action' => $action, 'sensitivity' => in_array($action, ['approve', 'reverse', 'change_cost', 'change_list0_price'], true) ? 'sensitive' : 'normal', 'status' => 'active']);
