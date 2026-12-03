@@ -563,7 +563,11 @@ final class RefundWizard extends Component
             $unverifiedMethods = PaymentMethod::query()->where('status', 'active')->where('type', '!=', 'gift_card')->orderBy('code')->limit(30)->get();
         }
 
-        return view('livewire.pos.refund-wizard', compact('sale', 'cashMethod', 'cashAvailable', 'cashRefundAllowed', 'remaining', 'originalTax', 'result', 'searchResults', 'searchBranches', 'unverifiedProducts', 'unverifiedMethods'));
+        $giftCardSplit = $this->step === 6 && $sale !== null && $this->refundMethod === 'gift_card'
+            ? $calculator->giftCardSettlement($sale, (string) ($this->totals['settlement_value'] ?? '0.00'))
+            : null;
+
+        return view('livewire.pos.refund-wizard', compact('sale', 'cashMethod', 'cashAvailable', 'cashRefundAllowed', 'remaining', 'originalTax', 'result', 'searchResults', 'searchBranches', 'unverifiedProducts', 'unverifiedMethods', 'giftCardSplit'));
     }
 
     private function refreshPreview(RetailRefundCalculator $calculator): bool

@@ -306,18 +306,27 @@ final class RetailReturnAction
                 }
 
                 $entitlement = (string) $locked->settlement_value;
-                $arReduction = app(CustomerBalance::class)->outstandingForSale($sourceSale);
-                $arReduction = bccomp($arReduction, $entitlement, 2) > 0 ? $entitlement : $arReduction;
-                $actualRefund = bcsub($entitlement, $arReduction, 2);
+                $isGiftCard = $locked->settlement_type === 'gift_card';
+                if ($isGiftCard) {
+                    $split = $this->calculator->giftCardSettlement($sourceSale, $entitlement);
+                    $arReduction = $split['debt_reduction'];
+                    $settlementValue = $split['gift_card_amount'];
+                } else {
+                    $arReduction = app(CustomerBalance::class)->outstandingForSale($sourceSale);
+                    $arReduction = bccomp($arReduction, $entitlement, 2) > 0 ? $entitlement : $arReduction;
+                    $settlementValue = bcsub($entitlement, $arReduction, 2);
+                }
                 $locked->ar_reduction_value = $arReduction;
-                $locked->actual_refund_value = $locked->settlement_type === 'gift_card' ? '0.00' : $actualRefund;
-                $settlementValue = $locked->settlement_type === 'gift_card' ? $entitlement : $actualRefund;
+                $locked->actual_refund_value = $isGiftCard ? '0.00' : $settlementValue;
                 $locked->settlement_value = $settlementValue;
                 $paymentSnapshot = [];
-                if ($locked->settlement_type === 'gift_card') {
-                    $card = app(GiftCardAction::class)->issue($actor, $settlementValue, (int) $locked->branch_id, (int) $locked->store_id, RetailReturn::class, (string) $locked->id, 'return-gift-card:'.$locked->id, $locked->return_number, $locked->customer_id, (string) $locked->currency_code);
-                    RetailReturnSettlement::query()->create($this->settlementAttributes($locked, $actor, 1, $settlementValue, $idempotencyKey, 'gift_card', null, null, null, $card->id));
-                    $paymentSnapshot[] = ['type' => 'gift_card', 'amount' => $settlementValue, 'gift_card_id' => $card->id];
+                if ($isGiftCard) {
+                    $this->authorize($actor, 'gift_cards.issue');
+                    if (bccomp($settlementValue, '0.00', 2) > 0) {
+                        $card = app(GiftCardAction::class)->issue($actor, $settlementValue, (int) $locked->branch_id, (int) $locked->store_id, RetailReturn::class, (string) $locked->id, 'return-gift-card:'.$locked->id, $locked->return_number, $locked->customer_id, (string) $locked->currency_code);
+                        RetailReturnSettlement::query()->create($this->settlementAttributes($locked, $actor, 1, $settlementValue, $idempotencyKey, 'gift_card', null, null, null, $card->id));
+                        $paymentSnapshot[] = ['type' => 'gift_card', 'amount' => $settlementValue, 'gift_card_id' => $card->id];
+                    }
                 } elseif ($locked->settlement_type === 'exchange') {
                     $exchange = $locked->exchange;
                     if (! $exchange instanceof Exchange) {
@@ -409,6 +418,9 @@ final class RetailReturnAction
                     'payments' => $paymentSnapshot,
                     'approval' => ['approved_by' => $locked->approved_by, 'approved_at' => $locked->approved_at?->toIso8601String()],
                 ];
+                if ($isGiftCard) {
+                    $snapshot['gift_card_amount'] = $settlementValue;
+                }
                 $locked->status = 'completed';
                 $locked->completed_at = now();
                 $locked->completion_idempotency_key = $idempotencyKey;

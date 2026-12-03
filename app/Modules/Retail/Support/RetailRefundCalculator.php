@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\Retail\Support;
 
 use App\Models\User;
+use App\Modules\Customer\Support\CustomerBalance;
 use App\Modules\Platform\Models\Store;
 use App\Modules\Retail\Models\GiftReceipt;
 use App\Modules\Retail\Models\RetailReturnLine;
@@ -17,6 +18,19 @@ use Illuminate\Validation\ValidationException;
 final class RetailRefundCalculator
 {
     private const RESERVED_STATUSES = ['draft', 'inspection', 'submitted', 'approved', 'completed'];
+
+    /** @return array{debt_reduction: numeric-string, gift_card_amount: numeric-string} */
+    public function giftCardSettlement(Sale $sale, string $entitlement): array
+    {
+        // Return settlement records have two decimal places. Never clear more than the outstanding balance.
+        $outstanding = bcadd(app(CustomerBalance::class)->outstandingForSale($sale), '0', 2);
+        $debtReduction = bccomp($outstanding, $entitlement, 2) > 0 ? $entitlement : $outstanding;
+
+        return [
+            'debt_reduction' => $debtReduction,
+            'gift_card_amount' => bcsub($entitlement, $debtReduction, 2),
+        ];
+    }
 
     /**
      * @param  array<int, array<string, mixed>>  $requested
@@ -242,7 +256,16 @@ final class RetailRefundCalculator
 
     private function reservedReturnTotal(Sale $sale, string $column, ?int $excludingReturnId = null): string
     {
-        return (string) $sale->retailReturns()->when($excludingReturnId !== null, fn ($query) => $query->where('id', '!=', $excludingReturnId))->whereIn('status', self::RESERVED_STATUSES)->sum($column);
+        $returns = $sale->retailReturns()
+            ->when($excludingReturnId !== null, fn ($query) => $query->where('id', '!=', $excludingReturnId))
+            ->whereIn('status', self::RESERVED_STATUSES);
+
+        if ($column === 'settlement_value') {
+            // Split Gift Card returns reserve the whole return, including the amount applied to debt.
+            return (string) $returns->selectRaw("COALESCE(SUM(settlement_value + CASE WHEN JSON_EXTRACT(financial_reversal_snapshot, '$.gift_card_amount') IS NOT NULL THEN ar_reduction_value ELSE 0 END), 0) AS total")->value('total');
+        }
+
+        return (string) $returns->sum($column);
     }
 
     private function portion(string $total, string $quantity, string $sourceQuantity, ?string $finalRemaining): string
