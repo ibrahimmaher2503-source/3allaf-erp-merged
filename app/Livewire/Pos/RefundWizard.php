@@ -332,6 +332,7 @@ final class RefundWizard extends Component
         try {
             /** @var User $actor */
             $actor = auth()->user();
+            request()->attributes->set('query_budget_log_only', true);
             $document = $action->execute($actor, [
                 'lines' => $this->unverifiedLines,
                 'payment_method_id' => $this->unverifiedMethodId,
@@ -504,6 +505,7 @@ final class RefundWizard extends Component
             }
             /** @var User $actor */
             $actor = auth()->user();
+            request()->attributes->set('query_budget_log_only', true);
             // Owner decision 2026-12-02: approvals removed; the cashier completes the refund immediately,
             // all in one transaction so a failed payout leaves no half-finished refund behind.
             $document = DB::transaction(function () use ($action, $actor, $sale): RetailReturn {
