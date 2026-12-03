@@ -6,6 +6,7 @@ namespace App\Modules\Inventory\Actions;
 
 use App\Models\User;
 use App\Modules\Catalog\Models\Product;
+use App\Modules\Inventory\Exceptions\OpeningInventoryHasMovements;
 use App\Modules\Inventory\Models\OpeningInventoryDocument;
 use App\Modules\Inventory\Models\ProductStoreAssignment;
 use App\Modules\Inventory\Models\StockMovement;
@@ -54,7 +55,7 @@ final class SaveOpeningInventoryDraftAction
                 if (isset($seen[$key])) throw new InvalidArgumentException(__('The same product and inventory location may appear only once.'));
                 $seen[$key] = true;
                 if ($assignedProductIds->has($product->id) && ! $activeAssignments->has($key)) throw new InvalidArgumentException(__('Assign this product to the selected inventory location before entering an opening quantity.'));
-                if ($existingMovements->has($key)) throw new InvalidArgumentException(__('Opening inventory is blocked because this product and location already have inventory movements.'));
+                if ($existingMovements->has($key)) throw new OpeningInventoryHasMovements((int) $product->id);
                 $cost = $this->unitCost($row['unit_cost'] ?? $product->average_cost);
                 $normalized[] = ['product_id' => $product->id, 'store_id' => $store->id, 'quantity' => $quantity, 'unit_cost' => $cost, 'total_value' => bcmul($quantity, $cost, 4)];
             }

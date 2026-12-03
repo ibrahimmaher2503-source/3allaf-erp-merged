@@ -2303,3 +2303,15 @@ Verification actually run:
 
 - Reproduced a legacy tracked return choosing a batch stocked at a different location. Kept the original movement batch when known and constrained the fallback to active eligible batches with stock at the return location.
 - Ten focused tests passed with 84 assertions against disposable socket-only MariaDB. No new migration or production data rewrite.
+
+## 2026-12-03 — Opening inventory draft rejection feedback
+
+- L2, local candidate from e50113f3. The production error correlation identified a normal stock-history rejection escaping the Livewire draft-save handler as HTTP 500.
+- The draft action now tags that same rejection with its product ID; Livewire catches it narrowly and renders the translated message beside the affected quantity, leaving the form intact. Stock eligibility and all database writes remain unchanged.
+- An isolated PHP probe of the component method reproduced the prior uncaught rejection and passed after the change, also checking normal redirect and propagation of unexpected failures. PHP syntax and Git diff checks passed. No browser, database writes, PHPUnit suite, push, or deployment.
+
+## 2026-12-03 — Restore missing stocktake participation permission
+
+- I4 data repair. SOURCE_BASELINE and last verified PRODUCTION_BASELINE: `d915d243`. Read-only production checks found that the original count-session migration was recorded but the participation permission was absent from the catalog. An active System Administrator held the role and could see the warehouse, but the application gate denied the missing permission.
+- The new migration restores only the missing catalog row. It preserves existing permission status and role grants and does not change session membership, store scope, or other authorization checks.
+- Isolated socket-only MariaDB verification covered insertion, safe rerun, preservation of an inactive row, and no deletion on rollback. No production writes, deployment, or authenticated end-to-end verification.
