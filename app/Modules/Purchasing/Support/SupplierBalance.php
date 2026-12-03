@@ -30,26 +30,61 @@ final class SupplierBalance
         return bcsub(bcadd(bcsub((string) $invoices, (string) $returns, 4), (string) $debits, 4), bcadd((string) $payments, (string) $credits, 4), 4);
     }
 
+    /**
+     * Preload the per-invoice sums used by paidForInvoice() and outstandingForInvoice(), so a list of
+     * invoices costs four aggregate subqueries instead of four queries per row. Results are unchanged.
+     *
+     * @template TBuilder of \Illuminate\Database\Eloquent\Builder
+     *
+     * @param  TBuilder  $query
+     * @return TBuilder
+     */
+    public static function withInvoiceSums($query)
+    {
+        return $query
+            ->withSum(['supplierReturns as approved_returns_sum' => fn ($returns) => $returns->where('status', 'approved')], 'total_amount')
+            ->withSum(['supplierAccountAdjustments as approved_debits_sum' => fn ($adjustments) => $adjustments->where('status', 'approved')->where('direction', 'debit')], 'amount')
+            ->withSum(['supplierAccountAdjustments as approved_credits_sum' => fn ($adjustments) => $adjustments->where('status', 'approved')->where('direction', 'credit')], 'amount')
+            ->withSum(['supplierPaymentAllocations as approved_paid_sum' => fn ($allocations) => $allocations->whereHas('payment', fn ($payment) => $payment->where('status', 'approved'))], 'amount');
+    }
+
     /** @return numeric-string */
     public function paidForInvoice(PurchaseInvoice $invoice): string
     {
-        return bcadd((string) $invoice->supplierPaymentAllocations()->whereHas('payment', fn ($query) => $query->where('status', 'approved'))->sum('amount'), '0', 4);
+        $paid = $this->preloaded($invoice, 'approved_paid_sum')
+            ?? (string) $invoice->supplierPaymentAllocations()->whereHas('payment', fn ($query) => $query->where('status', 'approved'))->sum('amount');
+
+        return bcadd($paid, '0', 4);
     }
 
     /** @return numeric-string */
     public function outstandingForInvoice(PurchaseInvoice $invoice): string
     {
-        if ($invoice->status !== 'approved') return '0.0000';
-        $returns = (string) $invoice->supplierReturns()->where('status', 'approved')->sum('total_amount');
-        $debits = (string) $invoice->supplierAccountAdjustments()->where('status', 'approved')->where('direction', 'debit')->sum('amount');
-        $credits = (string) $invoice->supplierAccountAdjustments()->where('status', 'approved')->where('direction', 'credit')->sum('amount');
+        if ($invoice->status !== 'approved') {
+            return '0.0000';
+        }
+        $returns = $this->preloaded($invoice, 'approved_returns_sum') ?? (string) $invoice->supplierReturns()->where('status', 'approved')->sum('total_amount');
+        $debits = $this->preloaded($invoice, 'approved_debits_sum') ?? (string) $invoice->supplierAccountAdjustments()->where('status', 'approved')->where('direction', 'debit')->sum('amount');
+        $credits = $this->preloaded($invoice, 'approved_credits_sum') ?? (string) $invoice->supplierAccountAdjustments()->where('status', 'approved')->where('direction', 'credit')->sum('amount');
 
         return bcsub(bcadd(bcsub((string) $invoice->total_amount, $returns, 4), $debits, 4), bcadd($this->paidForInvoice($invoice), $credits, 4), 4);
     }
 
+    /** A sum preloaded by withInvoiceSums(), or null when the invoice was loaded without it. */
+    private function preloaded(PurchaseInvoice $invoice, string $attribute): ?string
+    {
+        if (! array_key_exists($attribute, $invoice->getAttributes())) {
+            return null;
+        }
+
+        return (string) ($invoice->getAttributes()[$attribute] ?? '0');
+    }
+
     public function paymentStatusForInvoice(PurchaseInvoice $invoice): string
     {
-        if (bccomp($this->outstandingForInvoice($invoice), '0', 4) <= 0) return 'paid';
+        if (bccomp($this->outstandingForInvoice($invoice), '0', 4) <= 0) {
+            return 'paid';
+        }
 
         return bccomp($this->paidForInvoice($invoice), '0', 4) > 0 ? 'partially_paid' : 'unpaid';
     }
@@ -90,7 +125,9 @@ final class SupplierBalance
     private function currency(string $currencyCode): string
     {
         $currencyCode = strtoupper(trim($currencyCode));
-        if (! preg_match('/^[A-Z]{3}$/', $currencyCode)) throw new InvalidArgumentException(__('Currency code must contain three letters.'));
+        if (! preg_match('/^[A-Z]{3}$/', $currencyCode)) {
+            throw new InvalidArgumentException(__('Currency code must contain three letters.'));
+        }
 
         return $currencyCode;
     }

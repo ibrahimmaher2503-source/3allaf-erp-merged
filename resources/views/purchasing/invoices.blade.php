@@ -824,6 +824,7 @@ new #[Title('Purchase Invoices')] class extends Component
         $invoices = PurchaseInvoice::query()
             ->whereIn('store_id', $visibleStoreIds)
             ->with(['supplier', 'store', 'lines.distributions', 'distributions.destination'])
+            ->tap(fn ($query) => \App\Modules\Purchasing\Support\SupplierBalance::withInvoiceSums($query))
             ->when($this->search !== '', fn ($query) => $query->where(function ($query): void {
                 $query->where('supplier_reference', 'like', '%'.$this->search.'%')
                     ->orWhere('invoice_number', 'like', '%'.$this->search.'%');
