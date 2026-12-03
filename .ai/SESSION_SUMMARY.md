@@ -2298,3 +2298,9 @@ Verification actually run:
 - Integrated feature/default-warehouse-operations at f21c1587 and hotfix/receipt-balance-breakdown at 8184fa20 on release/2026-12-03-single-warehouse. Preserved both append-only session records when resolving the only merge conflict. The merged refund flow retains both the original stock movement destination and the gift-card/debt split.
 - Focused isolated MariaDB checks passed on the merged code. Tested warehouse receipt through POS checkout and linked returns, the same checkout replay, cash remaining on the outlet, stock balances and stocktake reconciliation, legacy transfer receiving, and both A4 and thermal receipts. A partially paid warehouse sale returned one unit and settled 40 EGP of debt and a 24 EGP gift card exactly once. Full, partial, unpaid and consecutive rounded gift-card refunds also passed. Changed PHP files, locale JSON and the Git diff passed checks. Local test writes rolled back.
 - This is a separate publishing candidate with no new migrations relative to e837f0d2. No production reset, designation, or deployment was performed in this session.
+
+## 2026-12-03 — Opening inventory draft rejection feedback
+
+- L2, local candidate from e50113f3. The production error correlation identified a normal stock-history rejection escaping the Livewire draft-save handler as HTTP 500.
+- The draft action now tags that same rejection with its product ID; Livewire catches it narrowly and renders the translated message beside the affected quantity, leaving the form intact. Stock eligibility and all database writes remain unchanged.
+- An isolated PHP probe of the component method reproduced the prior uncaught rejection and passed after the change, also checking normal redirect and propagation of unexpected failures. PHP syntax and Git diff checks passed. No browser, database writes, PHPUnit suite, push, or deployment.

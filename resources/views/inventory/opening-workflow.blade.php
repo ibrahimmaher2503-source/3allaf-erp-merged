@@ -3,6 +3,7 @@
 use App\Models\User;
 use App\Modules\Catalog\Models\Product;
 use App\Modules\Inventory\Actions\SaveOpeningInventoryDraftAction;
+use App\Modules\Inventory\Exceptions\OpeningInventoryHasMovements;
 use App\Modules\Inventory\Models\OpeningInventoryDocument;
 use App\Modules\Inventory\Queries\SearchAssignableProducts;
 use App\Modules\Platform\Models\Store;
@@ -142,6 +143,7 @@ new class extends Component
     public function removeLine(int $productId): void
     {
         unset($this->quantities[(string) $productId], $this->costs[(string) $productId]);
+        $this->resetValidation('quantities.'.$productId);
     }
 
     public function saveDraft(): void
@@ -162,13 +164,20 @@ new class extends Component
             $store = Store::query()->visibleTo($actor)->findOrFail($locationIds->first());
         }
 
+        $this->resetValidation();
         $this->validate([
             'documentDate' => ['required', 'date_format:Y-m-d'], 'quantities' => ['required', 'array', 'min:1', 'max:500'],
             'quantities.*' => ['required', 'regex:/^\d+$/', 'gt:0'], 'costs.*' => ['required', 'regex:/^\d+(?:\.\d{1,4})?$/'],
             'notes' => ['nullable', 'string', 'max:2000'],
         ]);
         $rows = collect($this->quantities)->map(fn ($quantity, $productId) => ['product_id' => (int) $productId, 'store_id' => $store->id, 'quantity' => $quantity, 'unit_cost' => $this->costs[(string) $productId] ?? null])->values()->all();
-        $document = app(SaveOpeningInventoryDraftAction::class)->execute($rows, $this->documentId, $this->notes ?: null, (int) $store->company_id, $this->documentDate);
+        try {
+            $document = app(SaveOpeningInventoryDraftAction::class)->execute($rows, $this->documentId, $this->notes ?: null, (int) $store->company_id, $this->documentDate);
+        } catch (OpeningInventoryHasMovements $exception) {
+            $this->addError('quantities.'.$exception->productId, $exception->getMessage());
+
+            return;
+        }
         $this->redirectRoute('inventory.opening.show', ['document' => $document->id], navigate: true);
     }
 
@@ -209,7 +218,7 @@ new class extends Component
 
         @if($lineProducts->isNotEmpty())
             <div class="overflow-x-auto"><table class="app-data-table min-w-[54rem]"><thead><tr><th>{{ __('Product') }}</th><th>{{ __('Internal / supplier code') }}</th><th>{{ __('Quantity') }}</th><th>{{ __('Unit cost') }}</th><th>{{ __('Line total') }}</th><th><span class="sr-only">{{ __('Actions') }}</span></th></tr></thead><tbody>
-                @foreach($lineProducts as $product)@php($qty=(float)($quantities[$product->id]??0))@php($cost=(float)($costs[$product->id]??0))<tr wire:key="opening-line-{{ $product->id }}"><td data-primary>{{ str_starts_with(app()->getLocale(),'ar')?$product->name_ar:($product->name_en?:$product->name_ar) }}<small class="block text-text-muted" dir="ltr">{{ $product->model_number }}</small></td><td dir="ltr"><span class="font-mono">{{ $product->item_code }}</span><small class="block text-text-muted">{{ $product->preferredProductSupplier?->supplier_item_code }}</small></td><td><flux:input id="opening-quantity-{{ $product->id }}" wire:model.live.debounce.250ms="quantities.{{ $product->id }}" type="number" min="1" step="1" x-on:keydown.enter.prevent="$el.closest('tr').querySelector('[data-opening-cost] input')?.focus()" /></td><td data-opening-cost><flux:input wire:model.live.debounce.250ms="costs.{{ $product->id }}" type="number" min="0" step="0.0001" x-on:keydown.enter.prevent="document.getElementById('opening-product-search')?.focus()" /></td><td class="font-mono" dir="ltr">{{ number_format($qty*$cost,2) }}</td><td><flux:button type="button" size="xs" variant="danger" wire:click="removeLine({{ $product->id }})" :aria-label="__('Remove')">{{ __('Remove') }}</flux:button></td></tr>@endforeach
+                @foreach($lineProducts as $product)@php($qty=(float)($quantities[$product->id]??0))@php($cost=(float)($costs[$product->id]??0))<tr wire:key="opening-line-{{ $product->id }}"><td data-primary>{{ str_starts_with(app()->getLocale(),'ar')?$product->name_ar:($product->name_en?:$product->name_ar) }}<small class="block text-text-muted" dir="ltr">{{ $product->model_number }}</small></td><td dir="ltr"><span class="font-mono">{{ $product->item_code }}</span><small class="block text-text-muted">{{ $product->preferredProductSupplier?->supplier_item_code }}</small></td><td><flux:input id="opening-quantity-{{ $product->id }}" wire:model.live.debounce.250ms="quantities.{{ $product->id }}" type="number" min="1" step="1" x-on:keydown.enter.prevent="$el.closest('tr').querySelector('[data-opening-cost] input')?.focus()" /><flux:error :name="'quantities.'.$product->id" /></td><td data-opening-cost><flux:input wire:model.live.debounce.250ms="costs.{{ $product->id }}" type="number" min="0" step="0.0001" x-on:keydown.enter.prevent="document.getElementById('opening-product-search')?.focus()" /></td><td class="font-mono" dir="ltr">{{ number_format($qty*$cost,2) }}</td><td><flux:button type="button" size="xs" variant="danger" wire:click="removeLine({{ $product->id }})" :aria-label="__('Remove')">{{ __('Remove') }}</flux:button></td></tr>@endforeach
             </tbody></table></div>
             @php($totalQty=collect($quantities)->sum(fn($v)=>(float)$v)) @php($totalValue=$lineProducts->sum(fn($p)=>(float)($quantities[$p->id]??0)*(float)($costs[$p->id]??0)))
             <div class="grid gap-2 sm:grid-cols-3"><div class="rounded-xl bg-surface-muted p-3"><small>{{ __('Product count') }}</small><strong class="block tabular-nums">{{ $lineProducts->count() }}</strong></div><div class="rounded-xl bg-surface-muted p-3"><small>{{ __('Total quantity') }}</small><strong class="block tabular-nums">{{ number_format($totalQty) }}</strong></div><div class="rounded-xl bg-surface-muted p-3"><small>{{ __('Opening inventory value') }}</small><strong class="block tabular-nums" dir="ltr">{{ number_format($totalValue,2) }}</strong></div></div>
