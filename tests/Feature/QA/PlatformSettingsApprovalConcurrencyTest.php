@@ -4,6 +4,8 @@ namespace Tests\Feature\QA;
 
 use App\Models\User;
 use App\Modules\Platform\Actions\PlatformSettingsApprovalAction;
+use App\Modules\Platform\Actions\RequestApproval;
+use App\Modules\Platform\Data\ApprovalRequestData;
 use App\Modules\Platform\Models\ApprovalRecord;
 use App\Modules\Platform\Models\AuditLog;
 use App\Modules\Platform\Models\Branch;
@@ -152,21 +154,86 @@ class PlatformSettingsApprovalConcurrencyTest extends TestCase
         );
         $role->permissions()->sync([$permission->id]);
         $requester->roles()->attach($role->id);
-        UserBranchScope::query()->create([
-            'user_id' => $requester->id,
-            'branch_id' => $branch->id,
-            'status' => 'active',
-        ]);
+        $requester->branchScopes()->create(['branch_id' => $branch->id, 'status' => 'active']);
+        $approver->branchScopes()->create(['branch_id' => $branch->id, 'status' => 'active']);
 
         $this->actingAs($requester);
-        $approval = app(PlatformSettingsApprovalAction::class)->request(
-            resource: 'branch_delete',
-            id: $branch->id,
-            proposed: ['deleted' => true],
-            branchId: $branch->id,
-        );
+        $approval = $this->legacyPendingBranchDelete($branch);
 
         return [$company, $branch, $requester, $approver, $approval, $role];
+    }
+
+    public function test_branch_delete_request_applies_immediately_without_a_pending_approval(): void
+    {
+        $company = Company::factory()->create();
+        $branch = Branch::factory()->for($company)->create();
+        $requester = User::factory()->create(['status' => 'active']);
+        $requester->forceFill(['is_super_admin' => true])->save();
+        $requester->branchScopes()->create(['branch_id' => $branch->id, 'status' => 'active']);
+        $approval = null;
+
+        try {
+            $this->actingAs($requester);
+            $approval = app(PlatformSettingsApprovalAction::class)->request(
+                resource: 'branch_delete',
+                id: $branch->id,
+                proposed: ['deleted' => true],
+                branchId: $branch->id,
+            );
+
+            self::assertSame('approved', $approval->approval_state->value);
+            self::assertSame('inactive', $branch->fresh()->status);
+            self::assertSame(1, AuditLog::query()
+                ->where('source_type', Branch::class)
+                ->where('source_id', (string) $branch->id)
+                ->where('event', 'delete_branch')
+                ->count());
+        } finally {
+            AuditLog::query()->where('branch_id', $branch->id)->delete();
+            if ($approval !== null) {
+                ApprovalRecord::query()->whereKey($approval->id)->delete();
+            }
+            $requester->branchScopes()->where('branch_id', $branch->id)->delete();
+            Branch::query()->whereKey($branch->id)->delete();
+            Company::query()->whereKey($company->id)->delete();
+            User::query()->whereKey($requester->id)->delete();
+        }
+    }
+
+    /**
+     * Owner decision 2026-12-02: request() now applies immediately. Branch deletes requested before that
+     * decision may still be pending, so build one exactly as the former request() did and keep guarding
+     * the legacy approve() path against races, tampering and stale snapshots.
+     */
+    private function legacyPendingBranchDelete(Branch $branch): ApprovalRecord
+    {
+        $before = $branch->fresh()->getAttributes();
+        unset($before['created_at'], $before['updated_at']);
+        $proposed = [
+            'deleted' => true,
+            'store_count' => 0,
+            'active_store_count' => 0,
+            'active_selling_mapping_count' => 0,
+            'active_cash_drawer_count' => 0,
+            'active_user_scope_count' => 2,
+        ];
+        $payload = ['resource' => 'branch_delete', 'id' => $branch->id, 'proposed' => $proposed, 'before' => $before];
+        $sourceHash = hash('sha256', json_encode($payload, JSON_THROW_ON_ERROR));
+
+        return app(RequestApproval::class)->execute(new ApprovalRequestData(
+            sourceType: 'platform_settings',
+            sourceId: 'branch_delete:'.$branch->id,
+            sourceVersion: (string) $branch->id,
+            requestedAction: 'branch_delete',
+            requestPermission: 'branches_stores.logical_delete',
+            branchId: $branch->id,
+            reasonCode: 'MASTER_DELETE',
+            reasonText: null,
+            limitContext: $payload,
+            sourceHash: $sourceHash,
+            idempotencyKey: 'platform-settings-'.$sourceHash.'-'.Str::lower(Str::random(16)),
+            decisionPermission: 'company_settings.approve',
+        ))->fresh();
     }
 
     private function deleteApprovalFixture(
@@ -179,7 +246,7 @@ class PlatformSettingsApprovalConcurrencyTest extends TestCase
     ): void {
         AuditLog::query()->where('branch_id', $branch->id)->delete();
         ApprovalRecord::query()->whereKey($approval->id)->delete();
-        UserBranchScope::query()->where('user_id', $requester->id)->where('branch_id', $branch->id)->delete();
+        UserBranchScope::query()->whereIn('user_id', [$requester->id, $approver->id])->where('branch_id', $branch->id)->delete();
         Branch::query()->whereKey($branch->id)->delete();
         Company::query()->whereKey($company->id)->delete();
         User::query()->whereKey($requester->id)->delete();

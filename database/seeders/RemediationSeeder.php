@@ -45,7 +45,6 @@ use App\Modules\Platform\Models\PaymentMethod;
 use App\Modules\Platform\Models\Permission;
 use App\Modules\Platform\Models\Role;
 use App\Modules\Platform\Models\Store;
-use App\Modules\Pricing\Actions\ApprovePriceProposalAction;
 use App\Modules\Pricing\Actions\CreatePriceProposalAction;
 use App\Modules\Pricing\Actions\SubmitPriceProposalAction;
 use App\Modules\Pricing\Models\PriceLine;
@@ -303,9 +302,7 @@ final class RemediationSeeder extends Seeder
                 'product_card', $referenceKey, null, null, 'Remediation fixture approved price.',
                 $reference, $openAllowed, $minimum, $maximum,
             );
-            $proposal = app(SubmitPriceProposalAction::class)->execute($proposal);
-            Auth::login($users['rem-admin']);
-            app(ApprovePriceProposalAction::class)->execute($proposal);
+            app(SubmitPriceProposalAction::class)->execute($proposal);
         }
 
         if (! InventoryAdjustment::query()->where('idempotency_key', 'remediation-opening-adjustment-001')->exists()) {

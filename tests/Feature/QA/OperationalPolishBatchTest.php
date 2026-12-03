@@ -189,19 +189,22 @@ final class OperationalPolishBatchTest extends TestCase
 
     public function test_quick_actions_use_destination_permissions_for_normal_and_privileged_users(): void
     {
+        config(['purchasing.purchase_orders_enabled' => false]);
         $normal = $this->fixture['user'];
         $reader = Role::query()->create(['code' => 'qa-polish-dashboard-reader', 'name_ar' => 'قارئ', 'name_en' => 'Dashboard reader', 'status' => 'active']);
         $reader->permissions()->attach(Permission::query()->where('code', 'dashboard_reports.view')->value('id'));
         $normal->roles()->sync([$reader->id]);
         $this->assertFalse(Gate::forUser($normal)->allows('stock_counts.create'));
-        $this->assertFalse(Gate::forUser($normal)->allows('purchase_orders.create'));
+        $this->assertFalse(Gate::forUser($normal)->allows('purchase_invoices.draft'));
 
         foreach (['system-administrator', 'company-owner'] as $roleCode) {
             $privileged = User::query()->create(['name' => 'QA '.$roleCode, 'username' => 'qa-polish-'.$roleCode, 'email' => 'qa-polish-'.$roleCode.'@example.test', 'password' => 'disposable-qa-password', 'status' => 'active']);
             $privileged->roles()->attach(Role::query()->where('code', $roleCode)->firstOrFail()->id);
             $privileged->branchScopes()->create(['branch_id' => $this->fixture['branch']->id, 'status' => 'active']);
             $this->assertTrue(Gate::forUser($privileged)->allows('stock_counts.create'));
-            $this->assertTrue(Gate::forUser($privileged)->allows('purchase_orders.create'));
+            $this->assertTrue(Gate::forUser($privileged)->allows('purchase_invoices.draft'));
+            $this->assertTrue(Gate::forUser($privileged)->allows('purchase_invoices_supplier_returns.view'));
+            $this->assertFalse(Gate::forUser($privileged)->allows('purchase_orders.create'));
         }
     }
 

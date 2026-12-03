@@ -20,6 +20,26 @@ use Tests\TestCase;
 
 final class QaDemoDataFrameworkTest extends TestCase
 {
+    private bool $demoResetStarted = false;
+
+    protected function tearDown(): void
+    {
+        try {
+            if ($this->demoResetStarted) {
+                self::assertSame(0, Artisan::call('rajeh:qa-reset', ['--empty' => true]));
+            }
+        } finally {
+            parent::tearDown();
+        }
+    }
+
+    private function enableDemoReset(): void
+    {
+        config()->set('qa-demo.enabled', true);
+        config()->set('qa-demo.password', 'QaOnlyDemoPassword!2026');
+        $this->demoResetStarted = true;
+    }
+
     #[Test]
     public function production_guard_rejects_before_touching_the_database(): void
     {
@@ -61,8 +81,7 @@ final class QaDemoDataFrameworkTest extends TestCase
     #[Test]
     public function catalog_mode_creates_only_catalog_dependencies_and_a_branchless_warehouse(): void
     {
-        config()->set('qa-demo.enabled', true);
-        config()->set('qa-demo.password', 'QaOnlyDemoPassword!2026');
+        $this->enableDemoReset();
 
         self::assertSame(0, Artisan::call('rajeh:qa-reset', ['--catalog' => true]));
         self::assertSame(13, Product::query()->count());
@@ -76,8 +95,7 @@ final class QaDemoDataFrameworkTest extends TestCase
     #[Test]
     public function inventory_and_pos_modes_include_only_their_required_scenarios(): void
     {
-        config()->set('qa-demo.enabled', true);
-        config()->set('qa-demo.password', 'QaOnlyDemoPassword!2026');
+        $this->enableDemoReset();
 
         self::assertSame(0, Artisan::call('rajeh:qa-reset', ['--inventory' => true]));
         self::assertGreaterThan(0, DB::table('stock_balances')->count());
@@ -95,8 +113,8 @@ final class QaDemoDataFrameworkTest extends TestCase
     #[Test]
     public function full_demo_contains_valid_business_scenarios_and_can_be_reset_cleanly(): void
     {
-        config()->set('qa-demo.enabled', true);
-        config()->set('qa-demo.password', 'QaOnlyDemoPassword!2026');
+        $this->enableDemoReset();
+        config(['purchasing.purchase_orders_enabled' => false]);
 
         self::assertSame(0, Artisan::call('rajeh:qa-reset', ['--demo' => true]));
         $this->assertFullDemo();
@@ -106,6 +124,7 @@ final class QaDemoDataFrameworkTest extends TestCase
         self::assertSame(13, Product::query()->count());
 
         self::assertSame(0, Artisan::call('rajeh:qa-reset', ['--empty' => true]));
+        $this->demoResetStarted = false;
         foreach (['users', 'products', 'customers', 'suppliers', 'sales', 'purchase_invoices', 'stock_balances', 'stock_transfers', 'stock_counts', 'pos_shifts'] as $table) {
             self::assertSame(0, DB::table($table)->count(), $table);
         }
@@ -124,7 +143,8 @@ final class QaDemoDataFrameworkTest extends TestCase
         self::assertSame('400.00', (string) Product::query()->where('item_code', 'QA-PRICE-400')->value('sale_price'));
         self::assertTrue(PriceLine::query()->where('amount', '460.000')->exists());
         self::assertTrue(DB::table('purchase_invoices')->where('supplier_reference', 'QA-DRAFT-INVOICE')->where('status', 'draft')->exists());
-        self::assertTrue(DB::table('purchase_invoices')->where('supplier_reference', 'QA-APPROVED-INVOICE')->where('status', 'approved')->exists());
+        self::assertTrue(DB::table('purchase_invoices')->where('supplier_reference', 'QA-APPROVED-INVOICE')->where('status', 'approved')->whereNull('purchase_order_id')->exists());
+        self::assertSame(0, DB::table('purchase_orders')->count());
         self::assertGreaterThan(0, DB::table('purchase_invoice_lines')->count());
         self::assertGreaterThan(0, DB::table('purchase_invoice_lines')->join('barcodes', 'purchase_invoice_lines.product_id', '=', 'barcodes.product_id')->join('purchase_invoices', 'purchase_invoice_lines.purchase_invoice_id', '=', 'purchase_invoices.id')->where('purchase_invoices.supplier_reference', 'QA-DRAFT-INVOICE')->where('barcodes.status', 'active')->count());
         self::assertTrue(DB::table('stock_transfers')->where('status', 'received')->exists());

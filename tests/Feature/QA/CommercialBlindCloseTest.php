@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature\QA;
 
 use App\Models\User;
+use App\Modules\CashControl\Models\CashAccount;
 use App\Modules\Platform\Models\CashDrawer;
 use App\Modules\Platform\Models\PaymentMethod;
 use App\Modules\Platform\Models\Role;
@@ -28,9 +29,15 @@ final class CommercialBlindCloseTest extends TestCase
         $cashier->roles()->sync([Role::query()->where('code', 'cashier')->firstOrFail()->id]);
         $cashier->branchScopes()->create(['branch_id' => $fixture['branch']->id, 'status' => 'active']);
         $cashier->storeScopes()->create(['store_id' => $fixture['store']->id, 'status' => 'active']);
+        $treasury = CashAccount::query()->create([
+            'company_id' => $fixture['company']->id, 'code' => 'QA-BLIND-CASH',
+            'name_ar' => 'خزينة الاختبار', 'name_en' => 'QA treasury', 'type' => 'cash',
+            'currency_code' => 'EGP', 'status' => 'active',
+        ]);
         $drawer = CashDrawer::factory()->create([
             'company_id' => $fixture['company']->id, 'branch_id' => $fixture['branch']->id,
             'store_id' => $fixture['store']->id, 'assigned_user_id' => $cashier->id, 'status' => 'active',
+            'treasury_cash_account_id' => $treasury->id,
         ]);
         $shift = PosShift::query()->create([
             'branch_id' => $fixture['branch']->id, 'store_id' => $fixture['store']->id,
@@ -63,7 +70,9 @@ final class CommercialBlindCloseTest extends TestCase
             ->assertDontSee('Variance');
 
         app(SubmitBlindShiftCloseAction::class)->execute($cashier, $shift, '100', [], (string) Str::uuid());
-        $submission = $shift->fresh()->closingSubmissions()->latest('id')->firstOrFail();
+        $shift->refresh();
+        self::assertSame('closed', $shift->status->value);
+        $submission = $shift->closingSubmissions()->latest('id')->firstOrFail();
         self::assertSame('125.00', (string) $submission->expected_cash);
         self::assertSame('100.00', (string) $submission->actual_cash);
         self::assertSame('64.00', $submission->expected_by_method[$card->code]);

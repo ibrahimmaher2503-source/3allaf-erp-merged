@@ -17,7 +17,6 @@ use App\Modules\Platform\Models\Permission;
 use App\Modules\Platform\Models\Role;
 use App\Modules\Platform\Models\Store;
 use App\Modules\Platform\Support\RequestPermissionLookup;
-use App\Modules\Pricing\Actions\ApprovePriceProposalAction;
 use App\Modules\Pricing\Actions\CreatePriceProposalAction;
 use App\Modules\Pricing\Actions\SubmitPriceProposalAction;
 use App\Modules\Retail\Actions\GiftReceiptAction;
@@ -383,10 +382,6 @@ abstract class Module7TestCase extends TestCase
             null,
             'Approved local Module 7 QA fixture price.',
         );
-        $version = app(SubmitPriceProposalAction::class)->execute($version);
-
-        $this->actingAs($this->reviewer);
-        app(ApprovePriceProposalAction::class)->execute($version);
-        $this->actingAs($this->cashier);
+        app(SubmitPriceProposalAction::class)->execute($version);
     }
 }

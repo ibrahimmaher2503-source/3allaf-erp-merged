@@ -37,7 +37,6 @@ use App\Modules\Platform\Models\PrinterConfiguration;
 use App\Modules\Platform\Models\Role;
 use App\Modules\Platform\Models\Store;
 use App\Modules\Platform\Models\TaxSetting;
-use App\Modules\Pricing\Actions\ApprovePriceProposalAction;
 use App\Modules\Pricing\Actions\CreatePriceProposalAction;
 use App\Modules\Pricing\Actions\SubmitPriceProposalAction;
 use App\Modules\Pricing\Enums\PriceVersionState;
@@ -345,9 +344,7 @@ final class ProductionSetupSeeder extends Seeder
             }
             Auth::login($this->user((string) $row['maker_username']));
             $version = app(CreatePriceProposalAction::class)->execute($product, $store, (string) $row['price_list_code'], (string) $row['price_list_name_ar'], (string) $row['price_list_name_en'], (string) $row['amount'], (string) ($row['source_type'] ?? 'import'), (string) $row['source_reference'], $row['effective_from'] ?? null, $row['effective_to'] ?? null, $row['reason_text'] ?? null, $row['reference_amount'] ?? null, (bool) ($row['open_price_allowed'] ?? false), $row['open_price_minimum'] ?? null, $row['open_price_maximum'] ?? null);
-            $version = app(SubmitPriceProposalAction::class)->execute($version);
-            Auth::login($this->distinctApprover($row, $version->requested_by, "approved_prices.$index"));
-            app(ApprovePriceProposalAction::class)->execute($version);
+            app(SubmitPriceProposalAction::class)->execute($version);
         }
     }
 

@@ -504,6 +504,9 @@ final class PurchaseApprovalReceivingTest extends TestCase
 
     public function test_current_product_cost_defaults_po_and_invoice_without_mutating_drafts_or_history(): void
     {
+        // Purchase orders are retired by default (owner decision 2026-12-02); enable them only to create
+        // the historical PO drafts that a later invoice posting must leave untouched.
+        config(['purchasing.purchase_orders_enabled' => true]);
         $prices = app(SupplierProductPrice::class);
         self::assertSame('10.00', $prices->resolve($this->product, $this->supplier->id, $this->fixture['company']->id)['unit_cost']);
         $earlierOrder = app(SavePurchaseOrderAction::class)->execute(

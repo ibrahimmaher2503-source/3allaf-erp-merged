@@ -36,7 +36,6 @@ use App\Modules\Platform\Models\Role;
 use App\Modules\Platform\Models\Store;
 use App\Modules\Platform\Models\UserBranchScope;
 use App\Modules\Platform\Models\UserStoreScope;
-use App\Modules\Pricing\Actions\ApprovePriceProposalAction;
 use App\Modules\Pricing\Actions\CreatePriceProposalAction;
 use App\Modules\Pricing\Actions\SubmitPriceProposalAction;
 use App\Modules\Pricing\Models\PriceLine;
@@ -94,7 +93,7 @@ final class DemoErpSeeder extends Seeder
             $supplier = $this->supplier();
             $product = $this->product($category);
             $this->productSupplier($product, $supplier);
-            $this->price($product, $salesStore, $approver);
+            $this->price($product, $salesStore);
             $customer = $this->customer($administrator, $salesStore);
 
             $purchaseInvoice = $this->purchaseReceipt($administrator, $approver, $supplier, $warehouseStore, $product);
@@ -339,7 +338,7 @@ final class DemoErpSeeder extends Seeder
         ]);
     }
 
-    private function price(Product $product, Store $salesStore, User $approver): void
+    private function price(Product $product, Store $salesStore): void
     {
         if (PriceLine::query()->where('product_id', $product->id)->where('store_id', $salesStore->id)->whereNotNull('active_key')->exists()) {
             return;
@@ -359,10 +358,6 @@ final class DemoErpSeeder extends Seeder
             'DEMO: local retail price for POS.',
         );
         app(SubmitPriceProposalAction::class)->execute($proposal);
-
-        Auth::login($approver);
-        app(ApprovePriceProposalAction::class)->execute($proposal);
-        Auth::login(User::query()->where('username', 'admin')->firstOrFail());
     }
 
     private function customer(User $administrator, Store $salesStore): Customer
