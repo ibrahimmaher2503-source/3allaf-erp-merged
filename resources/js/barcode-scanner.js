@@ -72,9 +72,59 @@ const setNativeValue = (input, value) => {
     input.dispatchEvent(new Event('input', { bubbles: true }));
 };
 
-const livewireComponent = (element) => {
-    const id = element.closest('[wire\\:id]')?.getAttribute('wire:id');
-    return id && window.Livewire?.find ? window.Livewire.find(id) : null;
+window.posProductSearch = () => {
+    let timer;
+    let revision = 0;
+    let queue = Promise.resolve();
+
+    return {
+        waitingForInput: false,
+        pending: 0,
+        failed: false,
+
+        schedule(term) {
+            clearTimeout(timer);
+            this.waitingForInput = true;
+            this.failed = false;
+            const inputRevision = ++revision;
+            timer = setTimeout(() => this.send(term, false, inputRevision), 250);
+        },
+
+        async send(term, submitted = true, inputRevision = null) {
+            if (submitted && !term.trim()) return;
+            clearTimeout(timer);
+            this.waitingForInput = false;
+            inputRevision ??= ++revision;
+            const input = this.$refs.productSearch;
+
+            // Clear scans immediately so another scan starts with an empty field during a slow reply.
+            const mayAdd = submitted || /^\d{8,14}$/.test(term.trim());
+            if (mayAdd) input.value = '';
+
+            this.failed = false;
+            this.pending++;
+            // Await each scan to keep repeated identical calls distinct in Livewire's request queue.
+            const request = queue.then(() => {
+                if (input.isConnected) return this.$wire.submitSearch(term, submitted);
+            });
+            queue = request.catch(() => {});
+            try {
+                const remaining = await request;
+                if (!input.isConnected) return;
+                if (typeof remaining !== 'string') throw new Error('Missing POS search response');
+                if (mayAdd && inputRevision === revision) input.value = remaining;
+            } catch {
+                this.failed = true;
+                if (mayAdd && inputRevision === revision) input.value = term;
+            } finally {
+                this.pending--;
+            }
+        },
+
+        destroy() {
+            clearTimeout(timer);
+        },
+    };
 };
 
 let toastTimer = null;
@@ -100,16 +150,9 @@ const showToast = (code) => {
 };
 
 const deliver = (code, target, typedIntoTarget) => {
-    // Livewire fields: set the property and run the action in one request, so a pending
-    // wire:model debounce can never submit a stale value.
-    const binding = target.dataset.barcodeLivewire;
-    const component = binding ? livewireComponent(target) : null;
-    if (component) {
-        const [property, method] = binding.split(':');
-        target.value = code;
-        component.set(property, code, false);
-        if (method) component.call(method);
-        return true; // handled: the real Enter must not submit again
+    if (target.hasAttribute('data-pos-barcode-search')) {
+        const scan = new CustomEvent('pos-barcode-search', { detail: code, bubbles: true, cancelable: true });
+        if (!target.dispatchEvent(scan)) return true;
     }
 
     if (typedIntoTarget) {

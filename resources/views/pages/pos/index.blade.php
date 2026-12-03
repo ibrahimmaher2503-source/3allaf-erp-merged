@@ -47,7 +47,7 @@
                     </div>
                 @else
 <livewire:pos.scale-receiver :key="'scale-'.($activeOrder?->uuid ?? 'disabled')" />
-<livewire:pos.product-browser :key="'products-'.($activeOrder?->uuid ?? 'disabled')" />@endif
+<livewire:pos.product-browser :order-uuid="$activeOrder?->uuid" :key="'products-'.($activeOrder?->uuid ?? 'disabled')" />@endif
             </section>
             {{-- Plain CSS (not new Tailwind classes) so no asset rebuild is needed: on wide screens the order column
                  stays in view while the product grid scrolls, and the totals sit right under the cart. --}}

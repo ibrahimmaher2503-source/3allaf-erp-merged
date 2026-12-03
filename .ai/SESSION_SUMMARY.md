@@ -2327,3 +2327,31 @@ Verification actually run:
 
 - Owner asked to upload the existing stocktake row editing change to GitHub. Pushed only `hotfix/stocktake-inline-edit` to the configured 3allaf ERP repository and verified the remote ref at `12fb08c68d1ed7d22b576874f80530ca453f0250`, which includes implementation commit `2e8430b3560e5e3bfaf2d5576eaeda7713f84f1a`.
 - No application code, tests, authenticated browser checks, merge, database operation, or deployment in this follow-up. The change remains in the pending UI batch.
+
+## 2026-12-03 — POS request ordering on slow connections (D3)
+
+- Source baseline: 3891c9d6f1218d7b2cfc08939806785fb734f902 (remote main confirmed through ls-remote). Work was isolated on hotfix/pos-slow-connection. The exact active 3allaf production release was not verified.
+- Product lookup sends the captured search term in one Livewire action, queues each scan separately, clears stale stock messages during a new search, and gives an unconfirmed-request message on transport failure. Product cards and variation drawers retain identity during re-render. Grid and barcode additions use one unit and variation additions verify the submitted SKU.
+- Cart add, quantity, unit, removal, and clear lock the open order and its lines before loading draft contents. Product and cart previews read the saved open-order customer for the existing price resolver. No schema, financial posting, stock ledger, permission, or barcode matching rule was changed.
+- Verification: Pint, PHP and JavaScript syntax, Blade cache and compiled POS view lint, locale JSON validation, production Vite build, and git diff --check passed. The first build needed lock-matched vendor files, and Blade compilation needed a local view-cache directory. No automated suite, browser-control run, scanner exercise, database operation, or production check was performed. Slow-network cashier acceptance is pending. Prefix fallback on explicit submission remains part of Core behavior.
+- Delivery: local branch commit only. No push, merge, deployment, or pending UI batch entry for this D3 change.
+
+## 2026-12-03 — POS manual product selection consistency (D3)
+
+- Continued hotfix/pos-slow-connection from 510b1951 (main source baseline 3891c9d6f1218d7b2cfc08939806785fb734f902). The exact active 3allaf production release was not verified.
+- Removed the add action's response-wide render skip so bundled category, variant and search changes can render. Added bounded POS result pagination and a category-specific empty state. Variant choices are validated against the displayed family and manual additions are checked against the open order rendered for the cashier.
+- POS tiles and the cart use the same default sale unit and effective price resolution. Tiles show the corresponding unit and compare one additional selling unit with available base stock. Refund, label, and reporting price calls retain base-unit lookup. No schema, stock posting, payment, or barcode matching rule was changed.
+- Verification: Pint, PHP syntax, Blade cache and both compiled POS views, localization JSON, Vite production build, and diff checks passed. Slow-network browser acceptance remains pending. No database operation, browser-control check, or automated suite ran.
+- Delivery: local branch commit. No push, merge, deployment, or pending UI batch entry for this D3 change.
+
+## 2026-12-03 — Keep the clicked SKU stable on manual add (D3)
+
+- Continued hotfix/pos-slow-connection from a99309ce. Source main baseline is 3891c9d6f1218d7b2cfc08939806785fb734f902. The cashier observed the issue on the hosted site, and the earlier fixes were absent from the remote main and release refs inspected. The exact active production release was not verified.
+- Kept the product grid and cart mounted while Livewire adds are in flight and returned scanner focus without scrolling. Manual card buttons submit their displayed item code and product ID directly to Livewire. The cart action rejects a mismatched code and confirms the accepted code. Pricing, stock posting, barcode matching, and payment rules were unchanged.
+- Before/after local browser check authorized and completed. Refer to the POS manual add entry in .ai/TEST_RESULTS.md for the delayed click timings, saved IDs and cleanup. No migration, automated suite or production operation. No push, merge, deployment, or pending UI batch entry. Local branch commit only.
+
+## 2026-12-03 — Identify and hide the previous POS stock alert during a new add (D3)
+
+- Continued hotfix/pos-slow-connection from 69633564. Original source main baseline: 3891c9d6f1218d7b2cfc08939806785fb734f902. Exact production release not verified. Owner requested a local 20-item severe-latency browser check.
+- Reproduced an alert for one fully reserved SKU remaining visible during an accepted add of a different SKU. POS selection failures now show the attempted item code when available and hide the previous message while a new selection request is in flight. No stock, pricing, posting, or matching rule changed.
+- Local 20-SKU browser and MariaDB check passed with 4.2 seconds of added transport latency. See the dated .ai/TEST_RESULTS.md entry for the exact refusal, quantities, subtotal and cleanup. No release, remote push, deployment, automated suite, or UI batch entry. Test products remain in the local fixture and the diagnostic drafts are empty.

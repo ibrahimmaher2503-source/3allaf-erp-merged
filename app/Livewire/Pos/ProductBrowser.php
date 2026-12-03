@@ -11,7 +11,9 @@ use App\Modules\Catalog\Models\ProductImage;
 use App\Modules\Inventory\Models\StockBalance;
 use App\Modules\Pricing\Services\EffectivePriceResolver;
 use App\Modules\Retail\Actions\PosCartAction;
+use App\Modules\Retail\Models\PosOpenOrderLine;
 use App\Modules\Retail\Support\PosContextResolver;
+use App\Modules\Retail\Support\PosOpenOrderManager;
 use App\Modules\Retail\Support\ScaleLabelBarcode;
 use App\Support\UserSafeError;
 use Illuminate\Contracts\View\View;
@@ -19,11 +21,19 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
+use Livewire\Attributes\Locked;
 use Livewire\Attributes\On;
 use Livewire\Component;
+use Livewire\WithoutUrlPagination;
+use Livewire\WithPagination;
 
 final class ProductBrowser extends Component
 {
+    use WithoutUrlPagination, WithPagination;
+
+    #[Locked]
+    public ?string $orderUuid = null;
+
     public string $search = '';
 
     public ?int $categoryId = null;
@@ -42,9 +52,10 @@ final class ProductBrowser extends Component
 
     public int $cartRevision = 0;
 
-    public function mount(): void
+    public function mount(?string $orderUuid = null): void
     {
         Gate::authorize('pos_sales.view');
+        $this->orderUuid = $orderUuid;
     }
 
     #[On('pos-cart-updated')]
@@ -53,43 +64,20 @@ final class ProductBrowser extends Component
         $this->cartRevision++;
     }
 
-    /** Code of the last scan that reached the cart, to ignore the same scan arriving twice. */
-    public string $lastScannedCode = '';
-
-    public float $lastScannedAt = 0;
-
-    /** 'enter' (scan handler / form submit) or 'live' (search box sync without Enter). */
-    public string $lastScannedVia = '';
-
-    public function submitSearch(PosCartAction $cart): void
+    public function submitSearch(PosCartAction $cart, ?string $term = null, bool $allowPrefix = true): string
     {
-        $term = trim($this->search);
-        if ($term === '') {
-            // A scanner fires both the scan handler and the form's Enter. The second, empty
-            // submit must not re-render, or it wipes the message from the first (e.g. out of stock).
-            $this->skipRender();
-
-            return;
-        }
-        if ($this->scanToCart($term, $cart, allowPrefix: true, via: 'enter')) {
-            $this->search = '';
-        }
-    }
-
-    /**
-     * Scanners that do not send Enter only fill the search box. A complete numeric barcode
-     * (8+ digits) that identifies one product, or a scale label, goes straight to the cart.
-     */
-    public function updatedSearch(string $value, PosCartAction $cart): void
-    {
-        $term = trim($value);
-        if (preg_match('/\A\d{8,14}\z/', $term) === 1 && $this->scanToCart($term, $cart, allowPrefix: false, via: 'live')) {
-            $this->search = '';
-
-            return;
-        }
-
+        Gate::authorize('pos_sales.view');
+        $this->search = trim($term ?? $this->search);
         $this->selectionError = '';
+        $this->resetPage('posProductsPage');
+
+        // Without a terminator, only a complete numeric barcode can add an item.
+        if ($this->search !== '' && ($allowPrefix || preg_match('/\A\d{8,14}\z/', $this->search) === 1)
+            && $this->scanToCart($this->search, $cart, $allowPrefix)) {
+            $this->search = '';
+        }
+
+        return $this->search;
     }
 
     /**
@@ -98,14 +86,8 @@ final class ProductBrowser extends Component
      * item code starts with the scanned text, else a scale label. A product with options opens
      * its option picker. Returns true when the scan was handled (added, opened or refused).
      */
-    private function scanToCart(string $term, PosCartAction $cart, bool $allowPrefix, string $via): bool
+    private function scanToCart(string $term, PosCartAction $cart, bool $allowPrefix): bool
     {
-        // One physical scan can arrive twice: through Enter and through the search-box sync.
-        // Only that pair is ignored; scanning the same item again (two bags) adds it again.
-        if ($term === $this->lastScannedCode && $via !== $this->lastScannedVia && microtime(true) - $this->lastScannedAt < 1.2) {
-            return true;
-        }
-        $this->scanVia = $via;
         $match = $this->uniqueProduct(fn ($query) => $query->where('item_code', $term)->orWhere('model_number', $term)
             ->orWhereHas('barcodes', fn ($barcodes) => $barcodes->active()->where('barcode', $term)));
         if ($match === false && $allowPrefix) {
@@ -114,26 +96,20 @@ final class ProductBrowser extends Component
                 ->orWhereHas('barcodes', fn ($barcodes) => $barcodes->active()->where('barcode', 'like', $prefix)));
         }
         if ($match instanceof Product) {
-            $this->rememberScan($term);
             if ($match->has_variations) {
                 $this->openFamily((int) $match->id);
 
                 return true;
             }
-            $this->addToCart((int) $match->id, $cart);
+            $this->addToCart((int) $match->id, $cart, expectedItemCode: $match->item_code);
 
             return true;
         }
         if ($match === null) {
             return false; // several products match: leave the results for the cashier
         }
-        if ($this->addScaleLabel($term, $cart)) {
-            $this->rememberScan($term);
 
-            return true;
-        }
-
-        return false;
+        return $this->addScaleLabel($term, $cart);
     }
 
     /**
@@ -144,22 +120,13 @@ final class ProductBrowser extends Component
     {
         // Active simple products, variation SKUs and families (a family opens its option picker).
         $matches = Product::query()->where('status', 'active')
-            ->where($criteria)->limit(2)->get(['id', 'has_variations', 'parent_product_id']);
+            ->where($criteria)->limit(2)->get(['id', 'item_code', 'has_variations', 'parent_product_id']);
 
         return match ($matches->count()) {
             0 => false,
             1 => $matches->first(),
             default => null,
         };
-    }
-
-    private string $scanVia = '';
-
-    private function rememberScan(string $term): void
-    {
-        $this->lastScannedCode = $term;
-        $this->lastScannedAt = microtime(true);
-        $this->lastScannedVia = $this->scanVia;
     }
 
     /**
@@ -197,15 +164,20 @@ final class ProductBrowser extends Component
 
     public function chooseCategory(?int $id): void
     {
+        Gate::authorize('pos_sales.view');
         $this->categoryId = $id;
+        $this->selectionError = '';
+        $this->resetPage('posProductsPage');
     }
 
     public function openFamily(int $familyId, ?int $variantId = null): void
     {
+        Gate::authorize('pos_sales.view');
         $family = Product::query()->whereNull('parent_product_id')->where('has_variations', true)->where('status', 'active')->findOrFail($familyId);
         $this->openFamilyId = $family->id;
         $this->selectedValues = [];
         $this->selectedVariantId = null;
+        $this->selectionError = '';
         $this->quantity = '1';
         if ($variantId) {
             $variant = $family->variants()->with('variantValues')->findOrFail($variantId);
@@ -216,16 +188,26 @@ final class ProductBrowser extends Component
         }
     }
 
-    public function selectValue(int $groupId, int $valueId): void
+    public function selectValue(int $familyId, int $groupId, int $valueId): void
     {
+        Gate::authorize('pos_sales.view');
+        if ($familyId !== $this->openFamilyId) {
+            return;
+        }
+        $family = Product::query()->with(['familyOptionGroups.values', 'variants.variantValues'])->findOrFail($familyId);
+        $group = $family->familyOptionGroups->find($groupId);
+        if (! $group?->values->contains('id', $valueId)) {
+            return;
+        }
+
         $this->selectedValues[$groupId] = $valueId;
-        $family = Product::query()->with(['familyOptionGroups', 'variants.variantValues'])->findOrFail($this->openFamilyId);
+        $this->selectionError = '';
         $this->selectedVariantId = null;
         if (count($this->selectedValues) !== $family->familyOptionGroups->count()) {
             return;
         }
         $selected = collect($this->selectedValues)->sortKeys();
-        $match = $family->variants->first(function (Product $variant) use ($selected): bool {
+        $match = $family->variants->where('status', 'active')->first(function (Product $variant) use ($selected): bool {
             $values = $variant->variantValues->pluck('product_option_value_id', 'product_option_group_id')->sortKeys();
 
             return $values->all() === $selected->all();
@@ -233,38 +215,19 @@ final class ProductBrowser extends Component
         $this->selectedVariantId = $match?->id;
     }
 
-    /**
-     * The grid's "Add" button. When the add leaves the grid unchanged (no drawer to close, no
-     * message to clear, quantity already 1, product still below its stock limit), the product
-     * grid is not re-rendered: the cart and checkout refresh on their own through the event.
-     * This drops the largest part of the add request on slow servers.
-     */
-    public function addProduct(int $productId, PosCartAction $cart): bool
+    public function addProduct(int $productId, PosCartAction $cart, ?string $itemCode = null): bool
     {
-        $gridUnchanged = $this->openFamilyId === null && $this->selectionError === '' && $this->quantity === '1';
-        $added = $this->addToCart($productId, $cart);
-        if ($added && $gridUnchanged && ! $this->reachedStockLimit($productId)) {
-            $this->skipRender();
+        Gate::authorize('pos_sales.create');
+        if ($itemCode === null || $itemCode === '') {
+            $this->selectionError = (string) __('Refresh the POS and select the product again.');
+
+            return false;
         }
 
-        return $added;
+        return $this->addToCart($productId, $cart, expectedItemCode: $itemCode);
     }
 
-    /** Same comparison as the grid's add-button limit ($atMax in the product-browser view). */
-    private function reachedStockLimit(int $productId): bool
-    {
-        $store = app(PosContextResolver::class)->resolve(auth()->user())->stockStore;
-        if ($store === null) {
-            return true;
-        }
-        $balance = StockBalance::query()->where('store_id', $store->id)->where('product_id', $productId)->first();
-        $available = $balance ? bcsub((string) $balance->on_hand, (string) $balance->reserved, 6) : '0';
-        $line = collect(request()->session()->get('pos.cart', []))->first(fn (array $line): bool => (int) ($line['product_id'] ?? 0) === $productId);
-
-        return bccomp((string) ($line['quantity'] ?? '0'), $available, 6) >= 0;
-    }
-
-    private function addToCart(int $productId, PosCartAction $cart): bool
+    private function addToCart(int $productId, PosCartAction $cart, string $quantity = '1', ?string $expectedItemCode = null): bool
     {
         Gate::authorize('pos_sales.create');
         $this->selectionError = '';
@@ -276,9 +239,11 @@ final class ProductBrowser extends Component
             return false;
         }
         try {
-            $cart->add(request(), $user, $productId, $this->quantity);
+            $cart->add(request(), $user, $productId, $quantity, expectedOrderUuid: $this->orderUuid, expectedItemCode: $expectedItemCode);
             $this->dispatch('pos-product-added');
-            $this->dispatch('notify', message: __('Product added to cart.'));
+            $this->dispatch('notify', message: $expectedItemCode === null
+                ? __('Product added to cart.')
+                : __('Product :code added to cart.', ['code' => $expectedItemCode]));
             $this->dispatch('pos-product-search-focus');
             $this->openFamilyId = null;
             $this->selectedVariantId = null;
@@ -286,20 +251,23 @@ final class ProductBrowser extends Component
 
             return true;
         } catch (\Throwable $exception) {
-            $this->selectionError = (string) (UserSafeError::message($exception));
+            $message = UserSafeError::message($exception);
+            $this->selectionError = $expectedItemCode === null
+                ? $message
+                : __('Product :code — :message', ['code' => $expectedItemCode, 'message' => $message]);
 
             return false;
         }
     }
 
-    public function addSelected(PosCartAction $cart): void
+    public function addSelected(PosCartAction $cart, ?int $productId, ?string $itemCode = null): void
     {
-        if (! $this->selectedVariantId) {
+        if ($productId === null || $productId !== $this->selectedVariantId) {
             $this->selectionError = (string) (__('Choose one value from every option group.'));
 
             return;
         }
-        $this->addToCart($this->selectedVariantId, $cart);
+        $this->addToCart($productId, $cart, $this->quantity, expectedItemCode: $itemCode);
     }
 
     public function render(EffectivePriceResolver $prices, PosContextResolver $contextResolver): View
@@ -308,7 +276,7 @@ final class ProductBrowser extends Component
         $context = $contextResolver->resolve($user);
         $store = $context->store;
         $stockStore = $context->stockStore;
-        $query = Product::query()->active()->familiesAndSimple()->with(['category:id,name_ar,name_en', 'images.attachment'])->withCount(['variants as active_variants_count' => fn ($q) => $q->where('status', 'active')])->orderBy('item_code')->limit(24);
+        $query = Product::query()->active()->familiesAndSimple()->with('images.attachment')->orderBy('item_code')->orderBy('id');
         if ($this->categoryId) {
             $query->where('category_id', $this->categoryId);
         }
@@ -324,10 +292,14 @@ final class ProductBrowser extends Component
             });
         }
         $showCategories = $this->categoryId === null && trim($this->search) === '';
-        $products = $showCategories ? collect() : $query->get();
+        $productPage = $showCategories ? null : $query->simplePaginate(24, pageName: 'posProductsPage');
+        $products = $productPage?->getCollection() ?? collect();
         $simpleIds = $products->where('has_variations', false)->pluck('id');
         $simpleStock = $stockStore ? StockBalance::query()->where('store_id', $stockStore->id)->whereIn('product_id', $simpleIds)->get()->keyBy('product_id') : collect();
-        $cartQuantities = collect(request()->session()->get('pos.cart', []))->mapWithKeys(fn (array $line): array => [(int) ($line['product_id'] ?? 0) => (string) ($line['quantity'] ?? '0')]);
+        $order = app(PosOpenOrderManager::class)->active(request(), $user, $context, false);
+        $cartLines = $order?->lines()->get(['product_id', 'quantity', 'draft_payload'])->mapWithKeys(fn (PosOpenOrderLine $line): array => [
+            $line->product_id => ['quantity' => $line->quantity, 'product_unit_id' => $line->draft_payload['product_unit_id'] ?? null],
+        ]) ?? collect(request()->session()->get('pos.cart', []))->keyBy('product_id');
         $familyIds = $products->where('has_variations', true)->pluck('id');
         $familyVariants = Product::query()->whereIn('parent_product_id', $familyIds)->where('status', 'active')->get(['id', 'parent_product_id']);
         $drawer = $this->openFamilyId && $store
@@ -337,9 +309,9 @@ final class ProductBrowser extends Component
         if ($store !== null) {
             $productIds = $simpleIds->concat($familyVariants->pluck('id'))->concat($drawer?->variants->pluck('id') ?? [])->all();
             $at = Carbon::instance(now());
-            $customerId = request()->session()->get('pos.customer_id');
+            $customerId = $order === null ? request()->session()->get('pos.customer_id') : $order->customer_id;
             $prices->warm($productIds, $store->id, $at);
-            $displayPrices = $prices->resolveForStore($productIds, $store->id, $at, $customerId ? (int) $customerId : null);
+            $displayPrices = $prices->resolveForStore($productIds, $store->id, $at, $customerId ? (int) $customerId : null, useDefaultSaleUnit: true);
         }
         $familyRanges = $familyVariants->groupBy('parent_product_id')->map(function ($variants) use ($displayPrices): ?object {
             $amounts = $variants->map(fn (Product $variant): mixed => $displayPrices->get($variant->id)?->amount)->filter()->values();
@@ -379,6 +351,6 @@ final class ProductBrowser extends Component
         }
         $categories = Category::query()->active()->whereHas('products', fn ($q) => $q->active()->familiesAndSimple())->orderBy('sort_order')->orderBy('id')->get();
 
-        return view('livewire.pos.product-browser', compact('context', 'store', 'products', 'categories', 'showCategories', 'displayPrices', 'simpleStock', 'cartQuantities', 'familyRanges', 'familyStock', 'familyChildImages', 'drawer', 'drawerStock', 'optionAvailability'));
+        return view('livewire.pos.product-browser', compact('context', 'store', 'products', 'productPage', 'categories', 'showCategories', 'displayPrices', 'simpleStock', 'cartLines', 'familyRanges', 'familyStock', 'familyChildImages', 'drawer', 'drawerStock', 'optionAvailability'));
     }
 }

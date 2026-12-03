@@ -485,3 +485,18 @@
 - Fresh schema `qa_rajh_m1_releasefixgate_20261007` on local XAMPP MariaDB 10.4.32, loopback port 3306. `phpunit.qa.xml` selected 126 tests: 113 passed with 920 assertions, and all 13 cases specific to the Linux disposable-socket profile were skipped. All eight cases that failed in CI passed. After making the legacy branch snapshot independent of private helpers and giving both actors explicit company scope through the branch, the four branch approval cases were re-run independently and passed with 23 assertions.
 - Reused that QA database for the catalog regression and database integrity queries. No `qa-admin` rows remained before the catalog fixture was created. The original catalog script and the scanner SQL assertions passed. The local scanner invocation used guarded Windows loopback TCP in place of the Linux Unix socket.
 - PHP syntax, QA PHPStan and diff hygiene passed. Pint passed for the changed gate files and reported pre-existing formatting issues in `DemoErpSeeder.php`, confirmed against the source baseline. GitHub Actions, new release artifacts, browser checks and production rollout were not run in this session.
+
+## 2026-12-03 — POS manual add with transport delay (D3)
+
+- Owner authorized the two-product check locally only. Used synthetic items in the dedicated XAMPP MariaDB fixture qa_rajh_pos_stock_feedback_20261203. Both directions of Livewire update transport were delayed by 650 ms.
+- Before the follow-up, the first add hid the product grid and the second button while the response was in flight. The first SKU was recorded correctly. A wrong SKU was not established by the controlled baseline check.
+- After the change, the grid and second button remained visible before the first result. Two different cards were clicked within 632 ms. POS and the stored local draft both contained only QA-RD-1 and QA-RD-2 at quantity 1 each. The displayed unit price stayed 12.00 EGP for both.
+- Cleared both test drafts, restored the original reservation for QA-RD-2 and verified zero diagnostic lines and zero sales. Pint, PHP and JS syntax, both compiled Blade views, Vite build, localization JSON, and git diff checks passed. No automated test suite or production browser check ran.
+
+## 2026-12-03 — POS stock alert and 20-SKU severe-latency check (D3)
+
+- Created QA-NET-01 through QA-NET-20 in the dedicated local qa_rajh_pos_stock_feedback_20261203 fixture, with distinct available balances and prices from 12.75 to 131.50 EGP. Livewire requests had 1.8 seconds outbound plus 2.4 seconds inbound delay.
+- Baseline: the server refused QA-RD-2 with zero sellable stock because the on-hand quantity was fully reserved. Its generic message remained visibly on screen during the next valid QA-NET-01 add and cleared only after the response, which accepted QA-NET-01.
+- Retest: a genuine zero-stock refusal named QA-RD-2. The alert became invisible before QA-NET-01's delayed response while the next card remained visible. All twenty add actions used their corresponding SKUs. The observed response window returned HTTP 200 and reported no zero-stock warning for the twenty available SKUs.
+- Browser and MariaDB agreed on twenty SKUs and their card prices. Quantity changes gave twenty distinct quantities (1 through 20), 210 units in total, and a saved subtotal of 19,302.50 EGP. Both diagnostic drafts were cleared after verification. The twenty catalog fixtures and their distinct stock quantities remain local for reuse. Zero sales were posted.
+- Pint, PHP syntax, translation JSON, Blade compilation and compiled view syntax, Vite build, and diff checks passed. No automated suite, migration, or hosted-site test ran.

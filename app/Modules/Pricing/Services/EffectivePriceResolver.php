@@ -35,7 +35,7 @@ final class EffectivePriceResolver
         // Store, product and customer are read-only here and repeat for every cart line and
         // POS component, so they are remembered for the current request. Prices are always read fresh.
         $store = RequestMemo::remember('pricing.store.'.$storeId, fn (): ?Store => Store::query()->with(['priceList', 'branch.defaultPriceList'])->find($storeId));
-        $product = RequestMemo::remember('pricing.product.'.$productId, fn (): ?Product => Product::query()->sellable()->with(['productUnits.unit', 'barcodes'])->find($productId));
+        $product = $this->product($productId);
         if ($store === null || $product === null) {
             return null;
         }
@@ -146,10 +146,26 @@ final class EffectivePriceResolver
     }
 
     /** @param array<int, int> $productIds @return Collection<int, PriceLine> */
-    public function resolveForStore(array $productIds, int $storeId, ?Carbon $at = null, ?int $customerId = null): Collection
+    public function resolveForStore(array $productIds, int $storeId, ?Carbon $at = null, ?int $customerId = null, bool $useDefaultSaleUnit = false): Collection
     {
         return collect(array_values(array_unique(array_map('intval', $productIds))))
-            ->mapWithKeys(fn (int $id) => ($price = $this->resolve($id, $storeId, $at, null, $customerId)) === null ? [] : [$id => $price]);
+            ->mapWithKeys(function (int $id) use ($storeId, $at, $customerId, $useDefaultSaleUnit): array {
+                $unit = $useDefaultSaleUnit ? $this->product($id)?->defaultSaleUnit() : null;
+                if ($useDefaultSaleUnit && $unit === null) {
+                    return [];
+                }
+                $price = $this->resolve($id, $storeId, $at, $unit?->id, $customerId);
+                if ($price !== null && $unit !== null) {
+                    $price = (clone $price)->setRelation('sellingUnit', $unit);
+                }
+
+                return $price === null ? [] : [$id => $price];
+            });
+    }
+
+    private function product(int $productId): ?Product
+    {
+        return RequestMemo::remember('pricing.product.'.$productId, fn (): ?Product => Product::query()->sellable()->with(['productUnits.unit', 'barcodes'])->find($productId));
     }
 
     public function identity(PriceLine $price): string

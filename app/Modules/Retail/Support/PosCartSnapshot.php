@@ -39,7 +39,7 @@ final class PosCartSnapshot
             auth()->id(), $context->store->id, $context->stockStore?->id, $context->shift?->id,
             $session->get('pos.cart', []), $session->get('pos.customer_id'), $session->get('pos.tax_applicable', false),
             $session->get('pos.gift_card_sale'), $session->get(PosOpenOrderManager::SESSION_KEY),
-            $order?->id, $order?->invoice_discount_type, (string) ($order?->invoice_discount_value ?? ''),
+            $order?->id, $order?->revision, $order?->customer_id, $order?->invoice_discount_type, (string) ($order?->invoice_discount_value ?? ''),
         ]));
         if (! request()->attributes->has($key)) {
             request()->attributes->set($key, $this->buildFresh($context, $order));
@@ -90,7 +90,7 @@ final class PosCartSnapshot
         $ids = $cart->pluck('product_id')->map(fn ($id): int => (int) $id)->unique()->values();
         $products = Product::query()->with(['parent.images.attachment', 'images.attachment', 'variantValues.group', 'variantValues.value', 'productUnits.unit', 'barcodes'])->whereIn('id', $ids)->get()->keyBy('id');
         $this->prices->warm($ids->all(), (int) $store->id);
-        $customerId = request()->session()->get('pos.customer_id');
+        $customerId = $order === null ? request()->session()->get('pos.customer_id') : $order->customer_id;
         $balances = $context->stockStore === null
             ? collect()
             : StockBalance::query()->where('store_id', $context->stockStore->id)->whereIn('product_id', $ids)->get()->keyBy('product_id');
