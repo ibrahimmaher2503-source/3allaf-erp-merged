@@ -17,6 +17,7 @@ use App\Modules\Retail\Models\RetailReturn;
 use App\Modules\Retail\Models\RetailReturnSettlement;
 use App\Modules\Retail\Support\PaymentReferenceGuard;
 use App\Modules\Retail\Support\PosContextResolver;
+use App\Modules\Retail\Support\PosStockLocation;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -116,8 +117,12 @@ final class CreateUnverifiedReturnAction
                 if ($store === null) {
                     throw ValidationException::withMessages(['unverified' => __('The operational return stock location is unavailable.')]);
                 }
+                $stockStore = app(PosStockLocation::class)->resolve($store, lock: true);
+                if ($stockStore === null) {
+                    throw ValidationException::withMessages(['unverified' => __('The default warehouse is unavailable for this selling outlet.')]);
+                }
                 $products = Product::query()->active()->where('has_variations', false)
-                    ->availableToCompany((int) $store->company_id, (int) $store->branch_id, (int) $store->id)
+                    ->availableToCompany((int) $stockStore->company_id, $stockStore->branch_id, (int) $stockStore->id)
                     ->whereIn('id', array_column($lines, 'product_id'))->orderBy('id')->lockForUpdate()->get()->keyBy('id');
                 if ($products->count() !== count($lines)) {
                     throw ValidationException::withMessages(['unverifiedLines' => __('One or more products are unavailable to this selling location.')]);
@@ -151,13 +156,13 @@ final class CreateUnverifiedReturnAction
                 ]);
                 foreach ($lines as $index => $inputLine) {
                     $line = $document->lines()->create([
-                        'sale_line_id' => null, 'product_id' => $inputLine['product_id'], 'return_store_id' => $store->id,
+                        'sale_line_id' => null, 'product_id' => $inputLine['product_id'], 'return_store_id' => $stockStore->id,
                         'line_number' => $index + 1, 'quantity' => $inputLine['quantity'],
                         'unit_value' => $inputLine['unit_price'], 'gross_value' => $inputLine['amount'],
                         'discount_value' => '0.00', 'eligible_value' => $inputLine['amount'], 'tax_value' => '0.00',
                         'condition' => 'uninspected', 'disposition' => 'restock',
                     ]);
-                    app(PostInventoryMovement::class)->execute((int) $inputLine['product_id'], (int) $store->id, $inputLine['quantity'],
+                    app(PostInventoryMovement::class)->execute((int) $inputLine['product_id'], (int) $stockStore->id, $inputLine['quantity'],
                         'retail_return', null, 'unverified-return:'.$document->id.':line:'.$line->id,
                         RetailReturn::class, (int) $document->id, (int) $line->id, batchId: InventoryBatch::firstExpiringIdFor((int) $inputLine['product_id']));
                 }
@@ -174,7 +179,7 @@ final class CreateUnverifiedReturnAction
                         'product_id' => count($lines) === 1 ? $lines[0]['product_id'] : null,
                         'quantity' => count($lines) === 1 ? $lines[0]['quantity'] : null,
                         'approved_amount' => $amount, 'payment_method_code' => $method->code,
-                        'return_store_id' => $store->id, 'source_sale_id' => null],
+                        'return_store_id' => $stockStore->id, 'source_sale_id' => null],
                     branchId: (int) $store->branch_id, storeId: (int) $store->id, reasonText: $document->reason,
                     metadata: ['manager_id' => $actor->id, 'idempotency_key' => $idempotencyKey]);
 

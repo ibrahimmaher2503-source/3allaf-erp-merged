@@ -1,4 +1,10 @@
 {
+    "Stock warehouse": "مخزن البضاعة",
+    "The default warehouse is unavailable for this selling outlet.": "المخزن الافتراضي غير متاح لمنفذ البيع ده.",
+    "The stock of this product at the inventory location is :available kg, less than the weighed :weight kg. Receive stock first, then weigh again.": "المتاح من الصنف في المخزن :available كجم، أقل من الوزن :weight كجم. استلم البضاعة أولًا، ثم أعد الوزن.",
+    "Confirmed returns must go back to the original stock location.": "المرتجع المؤكد يرجع لموقع المخزون اللي خرج منه.",
+    "The return location must match the original stock location.": "موقع المرتجع لازم يطابق موقع المخزون الأصلي.",
+    "Confirmed returned products go back to the stock location they were sold from.": "المنتجات المرتجعة المؤكدة بترجع لموقع المخزون اللي خرجت منه.",
     "Leave the receiving store code blank to use the default warehouse.": "اترك كود مخزن الاستلام فارغًا لاستخدام المخزن الافتراضي تلقائيًا.",
     "Use this warehouse for new warehouse operations. Only one active warehouse can be the default.": "يُستخدم هذا المخزن في العمليات المخزنية الجديدة. يمكن تعيين مخزن نشط واحد فقط.",
     "The document number is allocated on first save for the warehouse.": "يُخصص رقم المستند عند الحفظ لأول مرة وفق تسلسل المخزن.",

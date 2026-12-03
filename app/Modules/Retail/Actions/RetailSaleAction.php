@@ -36,6 +36,7 @@ use App\Modules\Retail\Services\PosCalculationService;
 use App\Modules\Retail\Support\DecimalMoney;
 use App\Modules\Retail\Support\InvoiceDiscount;
 use App\Modules\Retail\Support\PosFinancialSettingRegistry;
+use App\Modules\Retail\Support\PosStockLocation;
 use App\Support\ProductQuantity;
 use App\Support\RequestMemo;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -1029,9 +1030,15 @@ final class RetailSaleAction
         $sale->loadMissing('lines', 'store', 'payments', 'customer');
         [$paid, $outstanding, $paymentStatus] = $this->settlement($sale);
 
-        foreach ($sale->lines as $line) {
-            $balance = StockBalance::query()->where('product_id', $line->product_id)->where('store_id', $sale->store_id)->lockForUpdate()->first();
-            if ($balance === null || bccomp((string) $balance->on_hand, (string) $line->quantity, 6) < 0) {
+        $stockStore = app(PosStockLocation::class)->requireFor($sale->store, lock: true);
+        $linesByProduct = $sale->lines->groupBy('product_id');
+        $balances = StockBalance::query()->where('store_id', $stockStore->id)
+            ->whereIn('product_id', $linesByProduct->keys())->orderBy('product_id')->lockForUpdate()->get()->keyBy('product_id');
+        foreach ($linesByProduct as $productId => $lines) {
+            $balance = $balances->get($productId);
+            $available = $balance === null ? '0' : bcsub((string) $balance->on_hand, (string) $balance->reserved, 6);
+            $requested = $lines->reduce(fn (string $total, SaleLine $line): string => bcadd($total, (string) $line->quantity, 6), '0');
+            if (bccomp($available, $requested, 6) < 0) {
                 throw new InvalidArgumentException(__('Insufficient stock for one or more sale lines.'));
             }
         }
@@ -1041,7 +1048,7 @@ final class RetailSaleAction
         foreach ($sale->lines as $line) {
             $movement = $poster->execute(
                 (int) $line->product_id,
-                (int) $sale->store_id,
+                (int) $stockStore->id,
                 '-'.(string) $line->quantity,
                 'sale',
                 null,
@@ -1049,7 +1056,7 @@ final class RetailSaleAction
                 Sale::class,
                 $sale->id,
                 $line->id,
-                batchId: InventoryBatch::firstExpiringIdFor((int) $line->product_id),
+                batchId: InventoryBatch::firstExpiringIdFor((int) $line->product_id, (int) $stockStore->id, (string) $line->quantity),
             );
             $line->update(['stock_movement_id' => $movement->id, 'consumed_cost' => $movement->consumed_cost]);
         }
@@ -1087,6 +1094,7 @@ final class RetailSaleAction
                 'line_count' => $sale->lines->count(),
                 'cashier_id' => $cashier->id,
                 'stock_posted' => true,
+                'stock_store_id' => $stockStore->id,
                 'payment_count' => $sale->payments()->count(),
                 'payment_total' => $paid,
                 'customer_id' => $sale->customer_id,

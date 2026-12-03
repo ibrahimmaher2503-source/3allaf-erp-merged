@@ -34,6 +34,7 @@ final class PosCartAction
     {
         $context = $this->context($request, $user);
         $store = $this->store($context);
+        $stockStore = $this->stockStore($context);
         $product = Product::query()->sellable()->with(['parent', 'productUnits.unit'])->find($productId);
         if (! $product?->isSellable()) {
             throw new InvalidArgumentException(__('Select an active simple product or a fully resolved variation SKU. Product families cannot be added.'));
@@ -56,7 +57,7 @@ final class PosCartAction
         $existing = $key === false ? '0' : (string) ($cart[$key]['quantity'] ?? '0');
         $requestedTotal = bcadd($existing, $entered, 6);
         $requestedBase = $unit ? $this->converter->execute($product, $unit, $requestedTotal) : $requestedTotal;
-        $balance = StockBalance::query()->where('store_id', $store->id)->where('product_id', $product->id)->first();
+        $balance = StockBalance::query()->where('store_id', $stockStore->id)->where('product_id', $product->id)->first();
         $available = $balance ? bcsub((string) $balance->on_hand, (string) $balance->reserved, 6) : '0';
         if (bccomp($available, $requestedBase, 6) < 0) {
             throw new InvalidArgumentException(__('Only :quantity units of this product are available.', ['quantity' => ProductQuantity::format($available)]));
@@ -78,6 +79,7 @@ final class PosCartAction
     {
         $context = $this->context($request, $user);
         $store = $this->store($context);
+        $stockStore = $this->stockStore($context);
         $product = Product::query()->sellable()->with('productUnits.unit')->find($productId);
         if (! $product) {
             throw new InvalidArgumentException(__('The cart SKU is no longer sellable. The cart was preserved.'));
@@ -95,7 +97,7 @@ final class PosCartAction
         }
         $entered = $this->enteredQuantity($product, $unit, $quantity);
         $baseQuantity = $unit ? $this->converter->execute($product, $unit, $entered) : $entered;
-        $balance = StockBalance::query()->where('store_id', $store->id)->where('product_id', $productId)->first();
+        $balance = StockBalance::query()->where('store_id', $stockStore->id)->where('product_id', $productId)->first();
         $available = $balance ? bcsub((string) $balance->on_hand, (string) $balance->reserved, 6) : '0';
         if (bccomp($available, $baseQuantity, 6) < 0) {
             throw new InvalidArgumentException(__('Only :quantity units of this product are available.', ['quantity' => ProductQuantity::format($available)]));
@@ -112,7 +114,7 @@ final class PosCartAction
     public function unit(Request $request, User $user, int $productId, int $productUnitId): void
     {
         $context = $this->context($request, $user);
-        $store = $this->store($context);
+        $stockStore = $this->stockStore($context);
         $product = Product::query()->sellable()->with('productUnits.unit')->findOrFail($productId);
         $unit = $this->resolveUnit($product, $productUnitId);
         if ($unit === null || (int) $unit->id !== $productUnitId) {
@@ -124,7 +126,7 @@ final class PosCartAction
             throw new InvalidArgumentException(__('The requested cart line was not found.'));
         }
         // The line restarts at one unit of the new unit, so that single unit must already be in stock.
-        $balance = StockBalance::query()->where('store_id', $store->id)->where('product_id', $productId)->first();
+        $balance = StockBalance::query()->where('store_id', $stockStore->id)->where('product_id', $productId)->first();
         $available = $balance ? bcsub((string) $balance->on_hand, (string) $balance->reserved, 6) : '0';
         if (bccomp($available, $this->converter->execute($product, $unit, '1'), 6) < 0) {
             throw new InvalidArgumentException(__('Only :quantity units of this product are available.', ['quantity' => ProductQuantity::format($available)]));
@@ -177,6 +179,14 @@ final class PosCartAction
     {
         return $context->store
             ?? throw new InvalidArgumentException($context->disabledReason ?? __('POS is disabled until you open an assigned cashier shift.'));
+    }
+
+    private function stockStore(PosContext $context): Store
+    {
+        $this->store($context);
+
+        return $context->stockStore
+            ?? throw new InvalidArgumentException(__('The default warehouse is unavailable for this selling outlet.'));
     }
 
     private function resolveUnit(Product $product, ?int $productUnitId): ?ProductUnit

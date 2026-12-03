@@ -56,6 +56,12 @@ final class ScaleReceiver extends Component
             return;
         }
 
+        if ($context->stockStore === null) {
+            $this->say('error', __('The default warehouse is unavailable for this selling outlet.'));
+
+            return;
+        }
+
         try {
             $records = $scale->readSalesReport($device->ip_address, $device->port);
         } catch (RuntimeException) {
@@ -93,7 +99,7 @@ final class ScaleReceiver extends Component
         $added = 0;
         $storeId = (int) $context->store->id;
         foreach ($fresh as $record) {
-            $outcome = $this->handle($device, $record, $cart, $user, $storeId);
+            $outcome = $this->handle($device, $record, $cart, $user, $storeId, (int) $context->stockStore->id);
             if ($outcome === null) {
                 continue;
             }
@@ -162,7 +168,7 @@ final class ScaleReceiver extends Component
      * @param  array<string, mixed>  $record
      * @return array{type: string, text: string}|null null when another request already used this record
      */
-    private function handle(ScaleConfiguration $device, array $record, PosCartAction $cart, User $user, int $storeId): ?array
+    private function handle(ScaleConfiguration $device, array $record, PosCartAction $cart, User $user, int $storeId, int $stockStoreId): ?array
     {
         $mapping = DB::table('scale_product_mappings')->where('scale_configuration_id', $device->id)->where('plu', $record['plu'])->first();
         $product = $mapping ? DB::table('products')->join('product_units', 'product_units.product_id', '=', 'products.id')
@@ -170,7 +176,7 @@ final class ScaleReceiver extends Component
         $name = $product ? (str_starts_with(app()->getLocale(), 'ar') ? $product->name_ar : ($product->name_en ?: $product->name_ar)) : (string) $record['name'];
         $weight = (string) $record['weight'];
 
-        $reason = $this->refusalReason($record, $mapping, $product, $storeId);
+        $reason = $this->refusalReason($record, $mapping, $product, $stockStoreId);
         if ($reason !== null) {
             return $this->insertRecord($device, $record, 'rejected', $reason, $user->id) ? $this->refusal($name, $weight, $reason) : null;
         }
@@ -230,7 +236,7 @@ final class ScaleReceiver extends Component
         $balance = DB::table('stock_balances')->where('store_id', $storeId)->where('product_id', $product->id)->first();
         $available = $balance ? bcsub((string) $balance->on_hand, (string) $balance->reserved, 3) : '0.000';
         if (bccomp($available, (string) $record['weight'], 3) < 0) {
-            return __('The stock of this product in this selling outlet is :available kg, less than the weighed :weight kg. Receive stock first, then weigh again.', ['available' => $available, 'weight' => $record['weight']]);
+            return __('The stock of this product at the inventory location is :available kg, less than the weighed :weight kg. Receive stock first, then weigh again.', ['available' => $available, 'weight' => $record['weight']]);
         }
 
         return null;

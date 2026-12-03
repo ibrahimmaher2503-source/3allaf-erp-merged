@@ -158,7 +158,7 @@ final class RefundWizard extends Component
         $actor = auth()->user();
         $receipt = GiftReceipt::query()->visibleTo($actor)->where('reference', $term)->where('status', 'active')->first();
         $base = Sale::query()->visibleTo($actor)->approved()
-            ->with(['store.company', 'lines.product', 'payments.paymentMethod']);
+            ->with(['store.company', 'lines.product', 'lines.stockMovement', 'payments.paymentMethod']);
         $sale = (clone $base)->where('document_number', $term)->first();
         if ($sale === null && $receipt !== null) {
             $sale = (clone $base)->whereKey($receipt->sale_id)->first();
@@ -192,7 +192,7 @@ final class RefundWizard extends Component
             $this->quantities[$line->id] = '0';
             $this->conditions[$line->id] = 'uninspected';
             $this->dispositions[$line->id] = 'restock';
-            $this->returnStoreIds[$line->id] = (string) $sale->store_id;
+            $this->returnStoreIds[$line->id] = (string) $line->stockStoreId((int) $sale->store_id);
             if (bccomp($remaining, '0', 6) < 0) {
                 $this->quantities[$line->id] = '0';
             }
@@ -257,7 +257,12 @@ final class RefundWizard extends Component
 
             return;
         }
-        $product = Product::query()->active()->where('has_variations', false)->availableToCompany((int) $context->store?->company_id, (int) $context->branch?->id, (int) $context->store?->id)->whereKey($productId)->first();
+        if ($context->stockStore === null) {
+            $this->addError('unverifiedProductId', __('The default warehouse is unavailable for this selling outlet.'));
+
+            return;
+        }
+        $product = Product::query()->active()->where('has_variations', false)->availableToCompany((int) $context->stockStore->company_id, $context->stockStore->branch_id, (int) $context->stockStore->id)->whereKey($productId)->first();
         if ($product === null) {
             $this->addError('unverifiedProductId', __('Select an active product available to this selling location.'));
 
@@ -552,9 +557,9 @@ final class RefundWizard extends Component
         $unverifiedMethods = collect();
         if ($this->step === 8) {
             $context = app(PosContextResolver::class)->resolve($actor);
-            if ($context->isReady() && mb_strlen(trim($this->unverifiedProductQuery)) >= 2) {
+            if ($context->isReady() && $context->stockStore !== null && mb_strlen(trim($this->unverifiedProductQuery)) >= 2) {
                 $term = addcslashes(trim($this->unverifiedProductQuery), '%_\\');
-                $unverifiedProducts = Product::query()->active()->where('has_variations', false)->availableToCompany((int) $context->store?->company_id, (int) $context->branch?->id, (int) $context->store?->id)
+                $unverifiedProducts = Product::query()->active()->where('has_variations', false)->availableToCompany((int) $context->stockStore->company_id, $context->stockStore->branch_id, (int) $context->stockStore->id)
                     ->where(fn ($query) => $query->where('item_code', 'like', $term.'%')
                         ->orWhere('name_ar', 'like', $term.'%')->orWhere('name_en', 'like', $term.'%')
                         ->orWhereHas('barcodes', fn ($barcodes) => $barcodes->where('barcode', $term)->where('status', 'active')))

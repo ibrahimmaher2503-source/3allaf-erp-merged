@@ -1,4 +1,10 @@
 {
+    "Stock warehouse": "Stock warehouse",
+    "The default warehouse is unavailable for this selling outlet.": "The default warehouse is unavailable for this selling outlet.",
+    "The stock of this product at the inventory location is :available kg, less than the weighed :weight kg. Receive stock first, then weigh again.": "The stock of this product at the inventory location is :available kg, less than the weighed :weight kg. Receive stock first, then weigh again.",
+    "Confirmed returns must go back to the original stock location.": "Confirmed returns must go back to the original stock location.",
+    "The return location must match the original stock location.": "The return location must match the original stock location.",
+    "Confirmed returned products go back to the stock location they were sold from.": "Confirmed returned products go back to the stock location they were sold from.",
     "Leave the receiving store code blank to use the default warehouse.": "Leave the receiving store code blank to use the default warehouse.",
     "Use this warehouse for new warehouse operations. Only one active warehouse can be the default.": "Use this warehouse for new warehouse operations. Only one active warehouse can be the default.",
     "The document number is allocated on first save for the warehouse.": "The document number is allocated on first save for the warehouse.",

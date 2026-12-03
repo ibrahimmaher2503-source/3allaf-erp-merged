@@ -36,7 +36,7 @@ final class PosCartSnapshot
         $session = request()->session();
         $order = app(PosOpenOrderManager::class)->active(request(), auth()->user(), $context, false);
         $key = 'pos.snapshot.'.md5((string) json_encode([
-            auth()->id(), $context->store->id, $context->shift?->id,
+            auth()->id(), $context->store->id, $context->stockStore?->id, $context->shift?->id,
             $session->get('pos.cart', []), $session->get('pos.customer_id'), $session->get('pos.tax_applicable', false),
             $session->get('pos.gift_card_sale'), $session->get(PosOpenOrderManager::SESSION_KEY),
             $order?->id, $order?->invoice_discount_type, (string) ($order?->invoice_discount_value ?? ''),
@@ -91,7 +91,9 @@ final class PosCartSnapshot
         $products = Product::query()->with(['parent.images.attachment', 'images.attachment', 'variantValues.group', 'variantValues.value', 'productUnits.unit', 'barcodes'])->whereIn('id', $ids)->get()->keyBy('id');
         $this->prices->warm($ids->all(), (int) $store->id);
         $customerId = request()->session()->get('pos.customer_id');
-        $balances = StockBalance::query()->where('store_id', $store->id)->whereIn('product_id', $ids)->get()->keyBy('product_id');
+        $balances = $context->stockStore === null
+            ? collect()
+            : StockBalance::query()->where('store_id', $context->stockStore->id)->whereIn('product_id', $ids)->get()->keyBy('product_id');
         $lines = [];
         $error = null;
         foreach ($cart as $cartLine) {

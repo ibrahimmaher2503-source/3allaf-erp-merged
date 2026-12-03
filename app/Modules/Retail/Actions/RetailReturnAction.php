@@ -9,7 +9,7 @@ use App\Modules\Catalog\Models\Product;
 use App\Modules\Customer\Support\CustomerBalance;
 use App\Modules\Inventory\Actions\PostInventoryMovement;
 use App\Modules\Inventory\Models\InventoryBatch;
-use App\Modules\Inventory\Models\StockMovement;
+use App\Modules\Inventory\Models\StockBalance;
 use App\Modules\Platform\Actions\AllocateDocumentNumber;
 use App\Modules\Platform\Actions\RecordAuditEvent;
 use App\Modules\Platform\Models\DocumentSequence;
@@ -29,6 +29,7 @@ use App\Modules\Retail\Models\SaleLine;
 use App\Modules\Retail\Support\DecimalMoney;
 use App\Modules\Retail\Support\PaymentReferenceGuard;
 use App\Modules\Retail\Support\PosContextResolver;
+use App\Modules\Retail\Support\PosStockLocation;
 use App\Modules\Retail\Support\RetailRefundCalculator;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -247,13 +248,13 @@ final class RetailReturnAction
                     'rounding_refund' => $revalidated['totals']['rounding_refund'],
                     'settlement_value' => $revalidated['totals']['settlement_value'],
                 ];
+                $revalidatedLines = collect($revalidated['lines'])->keyBy('sale_line_id');
                 if (! $legacyReturn) {
                     foreach ($expectedTotals as $field => $value) {
                         if (bccomp((string) $locked->{$field}, $value, 2) !== 0) {
                             throw ValidationException::withMessages(['totals' => __('The approved refund totals no longer match the immutable original sale.')]);
                         }
                     }
-                    $revalidatedLines = collect($revalidated['lines'])->keyBy('sale_line_id');
                     foreach ($locked->lines as $line) {
                         $expected = $revalidatedLines->get($line->sale_line_id);
                         foreach (['gross_value', 'discount_value', 'eligible_value', 'tax_value'] as $field) {
@@ -273,12 +274,10 @@ final class RetailReturnAction
                     if (bccomp((string) $line->quantity, $remaining, 6) > 0) {
                         throw ValidationException::withMessages(['lines' => __('A selected quantity is no longer refundable.')]);
                     }
-                    if ($line->disposition !== 'restock' || ($line->return_store_id !== null && (int) $line->return_store_id !== (int) $sourceSale->store_id)) {
-                        throw ValidationException::withMessages(['return_store' => __('This return requires review before the current direct-restock policy can complete it.')]);
-                    }
-                    $returnStore = Store::query()->visibleTo($actor)->whereKey($sourceSale->store_id)
+                    $returnStoreId = (int) $revalidatedLines->get($line->sale_line_id)['return_store_id'];
+                    $returnStore = Store::query()->whereKey($returnStoreId)
                         ->where('company_id', $sourceSale->store?->company_id)
-                        ->where('branch_id', $locked->branch_id)->where('status', 'active')->lockForUpdate()->first();
+                        ->where('status', 'active')->sharedLock()->first();
                     if ($returnStore === null) {
                         throw ValidationException::withMessages(['return_store' => __('The authorized inventory return location is no longer available.')]);
                     }
@@ -299,7 +298,7 @@ final class RetailReturnAction
                         false,
                         $saleLine->stock_movement_id === null ? null : (int) $saleLine->stock_movement_id,
                         // A returned unit goes back into the batch it was sold from (FEFO for legacy sales without one).
-                        batchId: ($saleLine->stock_movement_id === null ? null : StockMovement::query()->whereKey($saleLine->stock_movement_id)->value('batch_id'))
+                        batchId: $saleLine->stockMovement?->batch_id
                             ?? InventoryBatch::firstExpiringIdFor((int) $line->product_id),
                     );
                     $inventoryCost = bcadd($inventoryCost, bcmul((string) $line->quantity, $unitCost, 4), 4);
@@ -323,8 +322,20 @@ final class RetailReturnAction
                     if (! $exchange instanceof Exchange) {
                         throw ValidationException::withMessages(['exchange' => __('The approved exchange details are unavailable.')]);
                     }
+                    $exchangeStock = app(PosStockLocation::class)->requireFor($sourceSale->store, lock: true);
                     foreach ($exchange->lines as $line) {
-                        app(PostInventoryMovement::class)->execute((int) $line->product_id, (int) $locked->store_id, '-'.(string) $line->quantity, 'retail_exchange_out', null, 'retail-return:'.$locked->id.':exchange:'.$line->id, RetailReturn::class, (int) $locked->id, (int) $line->id, batchId: InventoryBatch::firstExpiringIdFor((int) $line->product_id));
+                        $balance = StockBalance::query()->where('store_id', $exchangeStock->id)
+                            ->where('product_id', $line->product_id)->lockForUpdate()->first();
+                        $available = $balance === null ? '0' : bcsub((string) $balance->on_hand, (string) $balance->reserved, 6);
+                        if (bccomp($available, (string) $line->quantity, 6) < 0) {
+                            throw ValidationException::withMessages(['exchange' => __('Insufficient stock for one or more sale lines.')]);
+                        }
+                        app(PostInventoryMovement::class)->execute(
+                            (int) $line->product_id, (int) $exchangeStock->id, '-'.(string) $line->quantity,
+                            'retail_exchange_out', null, 'retail-return:'.$locked->id.':exchange:'.$line->id,
+                            RetailReturn::class, (int) $locked->id, (int) $line->id,
+                            batchId: InventoryBatch::firstExpiringIdFor((int) $line->product_id, (int) $exchangeStock->id, (string) $line->quantity),
+                        );
                     }
                     $difference = (string) $exchange->difference_value;
                     if (bccomp($difference, '0.00', 2) !== 0) {

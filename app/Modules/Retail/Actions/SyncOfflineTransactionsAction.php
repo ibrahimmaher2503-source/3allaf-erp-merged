@@ -17,6 +17,7 @@ use App\Modules\Retail\Models\OfflineTransaction;
 use App\Modules\Retail\Models\PosShift;
 use App\Modules\Retail\Support\DecimalMoney;
 use App\Modules\Retail\Support\OfflinePosPolicy;
+use App\Modules\Retail\Support\PosStockLocation;
 use Illuminate\Support\Facades\DB;
 
 final class SyncOfflineTransactionsAction
@@ -63,10 +64,20 @@ final class SyncOfflineTransactionsAction
             return $this->conflict($actor, $transaction, $batchId, 'expiry', $transaction->expires_at->toAtomString(), now()->toAtomString());
         }
         $shift = PosShift::query()->lockForUpdate()->find($transaction->shift_id);
-        if ($shift === null || $shift->status->value !== 'open' || ! DB::table('active_pos_shift_assignments')
+        if ($shift === null || $shift->status->value !== 'open' || (int) $shift->store_id !== (int) $transaction->store_id || ! DB::table('active_pos_shift_assignments')
             ->where('shift_id', $transaction->shift_id)->where('cashier_id', $actor->id)->where('cash_drawer_id', $shift->cash_drawer_id)->exists()) {
             return $this->conflict($actor, $transaction, $batchId, 'shift', 'open', $shift?->status?->value ?? 'missing');
         }
+        $store = Store::query()->visibleTo($actor)->find($transaction->store_id);
+        if ($store === null) {
+            return $this->conflict($actor, $transaction, $batchId, 'scope', 'selling_outlet', 'unavailable');
+        }
+
+        $stockStore = app(PosStockLocation::class)->resolve($store, lock: true);
+        if ($stockStore === null) {
+            return $this->conflict($actor, $transaction, $batchId, 'stock', 'available', 'warehouse_unavailable');
+        }
+
         $payload = $transaction->canonical_payload;
         foreach ($payload['lines'] as $line) {
             $price = PriceLine::query()->lockForUpdate()->where('product_id', $line['product_id'])->where('store_id', $transaction->store_id)
@@ -74,9 +85,10 @@ final class SyncOfflineTransactionsAction
             if ($price === null || bccomp((string) $price->amount, (string) $line['unit_price'], 3) !== 0) {
                 return $this->conflict($actor, $transaction, $batchId, 'price', (string) $line['unit_price'], $price === null ? 'missing' : DecimalMoney::normalize((string) $price->amount, 3));
             }
-            $balance = StockBalance::query()->lockForUpdate()->where('product_id', $line['product_id'])->where('store_id', $transaction->store_id)->first();
-            if ($balance === null || bccomp((string) $balance->on_hand, (string) $line['quantity'], 6) < 0) {
-                return $this->conflict($actor, $transaction, $batchId, 'stock', (string) $line['quantity'], $balance === null ? '0.000000' : (string) $balance->on_hand);
+            $balance = StockBalance::query()->lockForUpdate()->where('product_id', $line['product_id'])->where('store_id', $stockStore->id)->first();
+            $available = $balance === null ? '0.000000' : bcsub((string) $balance->on_hand, (string) $balance->reserved, 6);
+            if (bccomp($available, (string) $line['quantity'], 6) < 0) {
+                return $this->conflict($actor, $transaction, $batchId, 'stock', (string) $line['quantity'], $available);
             }
         }
         $method = PaymentMethod::query()->findOrFail((int) $payload['payment']['payment_method_id']);
@@ -84,7 +96,6 @@ final class SyncOfflineTransactionsAction
             || ! (bool) config('offline.payments.'.($method->isCash() ? 'cash' : 'manual_electronic'))) {
             return $this->conflict($actor, $transaction, $batchId, 'payment', 'offline_eligible', 'no_longer_eligible');
         }
-        $store = Store::query()->findOrFail($transaction->store_id);
         $sale = $this->sales->create(
             $actor,
             $store,

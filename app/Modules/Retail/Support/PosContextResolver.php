@@ -76,8 +76,6 @@ final class PosContextResolver
             return new PosContext(null, null, null, null, __('POS is disabled because the active shift assignment is no longer available to this cashier.'));
         }
 
-        // The open shift's explicit selling outlet is the only stock source.
-        // Historical branch-wide primary mappings are deliberately ignored.
-        return new PosContext($branch, $store, $drawer, $shift);
+        return new PosContext($branch, $store, $drawer, $shift, stockStore: app(PosStockLocation::class)->resolve($store));
     }
 }

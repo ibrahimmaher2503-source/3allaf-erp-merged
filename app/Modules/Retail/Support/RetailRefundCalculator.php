@@ -24,7 +24,7 @@ final class RetailRefundCalculator
      */
     public function prepare(User $actor, Sale $sale, array $requested, ?GiftReceipt $receipt = null, ?int $excludingReturnId = null): array
     {
-        $sale->loadMissing(['lines', 'store.company']);
+        $sale->loadMissing(['lines.stockMovement', 'store.company']);
         $allowed = $receipt?->lines->keyBy('sale_line_id');
         $seen = [];
         $lines = [];
@@ -56,13 +56,13 @@ final class RetailRefundCalculator
                 throw ValidationException::withMessages(['lines.'.$index.'.condition' => __('The item condition or inventory disposition is invalid.')]);
             }
             if ($disposition !== 'restock') {
-                throw ValidationException::withMessages(['lines.'.$index.'.disposition' => __('Confirmed returns currently restock to the original selling location.')]);
+                throw ValidationException::withMessages(['lines.'.$index.'.disposition' => __('Confirmed returns must go back to the original stock location.')]);
             }
-            $storeId = isset($input['return_store_id']) && (int) $input['return_store_id'] > 0 ? (int) $input['return_store_id'] : (int) $sale->store_id;
-            if ($storeId !== (int) $sale->store_id) {
-                throw ValidationException::withMessages(['lines.'.$index.'.return_store_id' => __('The return location must match the original sale location.')]);
+            $storeId = $saleLine->stockStoreId((int) $sale->store_id);
+            if (filled($input['return_store_id'] ?? null) && (int) $input['return_store_id'] !== 0 && (int) $input['return_store_id'] !== $storeId) {
+                throw ValidationException::withMessages(['lines.'.$index.'.return_store_id' => __('The return location must match the original stock location.')]);
             }
-            $returnStore = $this->returnStore($actor, $sale, $storeId, $condition, $disposition, $index);
+            $returnStore = $this->returnStore($actor, $sale, $storeId, $index);
 
             $gross = $this->portion((string) $saleLine->gross_amount, $quantity, (string) $saleLine->quantity, bccomp($quantity, $remaining, 6) === 0 ? $this->remainingLineValue($saleLine, 'gross_value', (string) $saleLine->gross_amount, $excludingReturnId) : null);
             $originalDiscount = bcadd((string) $saleLine->discount_amount, (string) $saleLine->allocated_invoice_discount, 2);
@@ -191,15 +191,13 @@ final class RetailRefundCalculator
             ->get();
     }
 
-    private function returnStore(User $actor, Sale $sale, int $storeId, string $condition, string $disposition, int $index): Store
+    private function returnStore(User $actor, Sale $sale, int $storeId, int $index): Store
     {
-        $sale->loadMissing('store');
-        $store = Store::query()->visibleTo($actor)
-            ->whereKey($storeId)
-            ->where('company_id', $sale->store?->company_id)
-            ->where('branch_id', $sale->branch_id)
-            ->where('status', 'active')
-            ->first();
+        $outlet = Store::query()->visibleTo($actor)->whereKey($sale->store_id)
+            ->where('branch_id', $sale->branch_id)->first();
+        $store = $outlet === null ? null : Store::query()->whereKey($storeId)
+            ->where('company_id', $outlet->company_id)->where('status', 'active')
+            ->when($storeId !== (int) $outlet->id, fn ($query) => $query->where('type', 'warehouse'))->first();
         if ($store === null) {
             throw ValidationException::withMessages(['lines.'.$index.'.return_store_id' => __('The selected inventory return location is not authorized for this sale.')]);
         }

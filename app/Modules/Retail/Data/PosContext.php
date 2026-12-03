@@ -17,6 +17,7 @@ final readonly class PosContext
         public ?CashDrawer $drawer,
         public ?PosShift $shift,
         public ?string $disabledReason = null,
+        public ?Store $stockStore = null,
     ) {}
 
     public function isReady(): bool

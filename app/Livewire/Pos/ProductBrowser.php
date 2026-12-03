@@ -253,7 +253,7 @@ final class ProductBrowser extends Component
     /** Same comparison as the grid's add-button limit ($atMax in the product-browser view). */
     private function reachedStockLimit(int $productId): bool
     {
-        $store = app(PosContextResolver::class)->resolve(auth()->user())->store;
+        $store = app(PosContextResolver::class)->resolve(auth()->user())->stockStore;
         if ($store === null) {
             return true;
         }
@@ -307,6 +307,7 @@ final class ProductBrowser extends Component
         /** @var User $user */ $user = auth()->user();
         $context = $contextResolver->resolve($user);
         $store = $context->store;
+        $stockStore = $context->stockStore;
         $query = Product::query()->active()->familiesAndSimple()->with(['category:id,name_ar,name_en', 'images.attachment'])->withCount(['variants as active_variants_count' => fn ($q) => $q->where('status', 'active')])->orderBy('item_code')->limit(24);
         if ($this->categoryId) {
             $query->where('category_id', $this->categoryId);
@@ -325,7 +326,7 @@ final class ProductBrowser extends Component
         $showCategories = $this->categoryId === null && trim($this->search) === '';
         $products = $showCategories ? collect() : $query->get();
         $simpleIds = $products->where('has_variations', false)->pluck('id');
-        $simpleStock = $store ? StockBalance::query()->where('store_id', $store->id)->whereIn('product_id', $simpleIds)->get()->keyBy('product_id') : collect();
+        $simpleStock = $stockStore ? StockBalance::query()->where('store_id', $stockStore->id)->whereIn('product_id', $simpleIds)->get()->keyBy('product_id') : collect();
         $cartQuantities = collect(request()->session()->get('pos.cart', []))->mapWithKeys(fn (array $line): array => [(int) ($line['product_id'] ?? 0) => (string) ($line['quantity'] ?? '0')]);
         $familyIds = $products->where('has_variations', true)->pluck('id');
         $familyVariants = Product::query()->whereIn('parent_product_id', $familyIds)->where('status', 'active')->get(['id', 'parent_product_id']);
@@ -345,12 +346,12 @@ final class ProductBrowser extends Component
 
             return $amounts->isEmpty() ? null : (object) ['min_price' => $amounts->sort(fn ($a, $b): int => bccomp((string) $a, (string) $b, 4))->first(), 'max_price' => $amounts->sort(fn ($a, $b): int => bccomp((string) $b, (string) $a, 4))->first()];
         })->filter();
-        $familyStock = $store ? DB::table('stock_balances')->join('products', 'products.id', '=', 'stock_balances.product_id')->whereIn('products.parent_product_id', $familyIds)->where('stock_balances.store_id', $store->id)->whereRaw('(stock_balances.on_hand - stock_balances.reserved) > 0')->pluck('products.parent_product_id')->flip() : collect();
+        $familyStock = $stockStore ? DB::table('stock_balances')->join('products', 'products.id', '=', 'stock_balances.product_id')->whereIn('products.parent_product_id', $familyIds)->where('stock_balances.store_id', $stockStore->id)->whereRaw('(stock_balances.on_hand - stock_balances.reserved) > 0')->pluck('products.parent_product_id')->flip() : collect();
         $familyChildImages = ProductImage::query()->with(['attachment', 'product:id,parent_product_id'])->where('status', 'active')->whereHas('product', fn ($q) => $q->whereIn('parent_product_id', $familyIds)->where('status', 'active'))->orderByRaw("CASE WHEN role = 'main' THEN 0 ELSE 1 END")->orderBy('sort_order')->get()->groupBy(fn (ProductImage $image) => $image->product?->parent_product_id)->map->first();
         $drawerStock = collect();
         $optionAvailability = [];
-        if ($drawer !== null && $store !== null) {
-            $drawerStock = StockBalance::query()->where('store_id', $store->id)->whereIn('product_id', $drawer->variants->pluck('id'))->get()->keyBy('product_id');
+        if ($drawer !== null && $stockStore !== null) {
+            $drawerStock = StockBalance::query()->where('store_id', $stockStore->id)->whereIn('product_id', $drawer->variants->pluck('id'))->get()->keyBy('product_id');
             foreach ($drawer->familyOptionGroups as $group) {
                 foreach ($group->values as $value) {
                     $optionAvailability[$group->id][$value->id] = $drawer->variants->contains(function (Product $variant) use ($group, $value, $displayPrices, $drawerStock): bool {

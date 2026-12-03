@@ -44,6 +44,11 @@ final class SaleLine extends Model
         return $this->belongsTo(StockMovement::class);
     }
 
+    public function stockStoreId(int $sellingOutletId): int
+    {
+        return (int) ($this->stockMovement?->store_id ?? $sellingOutletId);
+    }
+
     /** @return BelongsTo<ApprovalRecord, $this> */
     public function openPriceApproval(): BelongsTo
     {
