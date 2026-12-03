@@ -131,6 +131,7 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router) {
     })->name('admin.settings.template-preview');
     $router->livewire('admin/branches', 'platform::admin.branches')->middleware('can:branches_stores.view')->name('admin.branches');
     $router->livewire('admin/stores', 'platform::admin.stores')->middleware('can:branches_stores.view')->name('admin.stores');
+    $router->livewire('treasury', 'platform::treasury.accounts')->middleware('can:shifts_cash_movements.view')->name('treasury.accounts');
     $router->livewire('admin/cash-drawers', 'platform::admin.drawers')->middleware('can:drawers_payments_tax_numbering_printers.view')->name('admin.cash-drawers');
     // Keep the historical URL usable while the canonical route remains guarded.
     $router->get('admin/drawers', fn () => redirect()->route('admin.cash-drawers'))

@@ -13,6 +13,7 @@ return [
         ['route' => 'returns.index', 'active_routes' => ['returns.*'], 'permission' => ['returns.view', 'returns_exchanges_gift_instruments.view'], 'icon' => 'arrow-uturn-left', 'label' => ['ar' => 'مرتجعات واستبدال العملاء', 'en' => 'Customer returns & exchanges']],
         ['route' => 'pos.shift', 'permission' => 'shifts_cash_movements.view', 'icon' => 'banknotes', 'label' => ['ar' => 'الورديات والتحصيل', 'en' => 'Shifts & collections']],
         ['route' => 'feed-store.operations', 'permission' => 'access-feed-store-operations', 'icon' => 'calculator', 'label' => ['ar' => 'عمليات محل الأعلاف', 'en' => 'Feed store operations']],
+        ['route' => 'treasury.accounts', 'permission' => 'shifts_cash_movements.view', 'icon' => 'building-library', 'label' => ['ar' => 'الخزينة والبنوك', 'en' => 'Treasury & banks']],
         ['type' => 'heading', 'label' => ['ar' => 'متابعة وتحليل', 'en' => 'Analysis']],
         ['route' => 'sales.index', 'permission' => 'pos_sales.view', 'icon' => 'presentation-chart-line', 'label' => ['ar' => 'نظرة عامة على المبيعات', 'en' => 'Sales overview']],
         ['type' => 'heading', 'label' => ['ar' => 'أدوات إضافية', 'en' => 'Extra tools']],
