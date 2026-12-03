@@ -3510,5 +3510,9 @@
     "Backspace": "Backspace",
     "Back to order": "Back to order",
     "Edit item discounts in cart": "Edit item discounts in cart",
+    "Applied at sale": "Applied at sale",
+    "Later receipts applied to this invoice": "Later receipts applied to this invoice",
+    "Returns credited to this invoice": "Returns credited to this invoice",
+    "Other net account balance": "Other net account balance",
     "International barcode must contain digits only.": "International barcode must contain digits only."
 }

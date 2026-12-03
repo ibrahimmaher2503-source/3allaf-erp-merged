@@ -59,21 +59,28 @@ final class CustomerBalance
     /** @return numeric-string */
     public function outstandingForSale(Sale $sale): string
     {
-        $paid = $this->paidForSale($sale);
-        $credits = $this->sum(RetailReturn::query()->where('source_sale_id', $sale->id)->where('status', 'completed')->selectRaw('CASE WHEN ar_reduction_value = 0 AND actual_refund_value = 0 THEN settlement_value ELSE ar_reduction_value END AS amount')->pluck('amount'));
+        return $this->settlementForSale($sale)['outstanding'];
+    }
 
-        $outstanding = bcsub(bcsub((string) $sale->payable_total, $paid, 4), $credits, 4);
+    /** @return array{receipt_allocations: numeric-string, return_credits: numeric-string, outstanding: numeric-string} */
+    public function settlementForSale(Sale $sale): array
+    {
+        $receiptAllocations = $this->receiptAllocationsForSale($sale);
+        $paid = bcadd($this->capturedPaymentsForSale($sale), $receiptAllocations, 4);
+        $returnCredits = $this->sum(RetailReturn::query()->where('source_sale_id', $sale->id)->where('status', 'completed')->selectRaw('CASE WHEN ar_reduction_value = 0 AND actual_refund_value = 0 THEN settlement_value ELSE ar_reduction_value END AS amount')->pluck('amount'));
+        $outstanding = bcsub(bcsub((string) $sale->payable_total, $paid, 4), $returnCredits, 4);
 
-        return bccomp($outstanding, '0', 4) > 0 ? $outstanding : '0.0000';
+        return [
+            'receipt_allocations' => $receiptAllocations,
+            'return_credits' => $returnCredits,
+            'outstanding' => bccomp($outstanding, '0', 4) > 0 ? $outstanding : '0.0000',
+        ];
     }
 
     /** @return numeric-string */
     public function paidForSale(Sale $sale): string
     {
-        $payments = $this->sum(SalePayment::query()->where('sale_id', $sale->id)->pluck('amount'));
-        $receipts = $this->sum(CustomerReceiptAllocation::query()->where('sale_id', $sale->id)->whereHas('receipt', fn ($query) => $query->where('status', 'approved'))->pluck('amount'));
-
-        return bcadd($payments, $receipts, 4);
+        return bcadd($this->capturedPaymentsForSale($sale), $this->receiptAllocationsForSale($sale), 4);
     }
 
     public function paymentStatusForSale(Sale $sale): string
@@ -128,6 +135,18 @@ final class CustomerBalance
         $allocated = (string) CustomerReceiptAllocation::query()->whereIn('customer_receipt_id', $receiptIds)->sum('amount');
 
         return bcsub($receipts, $allocated, 4);
+    }
+
+    /** @return numeric-string */
+    private function capturedPaymentsForSale(Sale $sale): string
+    {
+        return $this->sum(SalePayment::query()->where('sale_id', $sale->id)->pluck('amount'));
+    }
+
+    /** @return numeric-string */
+    private function receiptAllocationsForSale(Sale $sale): string
+    {
+        return $this->sum(CustomerReceiptAllocation::query()->where('sale_id', $sale->id)->whereHas('receipt', fn ($query) => $query->where('status', 'approved'))->pluck('amount'));
     }
 
     /** @param iterable<mixed> $amounts @return numeric-string */
