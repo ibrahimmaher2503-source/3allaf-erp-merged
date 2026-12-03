@@ -21,6 +21,8 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use OpenSpout\Common\Exception\IOException;
+use OpenSpout\Reader\Exception\NoSheetsFoundException;
 
 $router = app('router');
 $router->middleware(['auth', 'verified'])->group(function () use ($router): void {
@@ -52,10 +54,22 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router): void
     })->middleware('can:inventory_stock_card.create')->name('inventory.opening.template');
     $router->post('inventory/opening/import', function (ImportOpeningInventoryWorkbookAction $action) {
         $data = request()->validate(['workbook' => ['required', 'file', 'mimes:xlsx', 'max:51200'], 'document_date' => ['nullable', 'date_format:Y-m-d'], 'notes' => ['nullable', 'string', 'max:2000']]);
-        $result = $action->execute($data['workbook']->getRealPath(), $data['notes'] ?? null, $data['document_date'] ?? null);
+        try {
+            $result = $action->execute($data['workbook']->getRealPath(), $data['notes'] ?? null, $data['document_date'] ?? null);
+        } catch (InvalidArgumentException $exception) {
+            throw ValidationException::withMessages(['workbook' => $exception->getMessage()]);
+        } catch (IOException|NoSheetsFoundException) {
+            throw ValidationException::withMessages(['workbook' => __('Upload the approved XLSX Opening Inventory template.')]);
+        }
         session(['opening_inventory_rejections' => $result['rejections']]);
         $target = $result['document'] ? route('inventory.opening.show', $result['document']) : route('inventory.opening.index');
-        return redirect($target)->with($result['document'] ? 'success' : 'opening_inventory_import_notice', __('Opening inventory import: :total rows, :accepted posted, :rejected rejected.', ['total' => $result['total'], 'accepted' => $result['accepted'], 'rejected' => $result['rejected']]));
+        $message = __('Opening inventory import: :total rows, :accepted posted, :rejected rejected.', [
+            'total' => $result['total'],
+            'accepted' => $result['accepted'],
+            'rejected' => $result['rejected'],
+        ]);
+
+        return redirect($target)->with($result['document'] ? 'success' : 'opening_inventory_import_notice', $message);
     })->middleware('can:inventory_stock_card.create')->name('inventory.opening.import');
     $router->get('inventory/opening-import-rejections.xlsx', function (MasterDataDocument $documents) {
         $rows = session('opening_inventory_rejections', []); abort_if($rows === [], 404);

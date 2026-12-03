@@ -14,7 +14,7 @@ use App\Support\DataExchange\ImportWorkbook;
 use Illuminate\Support\Facades\Gate;
 use InvalidArgumentException;
 use OpenSpout\Common\Entity\Cell\FormulaCell;
-use OpenSpout\Reader\Common\Creator\ReaderFactory;
+use OpenSpout\Reader\XLSX\Reader;
 
 final class ImportOpeningInventoryWorkbookAction
 {
@@ -25,11 +25,13 @@ final class ImportOpeningInventoryWorkbookAction
     public function execute(string $path, ?string $notes = null, mixed $documentDate = null): array
     {
         Gate::authorize('inventory_stock_card.create');
-        if (! is_file($path) || strtolower(pathinfo($path, PATHINFO_EXTENSION)) !== 'xlsx') throw new InvalidArgumentException(__('Upload the approved XLSX Opening Inventory template.'));
+        if (! is_file($path)) throw new InvalidArgumentException(__('Upload the approved XLSX Opening Inventory template.'));
         $actor = auth()->user(); abort_unless($actor instanceof User, 403);
         $warehouse = app(DefaultOperatingContext::class)->requireConfiguredWarehouse($actor, 'workbook');
         $company = app(AuthorizedCompanyContext::class)->resolve($actor, $warehouse->company_id);
-        $reader = ReaderFactory::createFromFile($path); $reader->open($path);
+        $reader = new Reader;
+        $reader->open($path);
+        request()->attributes->set('query_budget_log_only', true);
         $rawRows = []; $number = 0;
         try {
             ImportWorkbook::assertMetadata($reader, 'toyjoy.opening-inventory.v3', $company->code);
