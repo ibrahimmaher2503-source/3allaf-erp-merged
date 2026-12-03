@@ -219,3 +219,10 @@ Production access, deployment, backup execution, migration execution, active-sym
 ## 2026-09-13 — Hotfix36 Egyptian Arabic quality-repair batch
 
 - **V0 / release candidate / undeployed:** Integrated the direct-child localization repair onto exact Hotfix35, retaining all 6,115 JSON keys, 244 PHP leaves, unchanged `ar`/`en`, and unchanged functional boundaries. Offline package and fail-closed exact-Hotfix35 operator workflow prepared; no production or operator action executed.
+
+## 2026-12-03 — POS product browser Livewire key & Alpine ID binding fix (V1 / undeployed)
+
+- **Source commit:** `7446d5d85023d76ebc6570e41836d05a7efb3649` (`feature/purchasing-direct-post`).
+- **Root cause & fix:** Added `wire:key` to category buttons, product `<article>` cards, variation/add buttons, and option-group/value elements in `resources/views/livewire/pos/product-browser.blade.php`, and updated the `إضافة إلى السلة` button's Alpine `x-data` handler (`add($el)`) to read the product ID dynamically from `el.dataset.posAddProduct` instead of hardcoding `{{ $product->id }}` inside `x-data`. Prevents Livewire DOM morphing during live search from leaving stale Alpine closures bound to previous-render product IDs.
+- **File:** `resources/views/livewire/pos/product-browser.blade.php`.
+- **Verification:** `php artisan view:clear`, `php artisan view:cache`, and `git diff --check -- resources/views/livewire/pos/product-browser.blade.php` passed. No automated test suite, push, or deployment executed.
