@@ -71,19 +71,17 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         $quotations = Quotation::query()->visibleTo($user)->with(['customer', 'branch', 'store', 'lines', 'shareLinks'])->where('activity_type', 'retail')->when($request->filled('status'), fn ($q) => $q->where('status', $request->string('status')))->latest('id')->paginate(20)->withQueryString();
         $customers = Customer::query()->visibleTo($user)->where('status', 'active')->orderBy('name_en')->limit(300)->get();
         $stores = Store::query()->visibleTo($user)->where('status', 'active')->where('type', 'selling')->with('branch')->orderBy('name_en')->get();
-        $governorates = Governorate::query()->active()->orderBy('sort_order')->get(['id', 'name_ar', 'name_en']);
         $products = Product::query()->sellable()->orderBy('name_en')->limit(500)->get(['id', 'item_code', 'name_ar', 'name_en']);
 
-        return view('pages.quotations.index', compact('quotations', 'customers', 'stores', 'products', 'governorates'));
+        return view('pages.quotations.index', compact('quotations', 'customers', 'stores', 'products'));
     })->middleware('can:quotations.view')->name('quotations.index');
     Route::get('quotations/create', function (Request $request) {
         /** @var User $user */ $user = $request->user();
         $customers = Customer::query()->visibleTo($user)->where('status', 'active')->orderBy('name_en')->limit(300)->get();
         $stores = Store::query()->visibleTo($user)->where('status', 'active')->where('type', 'selling')->with('branch')->orderBy('name_en')->get();
-        $governorates = Governorate::query()->active()->orderBy('sort_order')->get(['id', 'name_ar', 'name_en']);
         $products = Product::query()->sellable()->orderBy('name_en')->limit(500)->get(['id', 'item_code', 'name_ar', 'name_en']);
 
-        return view('pages.quotations.index', ['creating' => true, 'customers' => $customers, 'stores' => $stores, 'governorates' => $governorates, 'products' => $products]);
+        return view('pages.quotations.index', ['creating' => true, 'customers' => $customers, 'stores' => $stores, 'products' => $products]);
     })->middleware('can:quotations.create')->name('quotations.create');
     Route::get('quotations/customers/search', function (Request $request) {
         /** @var User $user */ $user = $request->user();
@@ -116,7 +114,7 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
             'store_id' => ['required', 'integer'], 'idempotency_key' => ['required', 'uuid'],
             'phone' => ['required', 'string', 'max:64', PhoneNormalizer::validationRule()],
             'first_name_ar' => ['required', 'string', 'max:190'], 'last_name_ar' => ['required', 'string', 'max:190'],
-            'governorate_id' => ['required', 'integer'],
+            'governorate_id' => ['nullable', 'integer'],
         ]);
         $store = Store::query()->visibleTo($user)->where('status', 'active')->where('type', 'selling')->findOrFail($data['store_id']);
         try {

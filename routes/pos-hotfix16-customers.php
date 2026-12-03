@@ -66,11 +66,11 @@ Route::post('pos/customer/create', function (Request $request, CreateCustomerAct
         'address_ar' => ['nullable', 'string', 'max:4000'],
         'address_en' => ['nullable', 'string', 'max:4000'],
         'customer_group_id' => ['nullable', 'integer'],
-        'governorate_id' => ['required', 'integer'],
+        'governorate_id' => ['nullable', 'integer'],
         'city_id' => ['nullable', 'integer'],
         'opening_debt' => ['nullable', 'decimal:0,4', 'gt:0'],
         'opening_debt_note' => ['nullable', 'string', 'max:500'],
-    ], ['governorate_id.required' => __('Please select a governorate.')]);
+    ]);
     $openingDebt = filled($validated['opening_debt'] ?? null) ? (string) $validated['opening_debt'] : null;
     abort_if($openingDebt !== null && ! $user->can('customers.sensitive'), 403);
     unset($validated['opening_debt'], $validated['opening_debt_note']);

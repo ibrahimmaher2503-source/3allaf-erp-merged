@@ -2356,3 +2356,10 @@ Verification actually run:
 - Continued hotfix/pos-slow-connection from 69633564. Original source main baseline: 3891c9d6f1218d7b2cfc08939806785fb734f902. Exact production release not verified. Owner requested a local 20-item severe-latency browser check.
 - Reproduced an alert for one fully reserved SKU remaining visible during an accepted add of a different SKU. POS selection failures now show the attempted item code when available and hide the previous message while a new selection request is in flight. No stock, pricing, posting, or matching rule changed.
 - Local 20-SKU browser and MariaDB check passed with 4.2 seconds of added transport latency. See the dated .ai/TEST_RESULTS.md entry for the exact refusal, quantities, subtotal and cleanup. No release, remote push, deployment, automated suite, or UI batch entry. Test products remain in the local fixture and the diagnostic drafts are empty.
+
+## 2026-12-03 — Remove governorate and city from Customer UI (L2)
+
+- Synced `release/2026-12-03-single-warehouse` with `origin/fix/restore-stocktake-participation` (`33a3ee79` for `ProductionSeeder.php`).
+- Removed Governorate and City selects, filters, header displays, and export columns across Customer index/create/show/export, POS new-customer modal, and Quotation new-customer disclosure (`resources/views/pages/customers/{index,create,show}.blade.php`, `resources/views/pages/pos/customer-modal.blade.php`, `resources/views/pages/quotations/index.blade.php`, `routes/{customers,pos-hotfix16,pos-hotfix16-customers,quotations}.php`).
+- Made `governorate_id` / `city_id` optional in `ResidenceGeography::validate`, `UpdateCustomerAction`, and `StageCustomerImportAction` without dropping database columns or adding migrations.
+- Verification: `php -l` on all 7 modified PHP files, `git diff --check`, and `php artisan view:clear && php artisan view:cache` passed. Full local POS & Customer browser E2E pending in next step.

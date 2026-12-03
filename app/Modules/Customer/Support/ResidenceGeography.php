@@ -10,9 +10,12 @@ use InvalidArgumentException;
 
 final class ResidenceGeography
 {
-    /** @return array{0:int,1:?int} */
+    /** @return array{0:?int,1:?int} */
     public static function validate(int $companyId, mixed $governorateId, mixed $cityId, bool $cityOptional = false): array
     {
+        if (! filled($governorateId) && ! filled($cityId)) {
+            return [null, null];
+        }
         if (! filled($governorateId)) {
             throw new InvalidArgumentException(__('Please select a governorate.'));
         }

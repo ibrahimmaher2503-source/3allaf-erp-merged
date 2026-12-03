@@ -245,7 +245,7 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         abort_if($mode === 'loyalty' && ! $user->can('loyalty.view'), 403);
 
         $store = $sellingStore($user);
-        $query = Customer::query()->visibleTo($user)->with(['scopes.store', 'scopes.branch', 'group.parent', 'governorate', 'city'])->withCount('consents');
+        $query = Customer::query()->visibleTo($user)->with(['scopes.store', 'scopes.branch', 'group.parent'])->withCount('consents');
         $term = trim((string) $request->string('q'));
         if ($term !== '') {
             $digits = preg_replace('/[^0-9]+/', '', PhoneNormalizer::digits($term));
@@ -264,8 +264,6 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         $query->when($request->filled('status'), fn ($builder) => $builder->where('status', (string) $request->string('status')));
         $groupId = $request->integer('group_id') ?: null;
         $query->when($groupId !== null, fn ($builder) => $builder->where('customer_group_id', $groupId));
-        $query->when($request->integer('governorate_id') > 0, fn ($builder) => $builder->where('governorate_id', $request->integer('governorate_id')));
-        $query->when($request->integer('city_id') > 0, fn ($builder) => $builder->where('city_id', $request->integer('city_id')));
         $perPage = in_array($request->integer('per_page'), [20, 50, 100], true) ? $request->integer('per_page') : 20;
         $customers = $query->latest('id')->paginate($perPage)->withQueryString();
         $canViewCustomerAccounts = $user->can('pos_sales.view') && $user->can('pos_sales.payment_view');
@@ -274,14 +272,10 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
             ? app(CustomerBalance::class)->summaryForCustomers($customers->pluck('id')->all(), $user, $currencyCode)
             : collect();
         $groupOptions = GroupHierarchy::flatten(CustomerGroup::query()->forCompany((int) $store->company_id)->active()->with('parent')->get());
-        $governorates = Governorate::query()->active()->orderBy('sort_order')->get();
-        $cities = City::query()->visibleToCompany((int) $store->company_id)->active()->orderBy('sort_order')->get();
 
         $status = (string) $request->string('status');
-        $governorateId = $request->integer('governorate_id') ?: null;
-        $cityId = $request->integer('city_id') ?: null;
 
-        return view('pages.customers.index', compact('customers', 'term', 'mode', 'status', 'groupId', 'governorateId', 'cityId', 'groupOptions', 'governorates', 'cities', 'canViewCustomerAccounts', 'currencyCode', 'customerAccounts'));
+        return view('pages.customers.index', compact('customers', 'term', 'mode', 'status', 'groupId', 'groupOptions', 'canViewCustomerAccounts', 'currencyCode', 'customerAccounts'));
     })->middleware('can:customers.view')->name('customers.index');
 
     Route::get('customers/export', function (Request $request, MasterDataDocument $documents) use ($sellingStore) {
@@ -290,7 +284,7 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         abort_unless($user->can('customers.export'), 403);
         $store = $sellingStore($user);
         $term = trim((string) $request->string('q'));
-        $query = Customer::query()->visibleTo($user)->with(['group.parent', 'governorate', 'city'])->limit(5000);
+        $query = Customer::query()->visibleTo($user)->with(['group.parent'])->limit(5000);
         if ($term !== '') {
             $digits = preg_replace('/[^0-9]+/', '', PhoneNormalizer::digits($term));
             $query->where(function ($scope) use ($term, $digits): void {
@@ -300,12 +294,12 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
                 }
             });
         }
-        $query->when($request->filled('status'), fn ($q) => $q->where('status', (string) $request->string('status')))->when($request->integer('group_id') > 0, fn ($q) => $q->where('customer_group_id', $request->integer('group_id')))->when($request->integer('governorate_id') > 0, fn ($q) => $q->where('governorate_id', $request->integer('governorate_id')))->when($request->integer('city_id') > 0, fn ($q) => $q->where('city_id', $request->integer('city_id')));
+        $query->when($request->filled('status'), fn ($q) => $q->where('status', (string) $request->string('status')))->when($request->integer('group_id') > 0, fn ($q) => $q->where('customer_group_id', $request->integer('group_id')));
         $customers = $query->orderBy('id')->get();
         app(RecordAuditEvent::class)->execute(category: 'reporting', event: 'customer_exported', branchId: (int) $store->branch_id, storeId: (int) $store->id, metadata: ['row_count' => $customers->count(), 'filter' => $term, 'permission' => 'customers.export', 'company_scoped' => true]);
 
-        $headers = [__('Reference'), __('Phone'), __('Arabic name'), __('English name'), __('Email'), __('Group path'), __('Governorate'), __('City / locality'), __('Status')];
-        $rows = $customers->map(fn ($c) => [$c->public_id, $c->phone_display, $c->name_ar, $c->name_en, $c->email, collect([$c->group?->parent?->name_ar, $c->group?->name_ar])->filter()->join(' / '), $c->governorate?->name_ar, $c->city?->name_ar, __($c->status)]);
+        $headers = [__('Reference'), __('Phone'), __('Arabic name'), __('English name'), __('Email'), __('Group path'), __('Status')];
+        $rows = $customers->map(fn ($c) => [$c->public_id, $c->phone_display, $c->name_ar, $c->name_en, $c->email, collect([$c->group?->parent?->name_ar, $c->group?->name_ar])->filter()->join(' / '), __($c->status)]);
 
         return $request->string('format')->value() === 'pdf' ? $documents->pdf('customers.pdf', __('Customers'), $headers, $rows) : $documents->xlsx('customers.xlsx', $headers, $rows);
     })->middleware('can:customers.export')->name('customers.export');
@@ -324,10 +318,8 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         }
         $allGroups = CustomerGroup::query()->forCompany((int) $store->company_id)->active()->with('parent')->get();
         $groupOptions = GroupHierarchy::flatten($allGroups);
-        $governorates = Governorate::query()->active()->orderBy('sort_order')->get();
-        $cities = City::query()->visibleToCompany((int) $store->company_id)->active()->orderBy('sort_order')->get();
 
-        return view('pages.customers.create', compact('store', 'consentPurposes', 'consentPolicyError', 'groupOptions', 'governorates', 'cities'));
+        return view('pages.customers.create', compact('store', 'consentPurposes', 'consentPolicyError', 'groupOptions'));
     })->middleware('can:customers.create')->name('customers.create');
 
     Route::post('customers', function (Request $request, CreateCustomerAction $action) use ($sellingStore) {
@@ -351,8 +343,8 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
             'customer_type' => ['nullable', 'in:cash,credit,both'],
             'credit_limit' => ['nullable', 'decimal:0,4', 'min:0'],
             'notes' => ['nullable', 'string', 'max:4000'],
-            'governorate_id' => ['required', 'integer'],
-            'city_id' => ['required', 'integer'],
+            'governorate_id' => ['nullable', 'integer'],
+            'city_id' => ['nullable', 'integer'],
             'opening_debt' => ['nullable', 'decimal:0,4', 'gt:0'],
             'opening_debt_note' => ['nullable', 'string', 'max:500'],
         ]);
@@ -433,8 +425,6 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         if ($customer->group && ! $groupOptions->contains('id', $customer->group->id)) {
             $groupOptions->prepend($customer->group);
         }
-        $governorates = Governorate::query()->active()->orderBy('sort_order')->get();
-        $cities = City::query()->visibleToCompany((int) $store->company_id)->active()->orderBy('sort_order')->get();
         $currencyCode = strtoupper((string) $store->company?->currency_code);
         $customerBalance = app(CustomerBalance::class);
         $arInvoices = $customerBalance->outstandingInvoices($customer, $user, $store->company, $currencyCode);
@@ -471,7 +461,7 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         })->values();
         $customerDebtsTotal = $debtEntries->reduce(fn (string $total, CustomerAccountAdjustment $entry): string => bcadd($total, (string) $entry->amount, 4), '0.0000');
 
-        return view('pages.customers.show', compact('customer', 'store', 'salesAnalysis', 'salesStores', 'salesProducts', 'salesCategories', 'salesPaymentMethods', 'partyBookings', 'balance', 'dueExpiry', 'adjustments', 'consents', 'productWalletBalance', 'partyWalletBalance', 'groupOptions', 'governorates', 'cities', 'currencyCode', 'arInvoices', 'arOutstanding', 'unappliedCredit', 'currentBalance', 'availableCredit', 'priceLists', 'specialPrices', 'sellingUnits', 'customerDebts', 'customerDebtsTotal'));
+        return view('pages.customers.show', compact('customer', 'store', 'salesAnalysis', 'salesStores', 'salesProducts', 'salesCategories', 'salesPaymentMethods', 'partyBookings', 'balance', 'dueExpiry', 'adjustments', 'consents', 'productWalletBalance', 'partyWalletBalance', 'groupOptions', 'currencyCode', 'arInvoices', 'arOutstanding', 'unappliedCredit', 'currentBalance', 'availableCredit', 'priceLists', 'specialPrices', 'sellingUnits', 'customerDebts', 'customerDebtsTotal'));
     })->middleware('can:customers.view')->name('customers.show');
 
     Route::post('customers/{customerId}/debts', function (Request $request, int $customerId, PostCustomerAccountAdjustmentAction $action) {
@@ -548,8 +538,8 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
             'customer_type' => ['nullable', 'in:cash,credit,both'],
             'credit_limit' => ['nullable', 'decimal:0,4', 'min:0'],
             'notes' => ['nullable', 'string', 'max:4000'],
-            'governorate_id' => ['nullable', 'required_with:city_id', 'integer'],
-            'city_id' => ['nullable', 'required_with:governorate_id', 'integer'],
+            'governorate_id' => ['nullable', 'integer'],
+            'city_id' => ['nullable', 'integer'],
         ]);
         $store = $sellingStore($user);
         $customer = Customer::query()->visibleTo($user)->whereKey($customerId)->where('status', 'active')->firstOrFail();

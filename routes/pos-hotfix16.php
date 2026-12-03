@@ -95,8 +95,6 @@ Route::get('pos', function (Request $request, PosContextResolver $contexts, PosO
             ->withCount('retailReturns')
             ->latest('approved_at')->limit(8)->get();
     }
-    $governorates = $store && $user->can('customers.create') ? Governorate::query()->active()->orderBy('sort_order')->get(['id', 'name_ar', 'name_en']) : collect();
-    $cities = $store && $user->can('customers.create') ? City::query()->visibleToCompany((int) $store->company_id)->active()->orderBy('sort_order')->get(['id', 'governorate_id', 'name_ar', 'name_en']) : collect();
     $customerGroups = $store && $user->can('customers.create') ? CustomerGroup::query()->forCompany((int) $store->company_id)->active()->orderBy('sort_order')->get(['id', 'name_ar', 'name_en']) : collect();
 
     $completedSale = null;
@@ -116,8 +114,6 @@ Route::get('pos', function (Request $request, PosContextResolver $contexts, PosO
         'lookup' => $lookup,
         'invoiceQuery' => $invoiceQuery,
         'invoiceResults' => $invoiceResults,
-        'governorates' => $governorates,
-        'cities' => $cities,
         'customerGroups' => $customerGroups,
         'previewError' => $snapshot['error'] ?? null,
         'completedSale' => $completedSale,

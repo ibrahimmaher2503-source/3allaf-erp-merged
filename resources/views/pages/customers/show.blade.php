@@ -16,7 +16,6 @@
                     <span class="font-mono" dir="ltr">{{ $customer->phone_display }}</span>
                     @if($customer->secondary_phone)<span class="font-mono" dir="ltr">{{ $customer->secondary_phone }}</span>@endif
                     @can('customers.sensitive')@if($customer->email)<span dir="ltr">{{ $customer->email }}</span>@endif @endcan
-                    @if($customer->governorate || $customer->city)<span>{{ collect([$customer->governorate, $customer->city])->filter()->map(fn($place) => str_starts_with(app()->getLocale(), 'ar') ? $place->name_ar : $place->name_en)->implode(' - ') }}</span>@endif
                     @if($customer->group)<span>{{ str_starts_with(app()->getLocale(), 'ar') ? $customer->group->name_ar : $customer->group->name_en }}</span>@endif
                     <span class="font-mono text-xs" dir="ltr">{{ $customer->customer_code }}</span>
                 </div>
@@ -58,7 +57,7 @@
                             </div>
                             <span class="font-mono text-xs text-slate-500" dir="ltr">{{ $customer->customer_code }} · {{ $customer->public_id }}</span>
                         </div>
-                        <form method="POST" action="{{ route('customers.update', $customer) }}" class="mt-4 grid gap-4 sm:grid-cols-2" x-data="{ governorate: @js((string) old('governorate_id',$customer->governorate_id)), city: @js((string) old('city_id',$customer->city_id)), cityCounts: @js($cities->countBy('governorate_id')->mapWithKeys(fn($count,$id)=>[(string)$id=>$count])) }">
+                        <form method="POST" action="{{ route('customers.update', $customer) }}" class="mt-4 grid gap-4 sm:grid-cols-2">
                             @csrf
                             @method('PUT')
                             <div><flux:input name="phone" :label="__('Primary phone')" :value="old('phone', $customer->phone_display)" autocomplete="tel" :placeholder="__('e.g. 01012345678 or +20 1012345678')" dir="ltr" /><x-context-help :title="__('Primary phone')" :label="__('Open contextual help')"><p>{{ __('Egyptian numbers accept local, +20, 0020, spaces, and Arabic numerals.') }}</p></x-context-help></div>
@@ -79,9 +78,6 @@
                             <div class="sm:col-span-2"><flux:textarea name="notes" :label="__('Notes')" rows="2">{{ old('notes', $customer->notes) }}</flux:textarea></div>
                             @can('customers.sensitive')
                                 <flux:input name="email" :label="__('Email')" :value="old('email', $customer->email)" type="email" autocomplete="email" />
-                                <flux:select name="governorate_id" x-model="governorate" x-on:change="city=''" :label="__('Governorate')"><flux:select.option value="">{{ __('Legacy — not recorded') }}</flux:select.option>@foreach($governorates as $g)<flux:select.option value="{{ $g->id }}">{{ str_starts_with(app()->getLocale(), 'ar')?$g->name_ar:$g->name_en }}</flux:select.option>@endforeach</flux:select>
-                                <flux:select name="city_id" x-model="city" :label="__('City / locality')"><flux:select.option value="">{{ __('Legacy — not recorded') }}</flux:select.option>@foreach($cities as $city)<flux:select.option value="{{ $city->id }}" x-show="governorate === '{{ $city->governorate_id }}'">{{ str_starts_with(app()->getLocale(), 'ar')?$city->name_ar:$city->name_en }}</flux:select.option>@endforeach</flux:select>
-                                <p class="sm:col-span-2 text-sm text-amber-700" x-cloak x-show="governorate && !cityCounts[governorate]">{{ __('No active city/locality exists for this governorate.') }} @can('company_settings.edit')<a class="font-semibold underline" href="{{ route('admin.settings.cities') }}">{{ __('Manage cities') }}</a>@endcan</p>
                                 <flux:textarea name="address_ar" :label="__('Arabic address')" :value="old('address_ar', $customer->address_ar)" dir="rtl" />
                                 <flux:textarea name="address_en" :label="__('English address')" :value="old('address_en', $customer->address_en)" dir="ltr" />
                             @endcan

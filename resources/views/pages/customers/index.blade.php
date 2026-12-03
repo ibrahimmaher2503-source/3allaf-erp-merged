@@ -61,16 +61,9 @@
                     </select>
                 </div>
                 <flux:button type="submit" variant="primary" icon="magnifying-glass">{{ __('Search') }}</flux:button>
-                @if ($term !== '' || $status !== '' || $groupId !== null || $governorateId !== null || $cityId !== null)<flux:button href="{{ route('customers.index', ['mode' => $mode]) }}" variant="ghost">{{ __('Reset') }}</flux:button>@endif
-                <details class="sm:col-span-2 lg:col-span-4" @if($governorateId || $cityId) open @endif>
-                    <summary class="cursor-pointer text-sm text-text-muted">{{ str_starts_with(app()->getLocale(), 'ar') ? 'فلاتر إضافية: المحافظة والمدينة' : 'Additional filters: governorate & city' }}</summary>
-                    <div class="mt-3 grid gap-3 sm:grid-cols-2">
-                <div><label for="customer-governorate-filter" class="mb-1 block text-sm font-semibold">{{ __('Governorate') }}</label><select id="customer-governorate-filter" name="governorate_id" class="block h-11 w-full rounded-xl border border-border bg-surface px-3 text-sm"><option value="">{{ __('All governorates') }}</option>@foreach($governorates as $governorate)<option value="{{ $governorate->id }}" @selected(request()->integer('governorate_id')===$governorate->id)>{{ str_starts_with(app()->getLocale(), 'ar')?$governorate->name_ar:$governorate->name_en }}</option>@endforeach</select></div>
-                <div><label for="customer-city-filter" class="mb-1 block text-sm font-semibold">{{ __('City / locality') }}</label><select id="customer-city-filter" name="city_id" class="block h-11 w-full rounded-xl border border-border bg-surface px-3 text-sm"><option value="">{{ __('All cities') }}</option>@foreach($cities as $city)<option value="{{ $city->id }}" @selected(request()->integer('city_id')===$city->id)>{{ str_starts_with(app()->getLocale(), 'ar')?$city->name_ar:$city->name_en }}</option>@endforeach</select></div>
-                    </div>
-                </details>
+                @if ($term !== '' || $status !== '' || $groupId !== null)<flux:button href="{{ route('customers.index', ['mode' => $mode]) }}" variant="ghost">{{ __('Reset') }}</flux:button>@endif
             </form>
-            <x-tables.filter-chips :filters="[__('Search') => $term, __('Status') => $status, __('Customer group') => $groupId, __('Governorate') => $governorateId, __('City / locality') => $cityId]" :reset-url="route('customers.index', ['mode' => $mode])" />
+            <x-tables.filter-chips :filters="[__('Search') => $term, __('Status') => $status, __('Customer group') => $groupId]" :reset-url="route('customers.index', ['mode' => $mode])" />
         </section>
 
         <x-tables.data-panel data-guide="customer-table" :title="str_starts_with(app()->getLocale(), 'ar') ? 'حسابات العملاء' : 'Customer accounts'" :description="str_starts_with(app()->getLocale(), 'ar') ? 'إجمالي الفواتير المعتمدة والمدفوع منذ بداية التعامل. المديونية تشمل المرتجعات والتسويات؛ والرصيد السالب لصالح العميل.' : 'Lifetime approved invoice totals and payments. Balance includes returns and adjustments; negative balances are customer credit.'">

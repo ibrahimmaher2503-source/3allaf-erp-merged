@@ -33,7 +33,7 @@ final class UpdateCustomerAction
         $residenceChanging = $residenceFieldsSubmitted
             && (filled($data['governorate_id'] ?? null) || filled($data['city_id'] ?? null) || $customer->governorate_id !== null || $customer->city_id !== null);
         [$governorateId, $cityId] = $residenceChanging
-            ? ResidenceGeography::validate((int) $store->company_id, $data['governorate_id'] ?? null, $data['city_id'] ?? null)
+            ? ResidenceGeography::validate((int) $store->company_id, $data['governorate_id'] ?? null, $data['city_id'] ?? null, cityOptional: ! filled($data['governorate_id'] ?? null) && ! filled($data['city_id'] ?? null))
             : [$customer->governorate_id, $customer->city_id];
         [$firstNameAr, $lastNameAr, $firstNameEn, $lastNameEn, $nameAr, $nameEn] = self::normaliseNames($data, $customer);
         if ($firstNameAr === '' || $lastNameAr === '') {

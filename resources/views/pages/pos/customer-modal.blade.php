@@ -1,9 +1,9 @@
 <dialog id="pos-new-customer"
-    @if($errors->hasAny(['phone','first_name_ar','last_name_ar','governorate_id','city_id','email','invoice_delivery_method','customer','opening_debt','opening_debt_note']))x-data x-init="$nextTick(() => $el.showModal())" @endif
+    @if($errors->hasAny(['phone','first_name_ar','last_name_ar','email','invoice_delivery_method','customer','opening_debt','opening_debt_note']))x-data x-init="$nextTick(() => $el.showModal())" @endif
     class="m-auto h-[min(82vh,46rem)] max-h-[82vh] w-[min(96vw,74rem)] max-w-none overflow-hidden border border-border bg-surface p-0 text-start text-text-primary shadow-2xl backdrop:bg-slate-950/75"
     aria-labelledby="pos-customer-modal-title">
     <form method="POST" action="{{ route('pos.customer.create') }}" class="flex h-full min-h-0 flex-col"
-        x-data="{ governorate: @js((string) old('governorate_id', '')), submitting: false }"
+        x-data="{ submitting: false }"
         x-on:submit="if (submitting) { $event.preventDefault() } else { submitting = true }">
         @csrf
         <input type="hidden" name="idempotency_key" value="{{ old('idempotency_key', (string) \Illuminate\Support\Str::uuid()) }}">
@@ -26,10 +26,6 @@
                     @error('secondary_phone')<p class="col-span-2 text-xs font-semibold text-rose-700 dark:text-rose-300">{{ $message }}</p>@enderror
                     <label class="text-[11px] font-semibold text-text-primary">{{ __('First name (English, optional)') }}<input name="first_name_en" value="{{ old('first_name_en') }}" dir="ltr" class="mt-0.5 h-8 w-full border border-border bg-surface px-2 text-xs text-text-primary placeholder:text-text-muted focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"></label>
                     <label class="text-[11px] font-semibold text-text-primary">{{ __('Last name (English, optional)') }}<input name="last_name_en" value="{{ old('last_name_en') }}" dir="ltr" class="mt-0.5 h-8 w-full border border-border bg-surface px-2 text-xs text-text-primary placeholder:text-text-muted focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"></label>
-                    <label class="col-span-2 text-[11px] font-semibold text-text-primary">{{ __('Governorate') }} *<select name="governorate_id" x-model="governorate" x-on:change="$el.form.elements.city_id.value=''" required class="mt-0.5 h-8 w-full border border-border bg-surface px-2 text-xs text-text-primary focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"><option value="">{{ __('Select governorate') }}</option>@foreach($governorates as $governorate)<option value="{{ $governorate->id }}" @selected(old('governorate_id')==$governorate->id)>{{ str_starts_with(app()->getLocale(), 'ar') ? $governorate->name_ar : $governorate->name_en }}</option>@endforeach</select></label>
-                    @error('governorate_id')<p class="col-span-2 text-xs font-semibold text-rose-700 dark:text-rose-300">{{ $message }}</p>@enderror
-                    <label class="col-span-2 text-[11px] font-semibold text-text-primary">{{ __('City / locality') }} ({{ __('Optional') }})<select name="city_id" class="mt-0.5 h-8 w-full border border-border bg-surface px-2 text-xs text-text-primary focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20 disabled:bg-surface-muted disabled:text-text-muted"><option value="">{{ __('Select city / locality') }}</option>@foreach($cities as $city)<option value="{{ $city->id }}" x-bind:disabled="governorate !== @js((string) $city->governorate_id)" x-bind:hidden="governorate !== @js((string) $city->governorate_id)" @selected(old('city_id')==$city->id)>{{ str_starts_with(app()->getLocale(), 'ar') ? $city->name_ar : $city->name_en }}</option>@endforeach</select></label>
-                    @error('city_id')<p class="col-span-2 text-xs font-semibold text-rose-700 dark:text-rose-300">{{ $message }}</p>@enderror
                     <label class="col-span-2 text-[11px] font-semibold text-text-primary">{{ __('Arabic address') }}<input name="address_ar" value="{{ old('address_ar') }}" dir="rtl" class="mt-0.5 h-8 w-full border border-border bg-surface px-2 text-xs text-text-primary placeholder:text-text-muted focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"></label>
                 </div>
             </section>

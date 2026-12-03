@@ -125,13 +125,17 @@ final class StageCustomerImportAction
                 }
             }
             if ($store !== null) {
-                $governorate = Governorate::query()->active()->where('code', strtoupper(trim((string) ($raw['governorate_code'] ?? ''))))->first();
-                $city = $governorate ? City::query()->visibleToCompany((int) $store->company_id)->active()->where('governorate_id', $governorate->id)->where('code', strtoupper(trim((string) ($raw['city_code'] ?? ''))))->first() : null;
-                if ($governorate === null || $city === null) {
-                    $errors[] = __('Governorate and city/locality codes must resolve to an active residence.');
-                } else {
-                    $raw['governorate_id'] = $governorate->id;
-                    $raw['city_id'] = $city->id;
+                $governorateCode = strtoupper(trim((string) ($raw['governorate_code'] ?? '')));
+                $cityCode = strtoupper(trim((string) ($raw['city_code'] ?? '')));
+                if ($governorateCode !== '' || $cityCode !== '') {
+                    $governorate = $governorateCode !== '' ? Governorate::query()->active()->where('code', $governorateCode)->first() : null;
+                    $city = $governorate && $cityCode !== '' ? City::query()->visibleToCompany((int) $store->company_id)->active()->where('governorate_id', $governorate->id)->where('code', $cityCode)->first() : null;
+                    if ($governorate === null || ($cityCode !== '' && $city === null) || $cityCode === '') {
+                        $errors[] = __('Governorate and city/locality codes must resolve to an active residence.');
+                    } else {
+                        $raw['governorate_id'] = $governorate->id;
+                        $raw['city_id'] = $city->id;
+                    }
                 }
             }
 
