@@ -2177,3 +2177,19 @@ Verification actually run:
 - Root cause (server agent): the live c5c8211e directory had an untracked local `config/trustedproxy.php` that trusts the Nginx proxy on 127.0.0.1. New releases cloned from Git lacked it, so `X-Forwarded-Proto` was ignored.
 - Added `config/trustedproxy.php`: `proxies => env('TRUSTED_PROXIES', '127.0.0.1')`. It's read by Laravel's TrustProxies middleware. It trusts only the local proxy, not `*`.
 - Verified locally against the dev server: with `X-Forwarded-Proto: https` the guest `/pos` Location is `https://3allaf.duckdns.org/login`; without the header it is `http://…`. Pint passed.
+
+## 2026-12-02 — Treasury & banks screen
+
+- Branch `feature/treasury-accounts` in worktree `.claude/worktrees/treasury-accounts` (from `fix/inventory-qa` 35672490), kept apart from the in-progress purchasing work in the main checkout.
+- Added actions `SaveCashAccountAction`, `SetCashAccountStatusAction`, `DeleteCashAccountAction`, `TransferBetweenCashAccountsAction` (CashControl), Livewire page `platform::treasury.accounts`, route `treasury.accounts`, nav entries in `navigation.php`/`navigation_b.php`, a link from Feed store operations, and 70 ar/ar-EG keys.
+- Verification actually run: `php -l` on all new PHP and the component class, `route:list`, `view:cache` (passed), Pint on the new actions. No automated suite. No commit or push.
+- XAMPP MySQL still fails to start (InnoDB "Tablespace not found" / LSN in the future; `innodb_force_recovery=1` also failed, `my.ini` restored). Owner approved a disposable MariaDB 10.4 instance (XAMPP binaries, separate datadir in the session scratchpad, port 33400, schema `treasury_qa_20261203`, migrated + seeded with LocalAuthSeeder/ProductionSeeder). The worktree `.env` points there; the real XAMPP data was not touched.
+- Browser check actually run (2026-12-03, in-app browser, `php artisan serve` on 8023) against that disposable DB:
+  - System administrator: created BANK-MISR with 50,000 opening balance; insufficient-balance transfer blocked; 40,000 bank→cash transfer (TRF-E63BB710A9) gave 10,000 / 1,850; statement opening/in/out/closing and running balance correct, pagination (page 2) and date filter 2026-11-20..30 correct (opening −12,225, out −2,175, closing −14,400).
+  - Edit English name saved; type/currency locked while the account has movements.
+  - Deactivate/activate worked; with a drawer linked (test-only DB update) deactivation is blocked with the drawer message.
+  - New unused wallet account (code lower-case → upper-cased) created and deleted; delete is disabled with a tooltip for used accounts.
+  - Arabic (`ar`, RTL) renders with correct plural forms.
+  - Cashier (view-only): sees nothing without a store scope (normal data scoping); with a store scope (test-only row) sees balances and statements only, no add/transfer/edit/delete, and the modals are no longer rendered.
+- Fixes after the browser check: transfer errors clear when the accounts or amount change (`updatedTransferForm`, `wire:model.live` / `wire:model.live.blur` — Livewire 4 `.blur` alone does not send a request); transfer description and insufficient-balance message use the account name in the current UI language; add/edit and transfer modals wrapped in `@can('shifts_cash_movements.approve')`; 29 new `ar.json` values rewritten in standard Arabic (the `ar-EG.json` copies stay Egyptian colloquial). Confirmed every mutating action gates on `shifts_cash_movements.approve` server-side and `resetTransferForm()` issues a new idempotency token after each transfer.
+- Known, not changed: the app-wide sticky actions column can cover part of the balance column on narrow screens; two "!" help buttons in the header follow the cash-drawers page pattern.

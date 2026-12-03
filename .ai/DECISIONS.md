@@ -174,3 +174,11 @@
 - Old behavior: POS sales never passed a batch, so any product with `track_batches` or `track_expiry` failed at checkout ("A batch is required for this tracked product.").
 - New behavior: `InventoryBatch::firstExpiringIdFor()` picks the active batch with the nearest unexpired expiry date (earliest id breaks ties; expiry required when the product tracks expiry). Used by POS sale posting, retail exchange-out and unverified returns. A verified return goes back into the batch of the original sale movement, falling back to the same rule for legacy sales without a batch. Untracked products post exactly as before.
 - No migration. Rollback: revert the code; posted movements keep their batch ids.
+
+## 2026-12-02 — Treasury & banks screen (cash account management)
+
+- Status: Requested by owner in chat (2026-12-02): full UI to view balances, add, edit, deactivate/delete, statement with date filter, and transfer between treasury and bank.
+- Old behavior: cash accounts could only be created from Feed store operations. Balances were never shown, accounts could not be edited or deactivated, only the last 25 movements were listed, and no account-to-account transfer existed.
+- New behavior: `treasury.accounts` (`/treasury`, nav "الخزينة والبنوك") lists accounts with live balances, totals per type/currency, and a per-account statement (date range, opening/in/out/closing, running balance). Add/edit with an optional one-time `opening_balance` movement; type and currency lock once an account has movements. Deactivate is blocked while an active drawer points at the account. Delete is allowed only for accounts with no movements and no drawer, expense, receipt or payment reference; otherwise deactivate. Transfer posts `transfer_out`/`transfer_in` with one `TRF-` reference in one transaction, same company and currency, no negative source balance, idempotent per form token.
+- Authorization: view `shifts_cash_movements.view`; every change `shifts_cash_movements.approve` (the same permission that already created accounts). No new permission or migration. Movements stay append-only through `RecordCashTransactionAction`.
+- Rollback: revert the code. Posted opening-balance and transfer movements remain valid ledger rows.

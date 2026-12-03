@@ -257,7 +257,10 @@
             <div class="border-b border-violet-200/70 bg-violet-50/70 p-5 dark:border-violet-900/60 dark:bg-violet-950/20">
                 <div class="flex items-start gap-3">
                     <span class="flex size-10 shrink-0 items-center justify-center rounded-xl bg-violet-600 text-white shadow-sm"><flux:icon name="wallet" class="size-5" /></span>
-                    <div><flux:heading size="lg">{{ __('General treasury account') }}</flux:heading><flux:text>{{ __('Create a separate store treasury, bank, or wallet account.') }}</flux:text></div>
+                    <div class="flex-1"><flux:heading size="lg">{{ __('General treasury account') }}</flux:heading><flux:text>{{ __('Create a separate store treasury, bank, or wallet account.') }}</flux:text></div>
+                    @can('shifts_cash_movements.view')
+                        <flux:button size="sm" variant="subtle" icon="building-library" :href="route('treasury.accounts')" wire:navigate>{{ __('Manage treasury & banks') }}</flux:button>
+                    @endcan
                 </div>
             </div>
             <form method="POST" action="{{ route('feed-store.cash-accounts.store') }}" class="grid gap-4 p-5 sm:grid-cols-2">@csrf
