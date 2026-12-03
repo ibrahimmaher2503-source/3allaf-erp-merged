@@ -116,7 +116,7 @@ final class ApprovePurchaseInvoiceAction
             }
             if ($directPost) {
                 if ($approval !== null) {
-                    app(ApprovalRecordTransition::class)->execute(record: $approval, state: ApprovalState::Approved, event: 'approval_approved', attributes: ['approver_id' => $actorId, 'decision_note' => __('Purchase invoice posted directly.'), 'decided_at' => now()]);
+                    app(ApprovalRecordTransition::class)->execute(record: $approval, state: ApprovalState::Approved, event: 'approval_approved', attributes: ['approver_id' => $actorId, 'decision_note' => __('Purchase invoice posted directly.'), 'decided_at' => now()], expectedSourceVersion: $approval->source_version, expectedSourceHash: $approval->source_hash);
                 }
             } else {
                 app(ApproveRequest::class)->execute($approval, (string) $before['lock_version'], decisionNote: __('Purchase invoice and stock receipt approved.'));

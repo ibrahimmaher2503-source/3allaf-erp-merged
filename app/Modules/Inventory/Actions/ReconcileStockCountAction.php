@@ -75,7 +75,7 @@ final class ReconcileStockCountAction
             $before = $count->only(['status', 'lock_version']);
             $count->update(['status' => 'reconciled', 'approved_by' => Auth::id(), 'reconciled_at' => now(), 'lock_version' => $count->lock_version + 1]);
             if ($direct && $approval !== null) {
-                app(ApprovalRecordTransition::class)->execute(record: $approval, state: ApprovalState::Approved, event: 'approval_approved', attributes: ['approver_id' => Auth::id(), 'decision_note' => __('Posted directly.'), 'decided_at' => now()]);
+                app(ApprovalRecordTransition::class)->execute(record: $approval, state: ApprovalState::Approved, event: 'approval_approved', attributes: ['approver_id' => Auth::id(), 'decision_note' => __('Posted directly.'), 'decided_at' => now()], expectedSourceVersion: $approval->source_version, expectedSourceHash: $approval->source_hash);
             } elseif (! $direct) {
                 app(ApproveRequest::class)->execute($approval, (string) $before['lock_version'], decisionNote: __('Stock-count reconciliation approved.'));
             }

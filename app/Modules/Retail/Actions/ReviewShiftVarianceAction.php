@@ -113,7 +113,7 @@ final class ReviewShiftVarianceAction
 
             $approval = $this->pendingApproval($shift, $approval);
             if ($direct) {
-                app(ApprovalRecordTransition::class)->execute(record: $approval, state: ApprovalState::Approved, event: 'approval_approved', attributes: ['approver_id' => $reviewer->id, 'decision_note' => __('Posted directly.'), 'decided_at' => now()]);
+                app(ApprovalRecordTransition::class)->execute(record: $approval, state: ApprovalState::Approved, event: 'approval_approved', attributes: ['approver_id' => $reviewer->id, 'decision_note' => __('Posted directly.'), 'decided_at' => now()], expectedSourceVersion: $approval->source_version, expectedSourceHash: $approval->source_hash);
             } else {
                 app(ApproveRequest::class)->execute(
                     $approval,
