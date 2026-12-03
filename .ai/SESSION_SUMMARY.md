@@ -2049,3 +2049,9 @@ Reviewed d9b5319b in isolated clone on review/merge-fixes. Four local fix commit
 - Arabic "Change total" was relabelled from "إجمالي الباقي" to "الباقي للعميل (فكة)", so it no longer reads like unpaid balance.
 - Checked: `view:cache` passed and locale parity passed. The rendered thermal receipt for local sale MAIN-SI-000005 (payable 1,475, paid 1,000) shows 475.00 for this invoice and 1,283.00 total debt.
 - Committed together with the POS "remaining to customer debt" button. Neither is in the c5c8211e release package.
+
+## 2026-12-03 — POS stock refusal follows the active search
+
+- Reproduced the incident pattern on Livewire 4.3.4 with a disposable local MariaDB database (`qa_rajh_pos_stock_feedback_20261203`) and two synthetic products in `QA-SAHIL-OUTLET`. Enter on `QA-RD-2` (2 kg on hand and 2 kg reserved) set the Arabic zero-availability message in `submitSearch`. The next text-search `$commit` retained and rendered it above the in-stock `QA-RD-1` card. `addProduct(1)` returned true, cleared the message, and added one kg.
+- Changed `ProductBrowser::updatedSearch` to clear `selectionError` for a new search that the scanner does not handle. A refusal from a recognized barcode or exact item-code submission remains visible on the request that renders it. No stock or cart business rule changed.
+- Replayed the focused authenticated local HTTP sequence before and after the fix. After the fix, the new text search cleared the message, exact-code and numeric-barcode refusals still returned it, and the stocked card still added. Removed only the diagnostic line. The cart ended empty, sales count remained zero, and both balances matched their pre-check values. PHP syntax and Pint passed. No automated suite or local browser check ran. Production redirected to sign-in in both available browser profiles, so no live cart, product, or inventory observations were made. No push or deployment.

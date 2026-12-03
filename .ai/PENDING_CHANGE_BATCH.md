@@ -1,5 +1,12 @@
 # Pending Change Batch
 
+## 2026-12-03 — Clear the previous POS stock refusal on a new search
+
+- **V1 / verified locally / undeployed:** A fresh product search clears the previous add-to-cart refusal. An actual refusal still appears for the item that caused it.
+- **File:** `app/Livewire/Pos/ProductBrowser.php`.
+- **Commit:** This entry and the fix share the `fix(pos): clear stale stock refusals on a new search` commit on `hotfix/pos-stale-stock-feedback`.
+- **Verification:** Authenticated local Livewire requests reproduced and verified the fix with an empty cart and synthetic MariaDB fixtures. Production verification requires an authorized POS session.
+
 ## 2026-09-19 — GitHub source sync
 
 - The local changes recorded below were included in source commit `5d63f62919cbcb4c69f5e8d7347f0b9333217ed4` and pushed to `origin/codex/r1-sales-reports`. They remain undeployed; earlier `uncommitted` labels record their status when each entry was written.

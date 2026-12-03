@@ -83,12 +83,13 @@ final class ProductBrowser extends Component
     public function updatedSearch(string $value, PosCartAction $cart): void
     {
         $term = trim($value);
-        if (preg_match('/\A\d{8,14}\z/', $term) !== 1) {
+        if (preg_match('/\A\d{8,14}\z/', $term) === 1 && $this->scanToCart($term, $cart, allowPrefix: false, via: 'live')) {
+            $this->search = '';
+
             return;
         }
-        if ($this->scanToCart($term, $cart, allowPrefix: false, via: 'live')) {
-            $this->search = '';
-        }
+
+        $this->selectionError = '';
     }
 
     /**
