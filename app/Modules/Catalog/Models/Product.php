@@ -290,6 +290,13 @@ class Product extends Model
         return $this->hasOne(ProductUnit::class)->where('is_base_unit', true);
     }
 
+    public function defaultSaleUnit(): ?ProductUnit
+    {
+        $saleUnits = $this->productUnits->where('is_sale_unit', true);
+
+        return $saleUnits->firstWhere('is_base_unit', true) ?? $saleUnits->sortBy('id')->first();
+    }
+
     public function preferredProductSupplier(): HasOne
     {
         return $this->hasOne(ProductSupplier::class)->where('is_preferred', true);

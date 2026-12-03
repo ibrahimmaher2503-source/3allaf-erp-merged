@@ -34,7 +34,7 @@ final class PosCartAction
         private readonly ConvertProductQuantity $converter,
     ) {}
 
-    public function add(Request $request, User $user, int $productId, string $quantity, ?int $productUnitId = null): void
+    public function add(Request $request, User $user, int $productId, string $quantity, ?int $productUnitId = null, ?string $expectedOrderUuid = null): void
     {
         $this->mutate($request, $user, function (PosContext $context) use ($request, $productId, $quantity, $productUnitId): void {
             $store = $this->store($context);
@@ -75,7 +75,7 @@ final class PosCartAction
             }
             $request->session()->put('pos.cart', $cart->values()->all());
             $request->session()->forget('pos.gift_card_sale');
-        });
+        }, $expectedOrderUuid);
     }
 
     public function quantity(Request $request, User $user, int $productId, string $quantity): void
@@ -166,10 +166,13 @@ final class PosCartAction
         $this->openOrders->updateTotals($order, $data['preview'] ?? null);
     }
 
-    private function mutate(Request $request, User $user, Closure $change): void
+    private function mutate(Request $request, User $user, Closure $change, ?string $expectedOrderUuid = null): void
     {
         $context = $this->contextResolver->resolve($user);
-        $order = $this->openOrders->active($request, $user, $context);
+        $order = $this->openOrders->active($request, $user, $context, create: $expectedOrderUuid === null);
+        if ($expectedOrderUuid !== null && $order?->uuid !== $expectedOrderUuid) {
+            throw new InvalidArgumentException(__('This open order is no longer available in the current cashier context.'));
+        }
         if ($order === null) {
             throw new InvalidArgumentException($context->disabledReason ?? __('The active order is unavailable.'));
         }
@@ -206,14 +209,10 @@ final class PosCartAction
 
     private function resolveUnit(Product $product, ?int $productUnitId): ?ProductUnit
     {
-        if ($product->productUnits->isEmpty()) {
-            return null;
-        }
         // Only sale units can be sold at the POS; purchase-only units (e.g. a ton) have no selling price.
-        $saleUnits = $product->productUnits->where('is_sale_unit', true);
-        $unit = $productUnitId ? $saleUnits->firstWhere('id', $productUnitId) : null;
+        $unit = $productUnitId ? $product->productUnits->where('is_sale_unit', true)->firstWhere('id', $productUnitId) : null;
 
-        return $unit ?? $saleUnits->firstWhere('is_base_unit', true) ?? $saleUnits->first();
+        return $unit ?? $product->defaultSaleUnit();
     }
 
     private function enteredQuantity(Product $product, ?ProductUnit $unit, string $quantity): string

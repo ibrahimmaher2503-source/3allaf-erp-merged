@@ -2057,3 +2057,11 @@ Reviewed d9b5319b in isolated clone on review/merge-fixes. Four local fix commit
 - Cart add, quantity, unit, removal, and clear lock the open order and its lines before loading draft contents. Product and cart previews read the saved open-order customer for the existing price resolver. No schema, financial posting, stock ledger, permission, or barcode matching rule was changed.
 - Verification: Pint, PHP and JavaScript syntax, Blade cache and compiled POS view lint, locale JSON validation, production Vite build, and git diff --check passed. The first build needed lock-matched vendor files, and Blade compilation needed a local view-cache directory. No automated suite, browser-control run, scanner exercise, database operation, or production check was performed. Slow-network cashier acceptance is pending. Prefix fallback on explicit submission remains part of Core behavior.
 - Delivery: local branch commit only. No push, merge, deployment, or pending UI batch entry for this D3 change.
+
+## 2026-12-03 — POS manual product selection consistency (D3)
+
+- Continued hotfix/pos-slow-connection from 510b1951 (main source baseline 3891c9d6f1218d7b2cfc08939806785fb734f902). The exact active 3allaf production release was not verified.
+- Removed the add action's response-wide render skip so bundled category, variant and search changes can render. Added bounded POS result pagination and a category-specific empty state. Variant choices are validated against the displayed family and manual additions are checked against the open order rendered for the cashier.
+- POS tiles and the cart use the same default sale unit and effective price resolution. Tiles show the corresponding unit and compare one additional selling unit with available base stock. Refund, label, and reporting price calls retain base-unit lookup. No schema, stock posting, payment, or barcode matching rule was changed.
+- Verification: Pint, PHP syntax, Blade cache and both compiled POS views, localization JSON, Vite production build, and diff checks passed. Slow-network browser acceptance remains pending. No database operation, browser-control check, or automated suite ran.
+- Delivery: local branch commit. No push, merge, deployment, or pending UI batch entry for this D3 change.
