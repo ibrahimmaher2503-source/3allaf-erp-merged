@@ -13,8 +13,7 @@
         [data-stocktake-col="actual"] { border-color: #fcd34d; background: #fffbeb; }
         [data-stocktake-col="status"] { grid-column: 1 / -1; }
         [data-stocktake-col="note"] { grid-column: 1 / -1; }
-        [data-stocktake-col="audit"] { grid-column: 1 / 3; }
-        [data-stocktake-col="action"] { grid-column: 3; text-align: end; }
+        [data-stocktake-col="audit"], [data-stocktake-col="action"] { grid-column: 1 / -1; }
         [data-stocktake-col="empty"] { grid-column: 1 / -1; }
         .stocktake-mobile-label { display: block; margin-bottom: .25rem; font-size: .6875rem; font-weight: 700; line-height: 1.25; color: #71717a; }
         [data-stocktake-col="actual"] [data-count-quantity] { width: 100%; min-width: 0; }
@@ -106,17 +105,46 @@
     <div class="min-w-0 max-w-full overflow-x-auto" data-stocktake-table-scroll><table class="w-full min-w-[1020px] border-collapse text-sm" data-stocktake-count-table>
         <thead class="bg-zinc-50 text-xs text-zinc-600 dark:bg-zinc-800/60"><tr><th class="px-3 py-3 text-start">{{ $t('المنتج / الرمز', 'Product / code') }}</th><th class="px-3 py-3 text-start">{{ $t('الموقع', 'Location') }}</th><th class="px-3 py-3 text-start">{{ $t('الكمية الفعلية', 'Actual count') }}</th><th class="px-3 py-3 text-end">{{ $t('المتوقع', 'Expected') }}</th><th class="px-3 py-3 text-end">{{ $t('الفرق', 'Difference') }}</th><th class="px-3 py-3 text-start">{{ $t('الحالة', 'Status') }}</th><th class="px-3 py-3 text-start">{{ $t('الملاحظة', 'Note') }}</th><th class="px-3 py-3 text-start">{{ $t('العد بواسطة / الوقت', 'Counted by / at') }}</th><th class="px-3 py-3 text-start">{{ $t('إجراء', 'Action') }}</th></tr></thead>
         <tbody class="divide-y divide-zinc-100 dark:divide-zinc-800">@forelse($countLines as $line)
-            @php $entryValues = $lineCalculations[$line->id] ?? null; $entryDifference = $entryValues['variance_quantity'] ?? null; @endphp
+            @php
+                $entryValues = $lineCalculations[$line->id] ?? null;
+                $entryDifference = $entryValues['variance_quantity'] ?? null;
+                $quantityStatusId = 'stocktake-quantity-status-'.$line->id;
+            @endphp
             <tr class="align-middle hover:bg-zinc-50/70 dark:hover:bg-zinc-800/30" @if($count->status === 'in_progress')@can('stock_counts.participate') data-stocktake-quantity data-endpoint="{{ route('inventory.counts.quantity', $count) }}" data-count-id="{{ $count->id }}" data-user-id="{{ auth()->id() }}" data-store-id="{{ $line->store_id }}" data-lookup="{{ $line->product?->item_code }}" @endcan @endif>
                 <td data-stocktake-col="product" class="min-w-48 px-3 py-2"><strong class="block">{{ \App\Support\HumanName::name($line->product) }}</strong><small class="block font-mono text-zinc-500" dir="ltr">{{ $line->product?->item_code }}</small></td>
                 <td data-stocktake-col="location" class="px-3 py-2 text-xs">{{ \App\Support\HumanName::name($line->store) }}</td>
-                <td data-stocktake-col="actual" class="min-w-32 bg-amber-50 px-3 py-2 dark:bg-amber-950/20"><span class="stocktake-mobile-label">{{ $t('الفعلي', 'Actual') }}</span>@if($count->status === 'in_progress')@can('stock_counts.participate')<input data-count-quantity type="number" min="0" step="any" inputmode="decimal" value="{{ $line->is_counted ? $qty($line->counted_quantity) : '' }}" class="{{ $field }} mt-0 bg-amber-50 font-mono dark:bg-amber-950/20" aria-label="{{ $t('الكمية الفعلية', 'Actual quantity') }}">@else<span dir="ltr" class="font-mono">{{ $line->is_counted ? $qty($line->counted_quantity) : '—' }}</span>@endcan @else<span dir="ltr" class="font-mono">{{ $line->is_counted ? $qty($line->counted_quantity) : '—' }}</span>@endif</td>
+                <td data-stocktake-col="actual" class="min-w-32 bg-amber-50 px-3 py-2 dark:bg-amber-950/20">
+                    <span class="stocktake-mobile-label">{{ $t('الفعلي', 'Actual') }}</span>
+                    @if($count->status === 'in_progress' && auth()->user()->can('stock_counts.participate'))
+                        <input data-count-quantity type="number" min="0" step="any" inputmode="decimal" required dir="ltr"
+                            value="{{ $line->is_counted ? $qty($line->counted_quantity) : '' }}"
+                            class="{{ $field }} mt-0 bg-white font-mono dark:bg-zinc-900"
+                            aria-label="{{ $t('الكمية الفعلية', 'Actual quantity') }} — {{ \App\Support\HumanName::name($line->product) }}"
+                            aria-describedby="{{ $quantityStatusId }}">
+                    @else
+                        <span dir="ltr" class="font-mono">{{ $line->is_counted ? $qty($line->counted_quantity) : '—' }}</span>
+                    @endif
+                </td>
                 <td data-stocktake-col="expected" class="px-3 py-2 text-end font-mono"><span class="stocktake-mobile-label">{{ $t('المتوقع', 'Expected') }}</span><span dir="ltr">{{ $entryValues ? $qty(bcsub($entryValues['expected_quantity'], $entryValues['movement_after_completion'], 6)) : $qty($line->reference_on_hand) }}</span></td>
                 <td data-stocktake-col="difference" class="px-3 py-2 text-end font-mono"><span class="stocktake-mobile-label">{{ $t('الفرق', 'Difference') }}</span><span dir="ltr">{{ $entryDifference !== null ? $qty($entryDifference) : '—' }}</span></td>
                 <td data-stocktake-col="status" class="px-3 py-2 text-xs"><span class="stocktake-mobile-label">{{ $t('حالة العد', 'Count status') }}</span><span class="inline-flex rounded-full bg-zinc-100 px-2 py-1 font-semibold text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200">{{ ! $entryValues ? $t('غير معدود', 'Uncounted') : (bccomp($entryDifference, '0', 6) === 0 ? $t('مطابق', 'Matched') : (bccomp($entryDifference, '0', 6) < 0 ? $t('عجز', 'Shortage') : $t('زيادة', 'Excess'))) }}</span></td>
                 <td data-stocktake-col="note" class="min-w-40 px-3 py-2">@if($count->status === 'in_progress')@can('stock_counts.participate')<input data-count-note value="{{ $line->notes }}" class="{{ $field }} mt-0 bg-amber-50 dark:bg-amber-950/20" placeholder="{{ $t('ملاحظة', 'Note') }}">@else<span class="text-xs">{{ $line->notes ?: '—' }}</span>@endcan @else<span class="text-xs">{{ $line->notes ?: '—' }}</span>@endif</td>
                 <td data-stocktake-col="audit" class="px-3 py-2 text-xs text-zinc-500">{{ $line->counter?->name ?? '—' }}<span class="block font-mono" dir="ltr">{{ $line->counted_at?->format('Y-m-d H:i') ?? '—' }}</span></td>
-                <td data-stocktake-col="action" class="px-3 py-2 text-xs">@if($count->status === 'in_progress')@can('stock_counts.participate')<span data-count-save-state role="status" class="block text-zinc-500">{{ $t('محفوظ', 'Saved') }}</span>@endcan @if(! $line->completed_at)<form method="POST" action="{{ route('inventory.counts.complete-line', $line) }}">@csrf<button class="mt-1 font-semibold text-primary">{{ $t('تأكيد العد', 'Complete count') }}</button></form>@endif @endif</td>
+                <td data-stocktake-col="action" class="px-3 py-2 text-xs">
+                    @if($count->status === 'in_progress')
+                        @can('stock_counts.participate')
+                            <div class="flex flex-wrap items-center gap-2">
+                                <button type="button" data-count-save class="{{ $button }} min-h-10 border border-emerald-700 text-emerald-800 dark:text-emerald-300">
+                                    {{ $t('حفظ الكمية', 'Save quantity') }}
+                                </button>
+                                <span id="{{ $quantityStatusId }}" data-count-save-state role="status" class="text-zinc-500">
+                                    @if($line->is_counted){{ $t('محفوظ', 'Saved') }}@endif
+                                </span>
+                            </div>
+                        @endcan
+                        @if(! $line->completed_at)<form method="POST" action="{{ route('inventory.counts.complete-line', $line) }}">@csrf<button class="mt-1 font-semibold text-primary">{{ $t('تأكيد العد', 'Complete count') }}</button></form>@endif
+                    @endif
+                </td>
             </tr>
         @empty<tr><td data-stocktake-col="empty" colspan="9" class="px-4 py-12 text-center text-zinc-500">{{ $countProgress['total'] === 0 ? $t('لا توجد منتجات مضافة. استخدم شريط الإجراءات لإضافة المنتجات.', 'No products added. Use the action bar to load products.') : $t('لا توجد منتجات ضمن هذه النتائج.', 'No products match these filters.') }}</td></tr>@endforelse</tbody>
     </table></div>
