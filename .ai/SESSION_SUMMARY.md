@@ -2049,3 +2049,10 @@ Reviewed d9b5319b in isolated clone on review/merge-fixes. Four local fix commit
 - Arabic "Change total" was relabelled from "إجمالي الباقي" to "الباقي للعميل (فكة)", so it no longer reads like unpaid balance.
 - Checked: `view:cache` passed and locale parity passed. The rendered thermal receipt for local sale MAIN-SI-000005 (payable 1,475, paid 1,000) shows 475.00 for this invoice and 1,283.00 total debt.
 - Committed together with the POS "remaining to customer debt" button. Neither is in the c5c8211e release package.
+
+## 2026-12-03 — Save stocktake quantity in the product row
+
+- Owner requested direct editing on the manual count entry page. Class V1. Source baseline `3891c9d6f1218d7b2cfc08939806785fb734f902`. The public count URL redirected to login and the active production release was unverified.
+- Added Save quantity and Enter on the existing row quantity field, with Arabic and English save feedback. The existing autosave, participation rules, quantity request, and stock settlement flow still apply.
+- JavaScript syntax, Blade PHP compilation, Vite build, and diff hygiene passed. The worktree used the existing lockfile-matched Flux files for the build and emitted the optional Fontaine warning.
+- Code committed as `2e8430b3560e5e3bfaf2d5576eaeda7713f84f1a` and entered in the pending UI batch. No database operation, automated suite, authenticated browser check, push, or deployment occurred. Live acceptance remains pending.

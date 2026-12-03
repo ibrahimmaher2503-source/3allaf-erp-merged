@@ -1,5 +1,12 @@
 # Pending Change Batch
 
+## 2026-12-03 — Save stocktake quantity in the product row (V1 / undeployed)
+
+- **Commit:** `2e8430b3560e5e3bfaf2d5576eaeda7713f84f1a` on `hotfix/stocktake-inline-edit`.
+- The count entry table adds a visible Save quantity button and Enter shortcut to each editable row. It uses the existing quantity request and keeps autosave.
+- **Files:** `resources/views/inventory/stocktake-entry.blade.php`, `resources/js/stocktake-scan.js`.
+- **Verification:** JavaScript syntax, Blade PHP compilation, Vite build, and diff hygiene passed. Authenticated browser verification remains pending.
+
 ## 2026-09-19 — GitHub source sync
 
 - The local changes recorded below were included in source commit `5d63f62919cbcb4c69f5e8d7347f0b9333217ed4` and pushed to `origin/codex/r1-sales-reports`. They remain undeployed; earlier `uncommitted` labels record their status when each entry was written.
