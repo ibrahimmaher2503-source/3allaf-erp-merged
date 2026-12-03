@@ -18,17 +18,27 @@
         </div>
     @endforeach
     <div class="rule"></div>
-    <div class="row"><span>{{ __('Invoice subtotal') }}</span><span><x-money :amount="$sale->subtotal" /></span></div><div class="row"><span>{{ __('Discount') }}</span><span><x-money :amount="$sale->discount_total" /></span></div>@if($sale->invoice_discount_type)<div class="row"><span>{{ str_starts_with(app()->getLocale(), 'ar') ? 'خصم السلة (ضمن الخصومات)' : 'Cart discount (included above)' }}</span><span><x-money :amount="$sale->lines->sum('allocated_invoice_discount')" /></span></div>@endif<div class="row"><span>{{ __('Tax') }}</span><span><x-money :amount="$sale->tax_total" /></span></div><div class="row bold"><span>{{ __('Invoice total') }}</span><span><x-money :amount="$sale->total" /> {{ $sale->currency_code }}</span></div><div class="row"><span>{{ __('Cash rounding') }}</span><span><x-money :amount="$sale->cash_rounding_amount" /></span></div><div class="row bold"><span>{{ __('Payable total') }}</span><span><x-money :amount="$sale->payable_total" /> {{ $sale->currency_code }}</span></div><div class="row"><span>{{ __('Applied total') }}</span><span><x-money :amount="$sale->paid_total" /></span></div><div class="row"><span>{{ __('Change total') }}</span><span><x-money :amount="$sale->change_total" /></span></div>
+    <div class="row"><span>{{ __('Invoice subtotal') }}</span><span><x-money :amount="$sale->subtotal" /></span></div><div class="row"><span>{{ __('Discount') }}</span><span><x-money :amount="$sale->discount_total" /></span></div>@if($sale->invoice_discount_type)<div class="row"><span>{{ str_starts_with(app()->getLocale(), 'ar') ? 'خصم السلة (ضمن الخصومات)' : 'Cart discount (included above)' }}</span><span><x-money :amount="$sale->lines->sum('allocated_invoice_discount')" /></span></div>@endif<div class="row"><span>{{ __('Tax') }}</span><span><x-money :amount="$sale->tax_total" /></span></div><div class="row bold"><span>{{ __('Invoice total') }}</span><span><x-money :amount="$sale->total" /> {{ $sale->currency_code }}</span></div><div class="row"><span>{{ __('Cash rounding') }}</span><span><x-money :amount="$sale->cash_rounding_amount" /></span></div><div class="row bold"><span>{{ __('Payable total') }}</span><span><x-money :amount="$sale->payable_total" /> {{ $sale->currency_code }}</span></div><div class="row"><span>{{ __('Applied at sale') }}</span><span><x-money :amount="$sale->paid_total" /></span></div><div class="row"><span>{{ __('Change total') }}</span><span><x-money :amount="$sale->change_total" /></span></div>
     <div class="rule"></div><p class="bold">{{ __('Payments') }}</p>
-    @foreach ($sale->payments as $payment)<div class="line"><div class="row"><span class="bold">{{ str_starts_with(app()->getLocale(), 'ar') ? $payment->paymentMethod?->name_ar : $payment->paymentMethod?->name_en }}</span><span>{{ __('Applied') }} <x-money :amount="$payment->amount" /></span></div>@if ($payment->tendered_amount !== null)<div class="row small"><span>{{ __('Tendered') }}</span><span><x-money :amount="$payment->tendered_amount" /></span></div>@endif@if (bccomp((string) $payment->change_amount, '0', 2) > 0)<div class="row small"><span>{{ __('Change') }}</span><span><x-money :amount="$payment->change_amount" /></span></div>@endif</div>@endforeach
+    @foreach ($sale->payments as $payment)<div class="line"><div class="row"><span class="bold">{{ str_starts_with(app()->getLocale(), 'ar') ? $payment->paymentMethod?->name_ar : $payment->paymentMethod?->name_en }}</span><span>{{ __('Applied') }} <x-money :amount="$payment->amount" /></span></div>@if ($payment->tendered_amount !== null)<div class="row small"><span>{{ __('Cash received') }}</span><span><x-money :amount="$payment->tendered_amount" /></span></div>@endif@if (bccomp((string) $payment->change_amount, '0', 2) > 0)<div class="row small"><span>{{ __('Change') }}</span><span><x-money :amount="$payment->change_amount" /></span></div>@endif</div>@endforeach
     @if ($sale->customer)
         @php($customerBalance = app(\App\Modules\Customer\Support\CustomerBalance::class))
-        @php($invoiceDebt = $customerBalance->outstandingForSale($sale))
+        @php($settlement = $customerBalance->settlementForSale($sale))
         @php($totalDebt = $customerBalance->for($sale->customer, (string) $sale->currency_code))
+        @php($otherBalance = bcsub($totalDebt, $settlement['outstanding'], 4))
         <div class="rule"></div>
         @php($keptFromChange = app(\App\Modules\Customer\Actions\CollectPosChangeAsDebtPaymentAction::class)->keptFor($sale))
         @if (bccomp($keptFromChange, '0', 2) > 0)<div class="row bold"><span>{{ __('Paid toward old debt from the change') }}</span><span><x-money :amount="$keptFromChange" /> {{ $sale->currency_code }}</span></div><div class="row"><span>{{ __('Change handed back') }}</span><span><x-money :amount="bcsub((string) $sale->change_total, $keptFromChange, 2)" /></span></div>@endif
-        @if (bccomp($invoiceDebt, '0', 2) > 0)<div class="row bold"><span>{{ __('This invoice on account') }}</span><span><x-money :amount="$invoiceDebt" /> {{ $sale->currency_code }}</span></div>@endif
+        @if (bccomp($settlement['receipt_allocations'], '0', 2) > 0)
+            <div class="row"><span>{{ __('Later receipts applied to this invoice') }}</span><span><x-money :amount="$settlement['receipt_allocations']" /> {{ $sale->currency_code }}</span></div>
+        @endif
+        @if (bccomp($settlement['return_credits'], '0', 2) > 0)
+            <div class="row"><span>{{ __('Returns credited to this invoice') }}</span><span><x-money :amount="$settlement['return_credits']" /> {{ $sale->currency_code }}</span></div>
+        @endif
+        <div class="row bold"><span>{{ __('This invoice on account') }}</span><span><x-money :amount="$settlement['outstanding']" /> {{ $sale->currency_code }}</span></div>
+        @if (bccomp($otherBalance, '0', 2) !== 0)
+            <div class="row"><span>{{ __('Other net account balance') }}</span><span><x-money :amount="$otherBalance" /> {{ $sale->currency_code }}</span></div>
+        @endif
         <div class="row bold" style="font-size:12px"><span>{{ __('Customer total debt') }}</span><span><x-money :amount="$totalDebt" /> {{ $sale->currency_code }}</span></div>
         <p class="small">{{ __('Total debt as of printing') }}</p>
     @endif

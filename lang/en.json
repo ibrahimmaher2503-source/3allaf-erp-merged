@@ -2736,6 +2736,7 @@
     "Find sale": "Find sale",
     "Find the original sale": "Find the original sale",
     "Gift Card": "Gift Card",
+    "Applied to invoice debt": "Applied to invoice debt",
     "Gift Card :identifier issued.": "Gift Card :identifier issued.",
     "Gift Card voided.": "Gift Card voided.",
     "Gift Receipt issued without prices.": "Gift Receipt issued without prices.",
@@ -3532,5 +3533,9 @@
     "Backspace": "Backspace",
     "Back to order": "Back to order",
     "Edit item discounts in cart": "Edit item discounts in cart",
+    "Applied at sale": "Applied at sale",
+    "Later receipts applied to this invoice": "Later receipts applied to this invoice",
+    "Returns credited to this invoice": "Returns credited to this invoice",
+    "Other net account balance": "Other net account balance",
     "International barcode must contain digits only.": "International barcode must contain digits only."
 }
