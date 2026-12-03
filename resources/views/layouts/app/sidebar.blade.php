@@ -115,7 +115,6 @@
                     @can('pos_sales.create')<flux:menu.item :href="route('pos')" icon="shopping-cart" wire:navigate>{{ $isArabic ? 'عملية بيع' : 'New sale' }}</flux:menu.item>@endcan
                     @can('customers.create')<flux:menu.item :href="route('customers.create')" icon="user-plus" wire:navigate>{{ $isArabic ? 'عميل جديد' : 'New customer' }}</flux:menu.item>@endcan
                     @can('products_categories_brands.create')<flux:menu.item :href="route('catalog.products.create')" icon="cube" wire:navigate>{{ $isArabic ? 'منتج جديد' : 'New product' }}</flux:menu.item>@endcan
-                    @can('transfers.create')<flux:menu.item :href="route('inventory.transfers.create')" icon="arrows-right-left" wire:navigate>{{ $isArabic ? 'تحويل مخزون' : 'Stock transfer' }}</flux:menu.item>@endcan
                     @can('inventory_stock_card.create')<flux:menu.item :href="route('inventory.adjustments.create')" icon="adjustments-horizontal" wire:navigate>{{ $isArabic ? 'تسوية مخزون' : 'Inventory adjustment' }}</flux:menu.item>@endcan
                     @can('inventory_stock_card.create')<flux:menu.item :href="route('inventory.additions')" icon="plus-circle" wire:navigate>{{ $isArabic ? 'إذن إضافة' : 'Inventory addition' }}</flux:menu.item><flux:menu.item :href="route('inventory.deductions')" icon="minus-circle" wire:navigate>{{ $isArabic ? 'إذن خصم' : 'Inventory deduction' }}</flux:menu.item>@endcan
                 </flux:menu>

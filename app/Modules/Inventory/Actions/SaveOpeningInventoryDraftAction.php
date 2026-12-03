@@ -10,7 +10,6 @@ use App\Modules\Inventory\Models\OpeningInventoryDocument;
 use App\Modules\Inventory\Models\ProductStoreAssignment;
 use App\Modules\Inventory\Models\StockMovement;
 use App\Modules\Platform\Actions\RecordAuditEvent;
-use App\Modules\Platform\Actions\AllocateDocumentNumber;
 use App\Modules\Platform\Models\Store;
 use App\Modules\Platform\Support\AuthorizedCompanyContext;
 use Illuminate\Support\Facades\Auth;
@@ -36,7 +35,7 @@ final class SaveOpeningInventoryDraftAction
             $storeIds = collect($lines)->pluck('store_id')->map(fn ($value): int => (int) $value)->unique()->values();
             $products = Product::query()->with('parent')->whereIn('id', $productIds)->where('status', 'active')->lockForUpdate()->get()->keyBy('id');
             $stores = Store::query()->visibleTo($actor)->with('branch:id,company_id')->whereIn('id', $storeIds)->where('company_id', $company->id)->where('status', 'active')->whereIn('type', ['warehouse', 'selling'])->lockForUpdate()->get()->keyBy('id');
-            if ($products->count() !== $productIds->count() || $stores->count() !== $storeIds->count() || $stores->contains(fn (Store $store): bool => (int) $store->branch?->company_id !== (int) $company->id)) abort(403, __('One or more products or locations are outside the authorized opening-inventory scope.'));
+            if ($products->count() !== $productIds->count() || $stores->count() !== $storeIds->count() || $stores->contains(fn (Store $store): bool => $store->branch_id !== null && (int) $store->branch?->company_id !== (int) $company->id)) abort(403, __('One or more products or locations are outside the authorized opening-inventory scope.'));
             if ($storeIds->count() !== 1) throw new InvalidArgumentException(__('Choose one warehouse or store for each opening inventory document.'));
             $headerStore = $stores->first();
             $existingMovements = StockMovement::query()->whereIn('product_id', $productIds)->whereIn('store_id', $storeIds)->select(['product_id', 'store_id'])->distinct()->get()->keyBy(fn ($movement): string => $movement->product_id.':'.$movement->store_id);
@@ -61,7 +60,7 @@ final class SaveOpeningInventoryDraftAction
             }
             $date = filled($documentDate) ? CarbonImmutable::createFromFormat('Y-m-d', (string) $documentDate)->toDateString() : now()->toDateString();
             if (! $document) {
-                $number = app(AllocateDocumentNumber::class)->executeForBranch('opening_inventory', (int) $headerStore->branch_id);
+                $number = app(AllocateStockTransferNumberAction::class)->executeFor($headerStore, 'opening_inventory');
                 $document = OpeningInventoryDocument::query()->create(['company_id' => $company->id, 'branch_id' => $headerStore->branch_id, 'store_id' => $headerStore->id, 'document_number' => $number, 'document_date' => $date, 'status' => 'draft', 'notes' => $notes, 'created_by' => $actor->id, 'idempotency_key' => (string) \Illuminate\Support\Str::uuid(), 'lock_version' => 1]); $before = null;
             } else {
                 $before = $document->only(['status', 'lock_version']); $document->update(['branch_id' => $headerStore->branch_id, 'store_id' => $headerStore->id, 'document_date' => $date, 'notes' => $notes, 'lock_version' => $document->lock_version + 1]); $document->lines()->delete();

@@ -8,8 +8,8 @@ use App\Modules\Catalog\Models\Product;
 use App\Models\User;
 use App\Modules\Inventory\Models\ProductStoreAssignment;
 use App\Modules\Inventory\Models\StockMovement;
-use App\Modules\Platform\Models\Store;
 use App\Modules\Platform\Support\AuthorizedCompanyContext;
+use App\Modules\Platform\Support\DefaultOperatingContext;
 use App\Support\DataExchange\ImportWorkbook;
 use Illuminate\Support\Facades\Gate;
 use InvalidArgumentException;
@@ -27,7 +27,8 @@ final class ImportOpeningInventoryWorkbookAction
         Gate::authorize('inventory_stock_card.create');
         if (! is_file($path) || strtolower(pathinfo($path, PATHINFO_EXTENSION)) !== 'xlsx') throw new InvalidArgumentException(__('Upload the approved XLSX Opening Inventory template.'));
         $actor = auth()->user(); abort_unless($actor instanceof User, 403);
-        $company = app(AuthorizedCompanyContext::class)->resolve($actor, request()->input('company_id'));
+        $warehouse = app(DefaultOperatingContext::class)->requireConfiguredWarehouse($actor, 'workbook');
+        $company = app(AuthorizedCompanyContext::class)->resolve($actor, $warehouse->company_id);
         $reader = ReaderFactory::createFromFile($path); $reader->open($path);
         $rawRows = []; $number = 0;
         try {
@@ -38,7 +39,7 @@ final class ImportOpeningInventoryWorkbookAction
                 if ($number === 1) { ImportWorkbook::assertHeaders($values, self::HEADERS, __('The spreadsheet headers do not match the Opening Inventory template.')); continue; }
                 if ($number > self::MAX_ROWS + 1) throw new InvalidArgumentException(__('The import is limited to :count data rows.', ['count' => self::MAX_ROWS]));
                 $source = array_combine(self::HEADERS, array_pad(array_slice($values, 0, count(self::HEADERS)), count(self::HEADERS), ''));
-                if ($source['inventory_location_code'] === '' && $source['opening_quantity'] === '' && $source['unit_cost'] === '') continue;
+                if ($source['inventory_location_code'] === '' && $source['opening_quantity'] === '') continue;
                 $rawRows[] = ['number' => $number, 'source' => $source, 'formula' => collect($cells)->contains(fn ($cell) => $cell instanceof FormulaCell || str_starts_with(trim((string) $cell->getValue()), '='))];
             }
         } finally { $reader->close(); }
@@ -74,22 +75,20 @@ final class ImportOpeningInventoryWorkbookAction
                 foreach ($product->productSuppliers as $supplierLink) if ($supplierLink->supplier_item_code) $register((string) $supplierLink->supplier_item_code, $product);
             }
         }
-        $storeCodes = collect($rawRows)->pluck('source.inventory_location_code')->filter()->unique();
-        $stores = Store::query()->visibleTo($actor)->where('company_id', $company->id)->whereIn('code', $storeCodes)->where('status', 'active')->whereIn('type', ['warehouse', 'selling'])->get()->keyBy('code');
-        $productIds = $productsByIdentifier->pluck('id')->unique(); $storeIds = $stores->pluck('id');
-        $movementPairs = $productIds->isEmpty() || $storeIds->isEmpty() ? collect() : StockMovement::query()->whereIn('product_id', $productIds)->whereIn('store_id', $storeIds)->select(['product_id', 'store_id'])->distinct()->get()->keyBy(fn ($movement): string => $movement->product_id.':'.$movement->store_id);
+        $productIds = $productsByIdentifier->pluck('id')->unique();
+        $movementPairs = $productIds->isEmpty() ? collect() : StockMovement::query()->whereIn('product_id', $productIds)->where('store_id', $warehouse->id)->select(['product_id', 'store_id'])->distinct()->get()->keyBy(fn ($movement): string => $movement->product_id.':'.$movement->store_id);
         $assignedProductIds = ProductStoreAssignment::query()->where('company_id', $company->id)->whereIn('product_id', $productIds)->distinct()->pluck('product_id')->mapWithKeys(fn ($productId): array => [(int) $productId => true]);
-        $activeAssignmentPairs = ProductStoreAssignment::query()->where('company_id', $company->id)->where('status', 'active')->whereIn('product_id', $productIds)->whereIn('store_id', $storeIds)->get(['product_id', 'store_id'])->keyBy(fn (ProductStoreAssignment $assignment): string => $assignment->product_id.':'.$assignment->store_id);
+        $activeAssignmentPairs = ProductStoreAssignment::query()->where('company_id', $company->id)->where('status', 'active')->whereIn('product_id', $productIds)->where('store_id', $warehouse->id)->get(['product_id', 'store_id'])->keyBy(fn (ProductStoreAssignment $assignment): string => $assignment->product_id.':'.$assignment->store_id);
 
         $rows = []; $rejections = []; $seen = [];
         foreach ($rawRows as $raw) {
             $source = $raw['source']; $errors = [];
             if ($raw['formula']) $errors[] = __('Spreadsheet formulas are not allowed.');
             $identifier = $source['product_barcode_or_code'];
-            $product = $ambiguousIdentifiers->has($identifier) ? null : $productsByIdentifier->get($identifier); $store = $stores->get($source['inventory_location_code']);
+            $product = $ambiguousIdentifiers->has($identifier) ? null : $productsByIdentifier->get($identifier); $store = in_array($source['inventory_location_code'], ['', $warehouse->code], true) ? $warehouse : null;
             if ($ambiguousIdentifiers->has($identifier)) $errors[] = __('The product code matches more than one product; use a unique internal code or barcode.');
             elseif (! $product) $errors[] = __('Unknown product barcode or code.');
-            if (! $store) $errors[] = __('Unknown, inactive, or non-stock inventory location code.');
+            if (! $store) $errors[] = __('Use the configured default warehouse code.');
             if (! preg_match('/^\d+$/', $source['opening_quantity']) || bccomp($source['opening_quantity'] ?: '0', '0', 0) <= 0) $errors[] = __('Product quantities must be whole numbers.');
             if (! preg_match('/^\d+(?:\.\d{1,4})?$/', $source['unit_cost'])) $errors[] = __('Unit cost must be zero or greater with up to four decimal places.');
             if ($product && ($product->product_type === 'service' || $product->isFamily() || ! $product->isSellable())) $errors[] = __('Service products and variation families cannot receive opening inventory.');
@@ -104,7 +103,6 @@ final class ImportOpeningInventoryWorkbookAction
             if ($errors) { $rejections[] = [$raw['number'], ...array_values($source), implode(' | ', array_unique($errors))]; continue; }
             $rows[] = ['product_id' => $product->id, 'store_id' => $store->id, 'quantity' => $source['opening_quantity'], 'unit_cost' => $source['unit_cost']];
         }
-        if (collect($rows)->pluck('store_id')->unique()->count() > 1) throw new InvalidArgumentException(__('Each opening inventory workbook must use one warehouse or store.'));
         $document = $rows ? app(SaveOpeningInventoryDraftAction::class)->execute($rows, notes: $notes, companyId: $company->id, documentDate: $documentDate) : null;
         return ['document' => $document, 'total' => count($rows) + count($rejections), 'accepted' => count($rows), 'rejected' => count($rejections), 'rejections' => $rejections];
     }

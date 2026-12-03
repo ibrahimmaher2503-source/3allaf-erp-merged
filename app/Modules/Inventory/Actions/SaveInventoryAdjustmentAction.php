@@ -7,7 +7,6 @@ namespace App\Modules\Inventory\Actions;
 use App\Modules\Catalog\Models\Product;
 use App\Modules\Inventory\Models\BagOpeningRule;
 use App\Modules\Inventory\Models\InventoryAdjustment;
-use App\Modules\Platform\Actions\AllocateDocumentNumber;
 use App\Modules\Platform\Actions\RecordAuditEvent;
 use App\Modules\Platform\Models\Store;
 use Illuminate\Support\Facades\Auth;
@@ -111,11 +110,11 @@ final class SaveInventoryAdjustmentAction
                 $adjustment = InventoryAdjustment::query()->create([
                     ...$attributes,
                     ...($bagOpeningRule === null ? [] : ['bag_opening_rule_id' => $bagOpeningRule->id]),
-                    'adjustment_number' => app(AllocateDocumentNumber::class)->executeForBranch(match ($type) {
+                    'adjustment_number' => app(AllocateStockTransferNumberAction::class)->executeFor($store, match ($type) {
                         'entry' => 'inventory_addition',
                         'exit' => 'inventory_deduction',
                         default => 'inventory_adjustment',
-                    }, (int) $store->branch_id),
+                    }),
                     'created_by' => Auth::id(),
                     'idempotency_key' => (string) ($data['idempotency_key'] ?? 'inventory-adjustment:'.Str::uuid()),
                     'lock_version' => 1,

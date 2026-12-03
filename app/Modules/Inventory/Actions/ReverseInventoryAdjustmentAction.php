@@ -7,7 +7,6 @@ namespace App\Modules\Inventory\Actions;
 use App\Modules\Inventory\Models\InventoryAdjustment;
 use App\Modules\Inventory\Models\InventoryAdjustmentLine;
 use App\Modules\Inventory\Models\StockMovement;
-use App\Modules\Platform\Actions\AllocateDocumentNumber;
 use App\Modules\Platform\Actions\RecordAuditEvent;
 use App\Modules\Platform\Models\Store;
 use Illuminate\Support\Facades\Auth;
@@ -33,7 +32,7 @@ final class ReverseInventoryAdjustmentAction
             }
             $store = Store::query()->when($original->bag_opening_rule_id !== null, fn ($stores) => $stores->lockForUpdate())->findOrFail($original->store_id);
             $reversal = InventoryAdjustment::query()->create([
-                'adjustment_number' => app(AllocateDocumentNumber::class)->executeForBranch('inventory_adjustment', (int) $store->branch_id),
+                'adjustment_number' => app(AllocateStockTransferNumberAction::class)->executeFor($store, 'inventory_adjustment'),
                 'store_id' => $original->store_id,
                 'adjustment_type' => 'adjustment',
                 ...($original->bag_opening_rule_id === null ? [] : ['bag_opening_rule_id' => $original->bag_opening_rule_id]),

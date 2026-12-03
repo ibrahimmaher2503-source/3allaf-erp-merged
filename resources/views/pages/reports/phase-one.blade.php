@@ -18,7 +18,7 @@
             @if($type === 'daily')
                 <label>{{ $t('الفرع', 'Branch') }}<select name="branch_id" required class="mt-1 block w-full rounded border-zinc-300 text-sm">@foreach($branches as $branch)<option value="{{ $branch->id }}" @selected((int) ($filters['branch_id'] ?? 0) === $branch->id)>{{ \App\Support\HumanName::name($branch) }} · {{ $branch->code }}</option>@endforeach</select></label>
             @elseif($type === 'inventory')
-                <label>{{ $t('المخزن / المتجر', 'Store / warehouse') }}<select name="store_id" class="mt-1 block w-full rounded border-zinc-300 text-sm"><option value="">{{ $t('كل المخازن', 'All stores') }}</option>@foreach($stores as $store)<option value="{{ $store->id }}" @selected((int) ($filters['store_id'] ?? 0) === $store->id)>{{ \App\Support\HumanName::name($store) }} · {{ $store->code }}</option>@endforeach</select></label>
+                <x-fixed-warehouse :store="$warehouse" />
             @else
                 <label>{{ $t('الفروع / المتاجر', 'Branches / stores') }}<select name="store_ids[]" multiple size="3" class="mt-1 block w-full rounded border-zinc-300 text-sm" aria-label="{{ $t('اختر عدة متاجر أو اتركها فارغة للكل', 'Select multiple stores or leave empty for all') }}">@foreach($stores as $store)<option value="{{ $store->id }}" @selected(in_array($store->id, array_map('intval', $filters['store_ids'] ?? []), true))>{{ $store->branch ? \App\Support\HumanName::name($store->branch).' / ' : '' }}{{ \App\Support\HumanName::name($store) }} · {{ $store->code }}</option>@endforeach</select></label>
             @endif

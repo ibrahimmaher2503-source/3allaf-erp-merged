@@ -33,6 +33,8 @@ final class CommercialBranchPricingTest extends TestCase
         $company = $fixture['company'];
         $branch = $fixture['branch'];
         $warehouse = $fixture['receiving'];
+        Store::query()->where('is_default_warehouse', true)->update(['is_default_warehouse' => null]);
+        $warehouse->update(['is_default_warehouse' => true]);
         $outlet = $fixture['store'];
         $base = PriceList::query()->where('company_id', $company->id)->where('list_number', 0)->firstOrFail();
         $sahil = PriceList::query()->firstOrCreate(['company_id' => $company->id, 'list_number' => 2], ['code' => 'QA-S2', 'name_ar' => 'ساحل', 'name_en' => 'Sahil', 'percentage_increase' => '15', 'status' => 'active']);

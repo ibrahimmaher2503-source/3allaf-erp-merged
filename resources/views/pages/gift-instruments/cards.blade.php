@@ -1,5 +1,4 @@
 <x-layouts::app :title="__('Gift Cards')">
-    @php($issuingStores = $stores->where('type', 'selling')->values())
     <x-app.page :title="__('Gift Cards')" :description="__('Issue, redeem, and close cards through an append-only balance ledger.')" max-width="7xl">
         @if(session('success'))
             <flux:callout variant="success">{{ session('success') }}</flux:callout>
@@ -16,8 +15,8 @@
                     @csrf
                     <input type="hidden" name="idempotency_key" value="{{ (string) \Illuminate\Support\Str::uuid() }}">
                     <flux:input name="amount" type="number" min="0.01" step="0.01" label="{{ __('Value') }}" required />
-                    <flux:select name="store_id" label="{{ str_starts_with(app()->getLocale(), 'ar') ? 'مخزن الإصدار' : 'Issuing warehouse' }}" required>
-                        @if($stores->count() !== 1)<flux:select.option value="">{{ str_starts_with(app()->getLocale(), 'ar') ? 'اختر مخزن الإصدار' : 'Choose issuing warehouse' }}</flux:select.option>@endif
+                    <flux:select name="store_id" label="{{ str_starts_with(app()->getLocale(), 'ar') ? 'منفذ البيع' : 'Selling outlet' }}" required>
+                        @if($stores->count() !== 1)<flux:select.option value="">{{ str_starts_with(app()->getLocale(), 'ar') ? 'اختر منفذ البيع' : 'Choose selling outlet' }}</flux:select.option>@endif
                         @foreach($stores as $store)<flux:select.option value="{{ $store->id }}" :selected="(string) old('store_id', $stores->count() === 1 ? $store->id : '') === (string) $store->id">{{ \App\Support\HumanName::name($store->branch) }} — {{ \App\Support\HumanName::name($store) }}</flux:select.option>@endforeach
                     </flux:select>
                     <flux:input name="valid_until" type="date" label="{{ __('Expires on (optional)') }}" />

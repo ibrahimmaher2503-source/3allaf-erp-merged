@@ -2,7 +2,7 @@
     <div class="border-b border-zinc-200 px-4 py-3 dark:border-zinc-800 sm:px-5">
         <h2 id="stocktake-create-heading" class="text-base font-bold">{{ $t('بيانات الجرد الجديد', 'New stocktake') }}</h2>
     </div>
-    <form id="stocktake-create-form" method="POST" action="{{ route('inventory.counts.store') }}" class="space-y-5 p-4 sm:p-5" data-stocktake-create-form>
+    <form id="stocktake-create-form" method="POST" action="{{ route('inventory.counts.store') }}" class="space-y-5 p-4 sm:p-5" data-stocktake-create-form data-warehouse-id="{{ $defaultWarehouse?->id }}">
         @csrf
         <section class="min-w-0 space-y-3 rounded-xl border border-zinc-200 p-4 dark:border-zinc-800" aria-labelledby="stocktake-basic-heading" data-stocktake-primary-fields>
             <h3 id="stocktake-basic-heading" class="text-sm font-bold">{{ $t('١. المعلومات الأساسية للجرد', '1. Basic stocktake information') }}</h3>
@@ -20,23 +20,8 @@
 
         <section class="min-w-0 space-y-3 rounded-xl border border-zinc-200 p-4 dark:border-zinc-800" aria-labelledby="stocktake-location-heading">
             <h3 id="stocktake-location-heading" class="text-sm font-bold">{{ $t('٢. موقع الجرد', '2. Location') }}</h3>
-            <p class="text-xs text-zinc-600">{{ $t('اختر مخزناً مستقلاً أو حدد فرعاً ثم اختر مخزنه أو منفذ البيع التابع له.', 'Choose an independent warehouse, or select a branch and its warehouse or selling outlet.') }}</p>
-            <label class="block text-xs font-semibold text-zinc-600">{{ $t('الفرع', 'Branch') }}<select name="branch_id" class="{{ $field }}" data-stocktake-branch><option value="">{{ $t('مخزن مستقل بدون فرع', 'Independent warehouse without branch') }}</option>@foreach($visibleStores->pluck('branch')->filter()->unique('id') as $branch)<option value="{{ $branch->id }}" @selected((string) old('branch_id') === (string) $branch->id)>{{ \App\Support\HumanName::name($branch) }} — {{ $branch->code }}</option>@endforeach</select></label>
-            <div class="min-w-0" data-stocktake-warehouse-field>
-                <span class="mb-1 block text-sm font-bold">{{ $t('المخزن / المنفذ', 'Warehouse / store') }} <span class="text-rose-600">*</span></span>
-                <details class="rounded-xl border border-zinc-200 dark:border-zinc-800" data-stocktake-location-picker>
-                    <summary class="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 px-3 py-2 text-sm"><span data-stocktake-location-summary>{{ $t('اختر المخزن أو المنفذ', 'Choose warehouse or store') }}</span><span aria-hidden="true">⌄</span></summary>
-                    <div class="grid max-h-44 gap-2 overflow-y-auto border-t border-zinc-100 p-2 dark:border-zinc-800 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
-                    @foreach($visibleStores->whereIn('type', ['warehouse', 'selling']) as $store)
-                        <label class="flex min-w-0 items-start gap-2 rounded-lg border border-zinc-200 px-3 py-2 text-sm dark:border-zinc-800" data-stocktake-store-branch="{{ $store->branch_id ?? '' }}">
-                            <input type="checkbox" name="location_ids[]" value="{{ $store->id }}" @checked(in_array($store->id, array_map('intval', (array) old('location_ids', [])), true)) class="mt-1">
-                            <span class="min-w-0"><strong class="block truncate">{{ \App\Support\HumanName::name($store) }}</strong><small class="block text-zinc-500" dir="ltr">{{ $store->code }}</small></span>
-                        </label>
-                    @endforeach
-                    </div>
-                    <p class="px-3 pb-2 text-xs text-zinc-500">{{ $t('يمكن تحديد أكثر من موقع للجرد.', 'You can select more than one count location.') }}</p>
-                </details>
-            </div>
+            <x-fixed-warehouse :store="$defaultWarehouse" />
+            @error('stocktake')<p role="alert" class="text-sm text-rose-700">{{ $message }}</p>@enderror
         </section>
 
         <section class="rounded-xl border border-zinc-200 dark:border-zinc-800" aria-labelledby="stocktake-settings-heading" data-stocktake-settings>
@@ -60,43 +45,18 @@
             <textarea name="notes" rows="3" class="{{ $field }}" placeholder="{{ $t('تعليمات النطاق أو المناطق', 'Scope or zone instructions') }}">{{ old('notes') }}</textarea>
         </label>
 
-        <div class="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-200 pt-4 dark:border-zinc-800"><p class="text-xs text-zinc-500">{{ $t('إنشاء الجلسة لا يغير رصيد المخزون.', 'Creating a session does not change stock balances.') }}</p><button type="submit" class="{{ $button }} min-h-10 bg-emerald-700 px-6 text-white">{{ $t('٨. إنشاء الجرد', '8. Create stocktake') }}</button></div>
+        <div class="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-200 pt-4 dark:border-zinc-800"><p class="text-xs text-zinc-500">{{ $t('إنشاء الجلسة لا يغير رصيد المخزون.', 'Creating a session does not change stock balances.') }}</p><button type="submit" @disabled(! $defaultWarehouse) class="{{ $button }} min-h-10 bg-emerald-700 px-6 text-white">{{ $t('٨. إنشاء الجرد', '8. Create stocktake') }}</button></div>
     </form>
 </section>
 <script>
     document.querySelectorAll('[data-stocktake-create-form]').forEach((form) => {
-        const branch = form.querySelector('[data-stocktake-branch]');
-        const picker = form.querySelector('[data-stocktake-location-picker]');
-        const update = () => {
-            picker.querySelectorAll('[data-stocktake-store-branch]').forEach((choice) => {
-                const visible = choice.dataset.stocktakeStoreBranch === branch.value;
-                choice.hidden = !visible;
-                choice.classList.toggle('hidden', !visible);
-                if (!visible) choice.querySelector('input').checked = false;
-            });
-            picker.dispatchEvent(new Event('change'));
-        };
-        branch.addEventListener('change', update);
-        update();
-    });
-    document.querySelectorAll('[data-stocktake-location-picker]').forEach((picker) => {
-        const summary = picker.querySelector('[data-stocktake-location-summary]');
-        const candidates = document.querySelectorAll('[data-count-team-candidate]');
-        const update = () => {
-            const selected = [...picker.querySelectorAll('input[name="location_ids[]"]:checked')];
-            const names = selected.map((input) => input.closest('label').querySelector('strong').textContent.trim());
-            summary.textContent = names.length ? names.join('، ') : @js($t('اختر المخزن أو المنفذ', 'Choose warehouse or store'));
-            candidates.forEach((candidate) => {
-                const eligible = new Set(candidate.dataset.eligibleStores.split(',').filter(Boolean));
-                const available = selected.length > 0 && selected.every((input) => eligible.has(input.value));
-                candidate.hidden = !available;
-                const checkbox = candidate.querySelector('input');
-                checkbox.disabled = !available;
-                if (!available) checkbox.checked = false;
-            });
-        };
-        picker.addEventListener('change', update);
-        update();
+        form.querySelectorAll('[data-count-team-candidate]').forEach((candidate) => {
+            const eligible = candidate.dataset.eligibleStores.split(',').includes(form.dataset.warehouseId);
+            const checkbox = candidate.querySelector('input');
+            candidate.hidden = !eligible;
+            checkbox.disabled = !eligible;
+            if (!eligible) checkbox.checked = false;
+        });
     });
     document.querySelectorAll('[data-stocktake-settings]').forEach((settings) => {
         const type = settings.querySelector('[name="count_type"]');

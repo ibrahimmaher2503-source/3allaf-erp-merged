@@ -30,12 +30,12 @@ final class ApproveInventoryAdjustmentActionTest extends TestCase
         $this->actingAs($actor)->withoutVite();
         $company = Company::factory()->create();
         $branch = Branch::factory()->create(['company_id' => $company->id]);
-        $store = Store::factory()->create(['company_id' => $company->id, 'branch_id' => $branch->id, 'type' => 'warehouse']);
+        Store::query()->where('is_default_warehouse', true)->update(['is_default_warehouse' => null]);
+        $store = Store::factory()->create(['company_id' => $company->id, 'branch_id' => $branch->id, 'type' => 'warehouse', 'is_default_warehouse' => true]);
         $product = Product::factory()->create(['open_price' => true, 'sale_price' => '1.00', 'average_cost' => '1.00']);
         $product->barcodes()->create(['barcode' => 'QA-ENTRY-'.uniqid(), 'source' => 'manual', 'status' => 'active', 'is_primary' => true]);
 
         $this->post(route('inventory.documents.store', ['documentType' => 'entry']), [
-            'store_id' => $store->id,
             'reason_code' => 'opening_stock',
             'lines' => [['product_id' => $product->id, 'quantity_delta' => 2, 'unit_cost' => null]],
         ])->assertRedirect()->assertSessionHasNoErrors();

@@ -19,6 +19,7 @@ use App\Modules\Platform\Actions\RecordAuditEvent;
 use App\Modules\Platform\Models\Branch;
 use App\Modules\Platform\Models\PaymentMethod;
 use App\Modules\Platform\Models\Store;
+use App\Modules\Platform\Support\DefaultOperatingContext;
 use App\Modules\Platform\Support\WorkContext;
 use App\Modules\Reporting\Actions\CreateExportJobAction;
 use App\Modules\Reporting\Actions\EvaluateAlertsAction;
@@ -82,6 +83,13 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         if ($focusedModule !== null) {
             $filters['module'] = $focusedModule;
         }
+        $warehouse = null;
+        if (($filters['module'] ?? null) === 'inventory') {
+            $warehouse = app(DefaultOperatingContext::class)->configuredWarehouse($user);
+            abort_unless($warehouse, 403, __('The default warehouse is unavailable for this operation.'));
+            unset($filters['branch_id']);
+            $filters['store_id'] = $warehouse->id;
+        }
         $report = $snapshot->execute($user, $filters);
         $branches = Branch::query()->visibleTo($user)->where('status', 'active')->orderBy('name_en')->get();
         $stores = Store::query()->visibleTo($user)->where('status', 'active')->orderBy('name_en')->get();
@@ -125,7 +133,7 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         $reportKey = $focusedModule ?? 'dashboard';
         $reportTitle = $focusedModule === null ? __('Reports and Export Center') : __($reportTitles[$focusedModule]);
 
-        return view('pages.reports.index', compact('report', 'reportKey', 'reportTitle', 'branches', 'stores', 'users', 'products', 'categories', 'paymentMethods', 'customers', 'suppliers', 'brands', 'ages', 'characters', 'colours', 'genders'));
+        return view('pages.reports.index', compact('warehouse', 'report', 'reportKey', 'reportTitle', 'branches', 'stores', 'users', 'products', 'categories', 'paymentMethods', 'customers', 'suppliers', 'brands', 'ages', 'characters', 'colours', 'genders'));
     };
 
     Route::get('reports', fn (Request $request, ReportSnapshot $snapshot) => $renderReport($request, $snapshot))
@@ -153,8 +161,11 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         /** @var User $user */
         $user = $request->user();
         $filters = $request->only(['company_id', 'store_id', 'product_id', 'date_from', 'date_to', 'movement_type', 'reference', 'movement_page']);
+        $warehouse = app(DefaultOperatingContext::class)->configuredWarehouse($user);
+        abort_unless($warehouse, 403, __('The default warehouse is unavailable for this operation.'));
+        $filters['store_id'] = $warehouse->id;
         $options = [
-            'stores' => Store::query()->visibleTo($user)->where('status', 'active')->orderBy('code')->get(['id', 'code', 'name_ar', 'name_en']),
+            'warehouse' => $warehouse,
             'products' => Product::query()->where('status', 'active')->with('baseProductUnit.unit')->orderBy('item_code')->limit(500)->get(['id', 'item_code', 'name_ar', 'name_en', 'unit_of_measure']),
         ];
 
@@ -165,8 +176,11 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         /** @var User $user */
         $user = $request->user();
         $filters = $request->only(['company_id', 'store_id', 'product_id', 'category_id', 'as_of_date', 'valuation_page']);
+        $warehouse = app(DefaultOperatingContext::class)->configuredWarehouse($user);
+        abort_unless($warehouse, 403, __('The default warehouse is unavailable for this operation.'));
+        $filters['store_id'] = $warehouse->id;
         $options = [
-            'stores' => Store::query()->visibleTo($user)->where('status', 'active')->orderBy('code')->get(['id', 'code', 'name_ar', 'name_en']),
+            'warehouse' => $warehouse,
             'products' => Product::query()->where('status', 'active')->orderBy('item_code')->limit(500)->get(['id', 'item_code', 'name_ar', 'name_en']),
             'categories' => Category::query()->where('status', 'active')->orderBy('code')->get(['id', 'code', 'name_ar', 'name_en']),
         ];
@@ -202,6 +216,13 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
                     throw ValidationException::withMessages(['date_to' => __('Report date range is limited to one year.')]);
                 }
             }
+            $warehouse = null;
+            if ($type === 'inventory') {
+                $warehouse = app(DefaultOperatingContext::class)->configuredWarehouse($user);
+                abort_unless($warehouse, 403, __('The default warehouse is unavailable for this operation.'));
+                $filters['store_id'] = $warehouse->id;
+                unset($filters['store_ids'], $filters['branch_id']);
+            }
             $stores = Store::query()->visibleTo($user)->where('status', 'active')->with('branch')->orderBy('code')->limit(200)->get();
             $branches = Branch::query()->visibleTo($user)->where('status', 'active')->whereIn('id', $stores->pluck('branch_id')->filter()->all())->orderBy('code')->get();
             if ($type === 'daily') {
@@ -216,7 +237,7 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
                 default => $reports->daily($user, $filters),
             };
 
-            return view('pages.reports.phase-one', compact('type', 'filters', 'report', 'stores', 'branches', 'suppliers', 'categories'));
+            return view('pages.reports.phase-one', compact('type', 'filters', 'report', 'stores', 'branches', 'suppliers', 'categories', 'warehouse'));
         })->middleware('can:dashboard_reports.view')->name('reports.phase-one.'.$type);
     }
 

@@ -9,7 +9,6 @@ use App\Modules\Catalog\Models\ProductSupplier;
 use App\Modules\Catalog\Models\Supplier;
 use App\Modules\Platform\Models\AuditLog;
 use App\Modules\Platform\Models\Store;
-use App\Modules\Pricing\Models\PriceList;
 use App\Modules\Purchasing\Actions\ApprovePurchaseInvoiceAction;
 use App\Modules\Purchasing\Actions\ApprovePurchaseReturnAction;
 use App\Modules\Purchasing\Actions\CreatePurchaseReturnDraftAction;
@@ -53,43 +52,25 @@ final class PurchasingSupplierReturnsV2Test extends TestCase
         $this->reason = SupplierReturnReason::query()->create(['code' => 'V2-DAMAGE', 'label_ar' => 'تالف', 'label_en' => 'Damaged', 'is_active' => true]);
     }
 
-    public function test_distribution_keeps_destinations_independent_and_preserves_price(): void
+    public function test_purchase_distribution_rejects_new_destinations(): void
     {
-        $second = Store::factory()->create(['company_id' => $this->fixture['company']->id, 'branch_id' => $this->fixture['branch']->id, 'type' => 'warehouse', 'status' => 'active']);
         $invoice = app(SavePurchaseInvoiceAction::class)->execute(
             ['supplier_id' => $this->supplier->id, 'store_id' => $this->fixture['receiving']->id, 'invoice_date' => now()->toDateString()],
             [['product_id' => $this->product->id, 'quantity' => '4', 'unit_cost' => '100', 'base_consumer_price' => '150']],
         );
         $invoice = app(SubmitPurchaseInvoiceAction::class)->execute($invoice->id, $invoice->lock_version);
         $lineId = $invoice->lines->firstOrFail()->id;
-        $sellingId = $this->fixture['store']->id;
-        $priceListCount = PriceList::query()->count();
-        $component = Livewire::test('purchasing::invoices')->call('openDistribution', $invoice->id)
-            ->set('selectedDestinationIds', [(string) $sellingId, (string) $second->id])
-            ->set('distributionMatrix.'.$lineId.'.'.$sellingId, '2')
-            ->assertSet('distributionMatrix.'.$lineId.'.'.$sellingId, '2')
-            ->assertSet('distributionMatrix.'.$lineId.'.'.$second->id, null);
-        $component->set('distributionMatrix.'.$lineId.'.'.$second->id, '1')
-            ->assertSet('distributionMatrix.'.$lineId.'.'.$sellingId, '2')
-            ->assertSet('distributionMatrix.'.$lineId.'.'.$second->id, '1');
-        $invoice = app(SavePurchaseDistributionAction::class)->execute($invoice->id, [$lineId => [$sellingId => '2', $second->id => '']], $invoice->lock_version);
-        self::assertSame('2.000000', $invoice->distributions->first()->quantity);
-        self::assertCount(1, $invoice->distributions);
-        $savedPrice = $invoice->distributions->first()->effective_selling_price;
-        $invoice = app(SavePurchaseDistributionAction::class)->execute($invoice->id, [$lineId => [$sellingId => '2', $second->id => '1']], $invoice->lock_version);
-        self::assertSame('2.000000', $invoice->distributions->firstWhere('destination_store_id', $sellingId)->quantity);
-        self::assertSame('1.000000', $invoice->distributions->firstWhere('destination_store_id', $second->id)->quantity);
-        self::assertSame($savedPrice, $invoice->distributions->firstWhere('destination_store_id', $sellingId)->effective_selling_price);
-        $invoice = app(SavePurchaseDistributionAction::class)->execute($invoice->id, [$lineId => [$sellingId => '2', $second->id => '2']], $invoice->lock_version);
-        self::assertCount(2, $invoice->distributions);
+
         try {
-            app(SavePurchaseDistributionAction::class)->execute($invoice->id, [$lineId => [$sellingId => '3', $second->id => '2']], $invoice->lock_version);
-            self::fail('Over-allocation was accepted.');
+            app(SavePurchaseDistributionAction::class)->execute($invoice->id, [$lineId => [$this->fixture['store']->id => '2']], $invoice->lock_version);
+            self::fail('New stock distribution was accepted.');
         } catch (ValidationException $exception) {
-            self::assertArrayHasKey('distributionMatrix.'.$lineId, $exception->errors());
+            self::assertArrayHasKey('distribution', $exception->errors());
         }
+
+        self::assertSame(0, $invoice->distributions()->count());
+        self::assertSame($invoice->lock_version, $invoice->fresh()->lock_version);
         self::assertSame('150.00', $this->product->fresh()->sale_price);
-        self::assertSame($priceListCount, PriceList::query()->count());
     }
 
     public function test_invoice_free_return_uses_current_cost_and_allows_negative_payable(): void

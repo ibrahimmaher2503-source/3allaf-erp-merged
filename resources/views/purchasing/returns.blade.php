@@ -5,6 +5,7 @@ use App\Modules\Catalog\Models\Product;
 use App\Modules\Catalog\Models\ProductSupplier;
 use App\Modules\Catalog\Models\Supplier;
 use App\Modules\Platform\Models\Store;
+use App\Modules\Platform\Support\DefaultOperatingContext;
 use App\Modules\Purchasing\Actions\ApprovePurchaseReturnAction;
 use App\Modules\Purchasing\Actions\CancelPurchaseReturnAction;
 use App\Modules\Purchasing\Actions\CreatePurchaseReturnDraftAction;
@@ -78,6 +79,7 @@ new #[Title('Supplier Returns')] class extends Component
     {
         $this->isCreatePage = request()->routeIs('purchasing.returns.create');
         Gate::authorize($this->isCreatePage ? 'purchase_returns.create' : 'purchase_returns.view');
+        $this->useDefaultReturnWarehouse();
         $this->createKey = (string) \Illuminate\Support\Str::uuid();
     }
 
@@ -102,6 +104,7 @@ new #[Title('Supplier Returns')] class extends Component
         $this->supplierProductsOnly = true;
         $this->returnProductEntry = '';
         $this->selectedReturnId = null;
+        $this->useDefaultReturnWarehouse();
         $this->selectedReasonId = null;
         $this->returnLines = [];
         $this->showFormModal = true;
@@ -143,6 +146,7 @@ new #[Title('Supplier Returns')] class extends Component
         }
         $this->confirmedSupplierId = $next;
         $this->selectedInvoiceId = null;
+        $this->useDefaultReturnWarehouse();
         $this->returnLines = [];
         $this->supplierProductsOnly = $next !== '';
     }
@@ -153,6 +157,7 @@ new #[Title('Supplier Returns')] class extends Component
         $this->confirmedSupplierId = $this->pendingSupplierId;
         $this->pendingSupplierId = '';
         $this->selectedInvoiceId = null;
+        $this->useDefaultReturnWarehouse();
         $this->returnLines = [];
         $this->returnProductEntry = '';
         $this->supplierProductsOnly = $this->confirmedSupplierId !== '';
@@ -171,23 +176,27 @@ new #[Title('Supplier Returns')] class extends Component
         abort_unless($actor instanceof User, 403);
         $this->returnLines = [];
         if ($invoiceId === null) {
+            $this->useDefaultReturnWarehouse();
             return;
         }
 
-        $invoice = PurchaseInvoice::query()
+        PurchaseInvoice::query()
             ->whereIn('store_id', Store::query()->visibleTo($actor)->select('id'))
-            ->with('lines.product')
             ->where('status', 'approved')
             ->where('supplier_id', $this->selectedSupplierId)
             ->findOrFail($invoiceId);
-        $this->selectedStoreId = $invoice->store_id;
+        $this->useDefaultReturnWarehouse();
         $this->returnProductEntry = '';
         $this->dispatch('purchasing-product-focus');
     }
 
-    public function updatedSelectedStoreId(): void
+    private function useDefaultReturnWarehouse(): void
     {
-        $this->returnLines = [];
+        $actor = Auth::user();
+        abort_unless($actor instanceof User, 403);
+        if ($this->selectedReturnId === null) {
+            $this->selectedStoreId = app(DefaultOperatingContext::class)->configuredWarehouse($actor)?->id;
+        }
     }
 
     public function selectReturnProduct(int $productId): void
@@ -243,7 +252,7 @@ new #[Title('Supplier Returns')] class extends Component
             ->with(['lines' => fn ($query) => $query->where('product_id', $productId)->with('product')])
             ->findOrFail($this->selectedInvoiceId);
         $line = $invoice->lines->firstOrFail();
-        $entry = $this->returnLineEntry($invoice, $line);
+        $entry = $this->returnLineEntry($line);
         if ($entry === null) {
             Flux::toast(__('This invoice line has no quantity available to return.'), variant: 'warning');
 
@@ -269,7 +278,7 @@ new #[Title('Supplier Returns')] class extends Component
     }
 
     /** @return array<string, string>|null */
-    private function returnLineEntry(PurchaseInvoice $invoice, PurchaseInvoiceLine $line): ?array
+    private function returnLineEntry(PurchaseInvoiceLine $line): ?array
     {
         $returned = PurchaseReturnLine::query()
             ->where('purchase_invoice_line_id', $line->id)
@@ -277,7 +286,7 @@ new #[Title('Supplier Returns')] class extends Component
             ->whereHas('purchaseReturn', fn ($query) => $query->whereNotIn('status', ['cancelled', 'rejected', 'reversed']))
             ->sum('quantity');
         $remaining = bcsub((string) $line->quantity_received, (string) $returned, 6);
-        $balance = StockBalance::query()->where('store_id', $this->selectedStoreId ?? $invoice->store_id)->where('product_id', $line->product_id)->first();
+        $balance = StockBalance::query()->where('store_id', $this->selectedStoreId)->where('product_id', $line->product_id)->first();
         $onHand = $balance === null ? '0' : bcsub((string) $balance->on_hand, (string) $balance->reserved, 6);
         $available = bccomp($remaining, $onHand, 6) <= 0 ? $remaining : $onHand;
         if (bccomp($available, '0', 6) <= 0) {
@@ -299,6 +308,14 @@ new #[Title('Supplier Returns')] class extends Component
         $actor = Auth::user();
         abort_unless($actor instanceof User, 403);
         $visibleStoreIds = Store::query()->visibleTo($actor)->select('id');
+        if ($this->selectedReturnId === null) {
+            $warehouse = app(DefaultOperatingContext::class)->requireConfiguredWarehouse($actor, 'selectedStoreId');
+            if ($this->selectedStoreId !== $warehouse->id) {
+                $this->selectedStoreId = $warehouse->id;
+                $this->returnLines = [];
+                throw \Illuminate\Validation\ValidationException::withMessages(['selectedStoreId' => __('The default warehouse changed. Review the form and submit it again.')]);
+            }
+        }
         $this->validate([
             'selectedInvoiceId' => [
                 'nullable',
@@ -472,7 +489,7 @@ new #[Title('Supplier Returns')] class extends Component
             'reasons' => SupplierReturnReason::query()->active()->orderBy('code')->get(),
             'hasReasonCatalog' => SupplierReturnReason::query()->active()->exists(),
             'suppliers' => Supplier::query()->active()->orderBy('name_ar')->get(['id', 'name_ar', 'name_en']),
-            'returnStores' => Store::query()->visibleTo($actor)->where('status', 'active')->orderBy('name_ar')->get(['id', 'name_ar', 'name_en']),
+            'returnWarehouse' => $this->selectedStoreId === null ? null : Store::query()->visibleTo($actor)->find($this->selectedStoreId),
         ]);
     }
 };
@@ -616,6 +633,8 @@ new #[Title('Supplier Returns')] class extends Component
                         <flux:select.option value="{{ $invoice->id }}">{{ $invoice->invoice_number ?: '#'.$invoice->id }} — {{ str_starts_with(app()->getLocale(), 'ar') ? ($invoice->supplier?->name_ar ?: $invoice->supplier?->name_en) : ($invoice->supplier?->name_en ?: $invoice->supplier?->name_ar) }}</flux:select.option>
                     @endforeach
                 </flux:select>
+                <x-fixed-warehouse :store="$returnWarehouse" :label="__('Return warehouse')" />
+                <flux:error name="selectedStoreId" />
                 <div class="space-y-2">
                     <div class="flex flex-wrap items-center justify-between gap-3">
                         <flux:heading size="base">{{ __('Return product lines') }}</flux:heading>

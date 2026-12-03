@@ -13,6 +13,7 @@ use App\Modules\Inventory\Models\StockBalance;
 use App\Modules\Platform\Actions\RecordAuditEvent;
 use App\Modules\Platform\Models\Company;
 use App\Modules\Platform\Models\Store;
+use App\Modules\Platform\Support\DefaultOperatingContext;
 use App\Support\ProductQuantity;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Contracts\View\View;
@@ -37,10 +38,7 @@ final class InventoryBagOpeningController extends Controller
             Gate::authorize('inventory_stock_card.open_bag');
         }
 
-        $stores = Store::query()->visibleTo($request->user())->where('status', 'active')->whereNotNull('company_id')
-            ->when(! $settings, fn ($query) => $query->whereHas('branch', fn ($branch) => $branch->where('status', 'active')))
-            ->orderBy('code')->limit(200)->get();
-        $store = $stores->firstWhere('id', $request->integer('store_id')) ?? ($request->filled('store_id') ? null : $stores->first());
+        $store = app(DefaultOperatingContext::class)->configuredWarehouse($request->user());
         $bagId = $request->integer('bag_product_id');
         $bagCount = $request->integer('bag_count', 1);
         $bag = $store && $bagId ? BagOpeningRule::eligibleProducts($store, atStore: ! $settings)->find($bagId) : null;
@@ -48,10 +46,9 @@ final class InventoryBagOpeningController extends Controller
         $preview = null;
         $previewError = null;
 
-        if (! $settings && $request->filled('bag_product_id')) {
+        if (! $settings && $store && $request->filled('bag_product_id')) {
             try {
                 Validator::make($request->query(), [
-                    'store_id' => 'required|integer|min:1',
                     'bag_product_id' => 'required|integer|min:1',
                     'bag_count' => 'required|integer|min:1|max:999999',
                 ])->validate();
@@ -79,7 +76,7 @@ final class InventoryBagOpeningController extends Controller
             }
         }
 
-        return view('inventory.bag-opening', compact('settings', 'stores', 'store', 'bag', 'bagCount', 'rule', 'preview', 'previewError'));
+        return view('inventory.bag-opening', compact('settings', 'store', 'bag', 'bagCount', 'rule', 'preview', 'previewError'));
     }
 
     public function saveRule(Request $request, AssertInventoryStoreScope $scope, RecordAuditEvent $audit): RedirectResponse
@@ -93,7 +90,11 @@ final class InventoryBagOpeningController extends Controller
             'kilograms_per_bag' => 'required|numeric|decimal:0,6|gt:0|max:999999',
         ]);
 
-        $store = $this->activeStore((int) $input['store_id'], $scope);
+        $warehouse = app(DefaultOperatingContext::class)->requireConfiguredWarehouse($request->user());
+        if ($warehouse->id !== (int) $input['store_id']) {
+            return back()->withErrors(['opening' => __('The default warehouse changed. Review the form and submit it again.')]);
+        }
+        $store = $this->activeStore($warehouse->id, $scope);
 
         try {
             DB::transaction(function () use ($input, $store, $audit): void {
@@ -135,9 +136,9 @@ final class InventoryBagOpeningController extends Controller
         try {
             $payload = json_decode(Crypt::decryptString($input['preview_token']), true, flags: JSON_THROW_ON_ERROR);
             abort_unless(is_array($payload) && ($payload['user_id'] ?? null) === $request->user()->id && isset($payload['key'], $payload['store_id'], $payload['rule_id'], $payload['loose_product_id'], $payload['kilograms_per_bag'], $payload['bag_count']), 403);
-            $store = $this->activeStore($payload['store_id'], $scope, forPosting: true);
+            $store = $this->activeStore($payload['store_id'], $scope);
 
-            $document = DB::transaction(function () use ($payload, $store, $save, $submit): InventoryAdjustment {
+            $document = DB::transaction(function () use ($request, $payload, $store, $save, $submit): InventoryAdjustment {
                 Store::query()->where('status', 'active')->lockForUpdate()->findOrFail($store->id);
 
                 $existing = InventoryAdjustment::query()->where('idempotency_key', $payload['key'])->lockForUpdate()->first();
@@ -145,6 +146,10 @@ final class InventoryBagOpeningController extends Controller
                     return $existing;
                 }
 
+                $warehouse = app(DefaultOperatingContext::class)->requireConfiguredWarehouse($request->user(), 'opening');
+                if ($warehouse->id !== $store->id) {
+                    throw new InvalidArgumentException(__('The default warehouse changed. Review a new preview before continuing.'));
+                }
                 $rule = BagOpeningRule::query()->where('company_id', $store->company_id)->lockForUpdate()->findOrFail($payload['rule_id']);
                 if ($rule->loose_product_id !== $payload['loose_product_id'] || $rule->kilograms_per_bag !== $payload['kilograms_per_bag']) {
                     throw new InvalidArgumentException(__('The bag opening rule changed. Review a new preview before continuing.'));
@@ -190,12 +195,11 @@ final class InventoryBagOpeningController extends Controller
         }
     }
 
-    private function activeStore(int $id, AssertInventoryStoreScope $scope, bool $forPosting = false): Store
+    private function activeStore(int $id, AssertInventoryStoreScope $scope): Store
     {
         $scope->execute($id);
 
         return Store::query()->where('status', 'active')->whereNotNull('company_id')
-            ->when($forPosting, fn ($query) => $query->whereHas('branch', fn ($branch) => $branch->where('status', 'active')))
             ->findOrFail($id);
     }
 }

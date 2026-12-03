@@ -15,19 +15,10 @@
             @endforeach
         </flux:select>
 
-        <flux:select wire:model.live="orderForm.branch_id" :label="__('Creating Branch') . ' *'">
-            <option value="">{{ __('Select Branch') }}</option>
-            @foreach ($branches as $branch)
-                <option value="{{ $branch->id }}">{{ str_starts_with(app()->getLocale(), 'ar') ? $branch->name_ar : $branch->name_en }} ({{ $branch->code }})</option>
-            @endforeach
-        </flux:select>
-
-        <flux:select wire:model="orderForm.store_id" :label="__('Receiving Store / Warehouse') . ' *'" :disabled="blank($orderForm['branch_id'])">
-            <option value="">{{ __('Select store') }}</option>
-            @foreach ($stores as $st)
-                <option value="{{ $st->id }}">{{ str_starts_with(app()->getLocale(), 'ar') ? $st->name_ar : $st->name_en }} ({{ $st->code }})</option>
-            @endforeach
-        </flux:select>
+        <div>
+            <x-fixed-warehouse :store="$stores->firstWhere('id', (int) $orderForm['store_id'])" :label="__('Receiving warehouse')" />
+            <flux:error name="orderForm.store_id" />
+        </div>
 
         <flux:input type="date" wire:model="orderForm.order_date" :label="__('Order Date') . ' *'" />
         <flux:input type="date" wire:model="orderForm.expected_delivery_date" :label="__('Expected Delivery Date')" />

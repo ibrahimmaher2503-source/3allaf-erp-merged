@@ -29,17 +29,13 @@
             <p role="alert" class="rounded-xl bg-rose-50 p-3 text-rose-800">{{ $errors->first() ?: $previewError }}</p>
         @endif
 
-        @if($stores->isEmpty())
-            <p class="rounded-xl border border-zinc-200 p-4 dark:border-zinc-700">{{ __('No active inventory stores are available to you.') }}</p>
+        @if(! $store)
+            <x-fixed-warehouse :store="null" />
         @else
             <form method="GET" action="{{ route('inventory.bag-opening') }}" class="grid items-end gap-4 rounded-xl border border-zinc-200 p-4 dark:border-zinc-700 md:grid-cols-2">
                 @if($settings)<input type="hidden" name="settings" value="1">@endif
-                <flux:select id="bag-opening-store" name="store_id" :label="__('Store')" required>
-                    <option value="">{{ __('Select store') }}</option>
-                    @foreach($stores as $candidate)
-                        <option value="{{ $candidate->id }}" @selected($store?->id === $candidate->id)>{{ $name($candidate) }} — {{ $candidate->code }}</option>
-                    @endforeach
-                </flux:select>
+                <input type="hidden" id="bag-opening-store" value="{{ $store->id }}">
+                <x-fixed-warehouse :store="$store" />
                 <x-product-line-lookup name="bag_product_id" :label="__('Bag product')" :value="$bag?->id" :display="$name($bag)" :bag-lookup="$settings ? 'bag_rule' : 'bag_opening'" source-store-selector="#bag-opening-store" required />
                 @unless($settings)
                     <flux:input type="number" dir="ltr" name="bag_count" :label="__('Number of bags')" min="1" max="999999" step="1" :value="$bagCount" required />

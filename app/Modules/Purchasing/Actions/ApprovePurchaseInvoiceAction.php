@@ -7,9 +7,7 @@ namespace App\Modules\Purchasing\Actions;
 use App\Models\User;
 use App\Modules\Catalog\Models\Product;
 use App\Modules\Catalog\Models\Supplier;
-use App\Modules\Inventory\Actions\AllocateStockTransferNumberAction;
 use App\Modules\Inventory\Actions\PostInventoryMovement;
-use App\Modules\Inventory\Models\StockTransfer;
 use App\Modules\Platform\Actions\ApprovalRecordTransition;
 use App\Modules\Platform\Actions\ApproveRequest;
 use App\Modules\Platform\Actions\RecordAuditEvent;
@@ -72,6 +70,10 @@ final class ApprovePurchaseInvoiceAction
             }
             $receivingStore = Store::query()->visibleTo($actor)->where('status', 'active')->lockForUpdate()->findOrFail($invoice->store_id);
 
+            if ($invoice->distributions()->where('quantity', '>', 0)->exists()) {
+                throw new InvalidArgumentException(__('Clear the saved distribution before posting. New stock transfers are disabled.'));
+            }
+
             $before = $invoice->only(['invoice_number', 'status', 'total_amount', 'lock_version']);
             $approvalQuery = ApprovalRecord::query()
                 ->where('source_type', 'purchase_invoices')
@@ -96,7 +98,6 @@ final class ApprovePurchaseInvoiceAction
                     $this->updateProductCard($invoice, $line, $actorId);
                 }
             }
-            $this->createDestinationTransfers($invoice, $actorId);
             $this->updatePurchaseOrderState($invoice);
 
             $invoice->update([
@@ -164,48 +165,6 @@ final class ApprovePurchaseInvoiceAction
         }
 
         $this->validatePurchaseOrderRules($invoice);
-    }
-
-    private function createDestinationTransfers(PurchaseInvoice $invoice, int $actorId): void
-    {
-        $poster = app(PostInventoryMovement::class);
-        foreach ($invoice->distributions->groupBy('destination_store_id') as $destinationId => $allocations) {
-            $transfer = StockTransfer::query()->where('purchase_invoice_id', $invoice->id)->where('destination_store_id', $destinationId)->lockForUpdate()->first();
-            if ($transfer !== null) {
-                if ($transfer->status !== 'in_transit') {
-                    throw new InvalidArgumentException(__('The linked destination transfer is not in the expected state.'));
-                }
-
-                continue;
-            }
-            $transfer = StockTransfer::query()->create([
-                'purchase_invoice_id' => $invoice->id,
-                'transfer_number' => app(AllocateStockTransferNumberAction::class)->execute($invoice->store),
-                'source_store_id' => $invoice->store_id,
-                'destination_store_id' => (int) $destinationId,
-                'status' => 'approved',
-                'reason_code' => 'purchase_distribution',
-                'requested_by' => $actorId,
-                'approved_by' => $actorId,
-                'approved_at' => now(),
-                'idempotency_key' => 'purchase-distribution:'.$invoice->id.':destination:'.$destinationId,
-                'notes' => __('Automatically created from approved purchase invoice :invoice.', ['invoice' => $invoice->invoice_number ?: $invoice->id]),
-            ]);
-            foreach ($allocations as $allocation) {
-                $line = $invoice->lines->firstWhere('id', $allocation->purchase_invoice_line_id);
-                if (! $line) {
-                    throw new InvalidArgumentException(__('The distribution contains a line outside this invoice.'));
-                }
-                $unitCost = (string) ($line->inventory_unit_cost ?? $this->divide($line->subtotal, $line->quantity, 6));
-                $transferLine = $transfer->lines()->create(['product_id' => $line->product_id, 'quantity_requested' => $allocation->quantity, 'quantity_dispatched' => 0, 'quantity_received' => 0, 'unit_cost' => $unitCost]);
-                $quantity = $this->decimal($allocation->quantity);
-                $poster->execute($line->product_id, $invoice->store_id, '-'.$quantity, 'transfer_dispatch', $unitCost, 'PURCHASE-TRANSFER-DISPATCH:'.$transfer->id.':'.$transferLine->id, StockTransfer::class, $transfer->id, $transferLine->id);
-                $poster->adjustInTransit($line->product_id, (int) $destinationId, $quantity);
-                $transferLine->mutateApprovedParentLine(['quantity_dispatched' => $quantity]);
-            }
-            $transfer->mutateApprovedDocument(['status' => 'in_transit', 'dispatched_by' => $actorId, 'dispatched_at' => now(), 'lock_version' => $transfer->lock_version + 1]);
-            app(RecordAuditEvent::class)->execute('inventory', 'dispatch_purchase_distribution_transfer', $transfer, ['status' => 'approved'], $transfer->only(['status', 'dispatched_by', 'dispatched_at', 'lock_version']), storeId: $invoice->store_id, metadata: ['purchase_invoice_id' => $invoice->id, 'destination_store_id' => (int) $destinationId]);
-        }
     }
 
     private function updateProductCard(PurchaseInvoice $invoice, PurchaseInvoiceLine $line, int $actorId): void

@@ -18,7 +18,6 @@ use App\Modules\Purchasing\Models\PurchaseOrder;
 use App\Modules\Purchasing\Queries\PurchasingDashboard;
 use App\Modules\Purchasing\Queries\SupplierProductPrice;
 use App\Modules\Purchasing\Services\PurchaseOrderCalculator;
-use App\Modules\Purchasing\Support\DefaultReceivingWarehouse;
 use Flux\Flux;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Facades\Gate;
@@ -156,14 +155,8 @@ new #[Title('Purchase Orders')] class extends Component
         $this->supplierProductsOnly = true;
 
         $actor = auth()->user();
-        $workContext = app(\App\Modules\Platform\Support\WorkContext::class);
-        $contextStore = $workContext->selected($actor);
-        $contextBranch = $workContext->branch($actor);
-        $branchId = $contextStore?->branch_id ?? $contextBranch?->id;
-        $companyId = $contextStore?->company_id ?? $contextBranch?->company_id;
-        $warehouse = app(DefaultReceivingWarehouse::class)->resolve($actor, $companyId, $branchId, requiresBranch: true);
-
-        $this->orderForm['branch_id'] = (string) ($branchId ?? $warehouse?->branch_id ?? '');
+        $warehouse = app(DefaultOperatingContext::class)->configuredWarehouse($actor, requiresBranch: true);
+        $this->orderForm['branch_id'] = (string) ($warehouse?->branch_id ?? '');
         $this->orderForm['store_id'] = (string) ($warehouse?->id ?? '');
     }
 
@@ -303,18 +296,6 @@ new #[Title('Purchase Orders')] class extends Component
         }
     }
 
-    public function updatedOrderFormBranchId(): void
-    {
-        $actor = auth()->user();
-        $branch = $actor && filled($this->orderForm['branch_id'])
-            ? Branch::query()->visibleTo($actor)->find((int) $this->orderForm['branch_id'])
-            : null;
-        $warehouse = $actor && $branch
-            ? app(DefaultReceivingWarehouse::class)->resolve($actor, (int) $branch->company_id, (int) $branch->id)
-            : null;
-        $this->orderForm['store_id'] = $warehouse ? (string) $warehouse->id : '';
-    }
-
     public function addLine(): void
     {
         if (! filled($this->orderForm['supplier_id'])) {
@@ -428,6 +409,22 @@ new #[Title('Purchase Orders')] class extends Component
     public function saveOrder(): void
     {
         Gate::authorize($this->editingOrderId ? 'purchase_orders.edit' : 'purchase_orders.create');
+
+        $actor = auth()->user();
+        abort_unless($actor instanceof \App\Models\User, 403);
+        if ($this->editingOrderId === null) {
+            $warehouse = app(DefaultOperatingContext::class)->requireConfiguredWarehouse($actor, 'orderForm.store_id', requiresBranch: true);
+            if ((string) $warehouse->id !== $this->orderForm['store_id']) {
+                $this->orderForm['store_id'] = (string) $warehouse->id;
+                $this->orderForm['branch_id'] = (string) $warehouse->branch_id;
+                throw \Illuminate\Validation\ValidationException::withMessages(['orderForm.store_id' => __('The default warehouse changed. Review the form and submit it again.')]);
+            }
+            $this->orderForm['branch_id'] = (string) $warehouse->branch_id;
+        } else {
+            $draft = PurchaseOrder::query()->whereIn('store_id', Store::query()->visibleTo($actor)->select('id'))->findOrFail($this->editingOrderId);
+            $this->orderForm['store_id'] = (string) $draft->store_id;
+            $this->orderForm['branch_id'] = (string) $draft->branch_id;
+        }
 
         $this->validate([
             'orderForm.supplier_id' => 'required|exists:suppliers,id',
@@ -910,17 +907,8 @@ new #[Title('Purchase Orders')] class extends Component
                     @endforeach
                 </flux:select>
 
-                @if($stores->count() === 1)
-                    <input type="hidden" wire:model="orderForm.store_id" />
-                    <div><span class="text-xs font-semibold text-text-muted">{{ __('Receiving Store / Warehouse') }}</span><strong class="mt-1 flex h-10 items-center rounded-lg bg-surface-muted px-3 text-sm">{{ str_starts_with(app()->getLocale(), 'ar') ? $stores->first()->name_ar : $stores->first()->name_en }}</strong></div>
-                @else
-                    <flux:select wire:model="orderForm.store_id" :label="__('Receiving Store / Warehouse')">
-                        <option value="">{{ __('Select Store') }}</option>
-                        @foreach ($stores as $st)
-                            <option value="{{ $st->id }}">{{ str_starts_with(app()->getLocale(), 'ar') ? $st->name_ar : $st->name_en }} ({{ $st->code }})</option>
-                        @endforeach
-                    </flux:select>
-                @endif
+                <x-fixed-warehouse :store="$stores->firstWhere('id', (int) $orderForm['store_id'])" :label="__('Receiving warehouse')" />
+                <flux:error name="orderForm.store_id" />
 
                 <flux:input type="date" wire:model="orderForm.order_date" :label="__('Order Date') . ' *'" />
                 <flux:input type="date" wire:model="orderForm.expected_delivery_date" :label="__('Expected Delivery Date')" />

@@ -37,6 +37,7 @@ use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\ValidationException;
+use InvalidArgumentException;
 use Livewire\Livewire;
 use OpenSpout\Common\Entity\Row;
 use OpenSpout\Writer\XLSX\Writer;
@@ -222,33 +223,39 @@ final class PurchaseApprovalReceivingTest extends TestCase
         $this->get(route('purchasing.invoices.print', $invoice))->assertOk()->assertSee('Original quantity')->assertSee('Accepted quantity');
     }
 
-    public function test_partial_optional_distribution_and_blank_cells_preserve_receiving_stock(): void
+    public function test_purchase_posts_all_stock_to_the_receiving_warehouse_without_a_transfer(): void
     {
         $invoice = $this->submit($this->draft('10'));
-        $line = $invoice->lines->first();
-        $blankStore = Store::factory()->create(['company_id' => $this->fixture['company']->id, 'branch_id' => $this->fixture['branch']->id, 'type' => 'warehouse']);
-        $invoice = app(SavePurchaseDistributionAction::class)->execute($invoice->id, [$line->id => [$this->fixture['store']->id => '3', $blankStore->id => '']], $invoice->lock_version);
-        self::assertCount(1, $invoice->distributions);
-        self::assertSame('30.000', $invoice->distributions->first()->effective_selling_price);
+        $line = $invoice->lines->firstOrFail();
+        $invoice = app(SavePurchaseDistributionAction::class)->execute($invoice->id, [$line->id => [$this->fixture['store']->id => '']], $invoice->lock_version);
         app(ApprovePurchaseInvoiceAction::class)->execute($invoice->id, $invoice->lock_version);
-        self::assertSame('7.000000', StockBalance::query()->where('store_id', $invoice->store_id)->where('product_id', $this->product->id)->firstOrFail()->on_hand);
-        self::assertSame(1, StockTransfer::query()->count());
-        self::assertSame('3.000000', StockBalance::query()->where('store_id', $this->fixture['store']->id)->firstOrFail()->in_transit);
+        self::assertSame('10.000000', StockBalance::query()->where('store_id', $invoice->store_id)->where('product_id', $this->product->id)->firstOrFail()->on_hand);
+        self::assertSame(0, StockTransfer::query()->count());
         self::assertSame(0, PurchaseInvoiceLine::query()->withShortage()->count());
     }
 
-    public function test_invalid_distribution_is_visible_in_ui_and_rolls_back(): void
+    public function test_existing_distribution_must_be_cleared_before_posting(): void
     {
         $invoice = $this->submit($this->draft('10'));
-        $line = $invoice->lines->first();
-        $component = Livewire::test('purchasing::invoices')->call('openDistribution', $invoice->id)
-            ->set('selectedDestinationIds', [(string) $this->fixture['store']->id])
-            ->set('distributionMatrix', [$line->id => [$this->fixture['store']->id => '11']])
-            ->call('saveDistribution')->assertHasErrors(['distributionMatrix.'.$line->id]);
-        self::assertStringContainsString('Distribution cannot exceed the accepted quantity.', $component->html());
+        $invoice->distributions()->create([
+            'purchase_invoice_line_id' => $invoice->lines->firstOrFail()->id,
+            'destination_store_id' => $this->fixture['store']->id,
+            'quantity' => '3',
+        ]);
+
+        try {
+            app(ApprovePurchaseInvoiceAction::class)->execute($invoice->id, $invoice->lock_version);
+            self::fail('Posting created a new transfer from a legacy distribution.');
+        } catch (InvalidArgumentException $exception) {
+            self::assertStringContainsString('Clear the saved distribution', $exception->getMessage());
+        }
+
+        self::assertSame(0, StockTransfer::query()->count());
+        self::assertSame(1, $invoice->distributions()->count());
+        Livewire::test('purchasing::invoices')->call('openDistribution', $invoice->id)
+            ->assertSee('Clear the saved distribution')
+            ->call('clearDistribution')->assertHasNoErrors();
         self::assertSame(0, $invoice->distributions()->count());
-        self::assertSame($invoice->lock_version, $invoice->fresh()->lock_version);
-        $component->set('distributionMatrix', [$line->id => [$this->fixture['store']->id => '']])->call('saveDistribution')->assertHasNoErrors();
     }
 
     public function test_draft_edit_preserves_original_and_later_approval_preserves_history(): void
@@ -574,7 +581,7 @@ final class PurchaseApprovalReceivingTest extends TestCase
             app(SavePurchaseDistributionAction::class)->execute($invoice->id, [$line->id => [$other->id => '1']], $invoice->lock_version);
             self::fail('Cross-company distribution was accepted.');
         } catch (ValidationException $exception) {
-            self::assertStringContainsString('company and store scope', $exception->getMessage());
+            self::assertArrayHasKey('distribution', $exception->errors());
         }
         self::assertSame('10.000000', $line->fresh()->quantity);
         self::assertSame(0, $invoice->distributions()->count());

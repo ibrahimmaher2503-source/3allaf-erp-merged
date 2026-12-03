@@ -26,8 +26,8 @@ use App\Modules\Customer\Models\CustomerGroup;
 use App\Modules\Inventory\Actions\ImportOpeningInventoryWorkbookAction;
 use App\Modules\Platform\Models\City;
 use App\Modules\Platform\Models\Governorate;
-use App\Modules\Platform\Models\Store;
 use App\Modules\Platform\Support\AuthorizedCompanyContext;
+use App\Modules\Platform\Support\DefaultOperatingContext;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 final class ImportTemplateFactory
@@ -36,7 +36,10 @@ final class ImportTemplateFactory
 
     public function openingInventory(User $actor, mixed $companyId = null): BinaryFileResponse
     {
-        $company = $this->companies->resolve($actor, $companyId);
+        $requestedCompanyId = is_numeric($companyId) ? (int) $companyId : null;
+        $warehouse = app(DefaultOperatingContext::class)->configuredWarehouse($actor, $requestedCompanyId);
+        abort_unless($warehouse, 403, __('The default warehouse is unavailable for this operation.'));
+        $company = $this->companies->resolve($actor, $warehouse->company_id);
         $rows = Product::query()->sellable()->where('product_type', '!=', 'service')->whereNotNull('average_cost')
             ->availableToCompany((int) $company->id)
             ->with([
@@ -47,13 +50,12 @@ final class ImportTemplateFactory
                 $product->item_code, $product->item_code, $product->preferredProductSupplier?->supplier_item_code ?? '', $product->model_number ?? '',
                 $product->barcodes->first()?->barcode ?? '', $product->name_ar, $product->name_en ?? '', '', '', $product->average_cost ?? '0.0000',
             ]);
-        $stores = Store::query()->visibleTo($actor)->where('company_id', $company->id)->where('status', 'active')->whereIn('type', ['warehouse', 'selling'])->with('branch:id,code,name_ar,name_en')->orderBy('code')->get();
 
         return $this->documents->importTemplate('opening-inventory-template.xlsx', 'toyjoy.opening-inventory.v3', ImportOpeningInventoryWorkbookAction::HEADERS, $rows, [
-            ['ar' => 'تحتوي الورقة على أحدث الأصناف الفعالة المؤهلة وقت التنزيل. املأ الموقع والكمية والتكلفة للصفوف المطلوبة، واستخدم موقعاً واحداً في الملف.', 'en' => 'The sheet contains the latest eligible active products. Fill location, quantity, and cost for required rows and use one location per workbook.'],
+            ['ar' => 'تحتوي الورقة على أحدث الأصناف الفعالة المؤهلة وقت التنزيل. املأ الكمية والتكلفة للصفوف المطلوبة. يستخدم الملف المخزن الافتراضي تلقائيًا.', 'en' => 'The sheet contains the latest eligible active products. Fill quantity and cost for required rows. The workbook uses the default warehouse.'],
             ['ar' => 'يمكن البحث بكود الصنف أو المورد أو الموديل أو الباركود؛ أعمدة المرجع مقفلة لمنع الربط الخاطئ.', 'en' => 'Products resolve by internal, supplier, model, or barcode code; locked reference columns prevent incorrect mapping.'],
-            ['ar' => 'استخدم كود مخزن أو منفذ بيع ظاهر في ورقة المواقع المصرح بها.', 'en' => 'Use a warehouse or stock-bearing Sales Outlet code from Authorized Locations.'],
-        ], ['Authorized Locations' => [['location_code', 'branch_code', 'type', 'name_ar', 'name_en'], ...$stores->map(fn (Store $store): array => [$store->code, $store->branch?->code ?? '', $store->type, $store->name_ar, $store->name_en])->all()]], [7, 8, 9], [0, 1, 2, 3, 4, 5, 6], [8 => '0', 9 => '0.0000'], $company->code.' — '.$company->name_ar, [7 => ['sheet' => 'Authorized Locations', 'last_row' => $stores->count() + 1]]);
+            ['ar' => 'اترك كود المخزن فارغًا أو اكتب الكود في ورقة المواقع المصرح بها.', 'en' => 'Leave the location code blank or use the code in Authorized Locations.'],
+        ], ['Authorized Locations' => [['location_code', 'branch_code', 'type', 'name_ar', 'name_en'], [$warehouse->code, $warehouse->branch?->code ?? '', $warehouse->type, $warehouse->name_ar, $warehouse->name_en]]], [8, 9], [0, 1, 2, 3, 4, 5, 6], [8 => '0', 9 => '0.0000'], $company->code.' — '.$company->name_ar);
     }
 
     public function productCards(User $actor, bool $staged = false, mixed $companyId = null): BinaryFileResponse

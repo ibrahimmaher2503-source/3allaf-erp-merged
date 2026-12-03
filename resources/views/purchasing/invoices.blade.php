@@ -23,7 +23,6 @@ use App\Modules\Purchasing\Actions\DeletePurchaseDraftAction;
 use App\Modules\Purchasing\Models\PurchaseInvoice;
 use App\Modules\Purchasing\Queries\SupplierProductPrice;
 use App\Modules\Purchasing\Services\PurchaseInvoiceCalculator;
-use App\Modules\Purchasing\Support\DefaultReceivingWarehouse;
 use App\Modules\Pricing\Services\PriceListResolver;
 use Flux\Flux;
 use Illuminate\Contracts\View\View;
@@ -60,6 +59,7 @@ new #[Title('Purchase Invoices')] class extends Component
 
     public string $supplierFilter = 'all';
 
+    #[\Livewire\Attributes\Locked]
     public string $storeFilter = 'all';
 
     public string $dateFrom = '';
@@ -118,16 +118,14 @@ new #[Title('Purchase Invoices')] class extends Component
         'open_price' => false,
     ];
     public bool $showDistribution = false;
-    public array $selectedDestinationIds = [];
-    public array $distributionMatrix = [];
 
     public function mount(): void
     {
         Gate::authorize('purchase_invoices_supplier_returns.view');
         $actor = Auth::user();
         abort_unless($actor instanceof User, 403);
-        $defaultWarehouse = app(DefaultOperatingContext::class)->warehouse($actor);
-        $this->storeFilter = $defaultWarehouse === null ? 'all' : (string) $defaultWarehouse->id;
+        $defaultWarehouse = app(DefaultOperatingContext::class)->configuredWarehouse($actor);
+        $this->storeFilter = $defaultWarehouse === null || request()->boolean('all_locations') ? 'all' : (string) $defaultWarehouse->id;
         $this->invoiceForm['invoice_date'] = now()->toDateString();
 
         if (request()->boolean('create') && Gate::allows('purchase_invoices.draft')) {
@@ -146,8 +144,6 @@ new #[Title('Purchase Invoices')] class extends Component
     }
 
     public function updatedSupplierFilter(): void { $this->resetPage(); }
-
-    public function updatedStoreFilter(): void { $this->resetPage(); }
 
     public function updatedDateFrom(): void { $this->resetPage(); }
 
@@ -177,17 +173,9 @@ new #[Title('Purchase Invoices')] class extends Component
         $this->pendingSupplierId = '';
         $this->supplierProductsOnly = true;
         $actor = Auth::user();
-        $workContext = app(\App\Modules\Platform\Support\WorkContext::class);
-        $contextStore = $workContext->selected($actor);
-        $contextBranch = $workContext->branch($actor);
-        $companyId = $contextStore?->company_id ?? $contextBranch?->company_id;
-        $branchId = $contextStore?->company_id !== null ? $contextStore->branch_id : $contextBranch?->id;
-        $warehouse = app(DefaultReceivingWarehouse::class)->resolve($actor, $companyId, $branchId);
+        $warehouse = app(DefaultOperatingContext::class)->configuredWarehouse($actor);
         $this->invoiceForm['store_id'] = (string) ($warehouse?->id ?? '');
-        $companyId ??= $warehouse?->company_id;
-        if ($companyId !== null) {
-            $this->invoiceForm['currency_code'] = (string) Company::query()->whereKey($companyId)->value('currency_code');
-        }
+        $this->updatedInvoiceFormStoreId();
         $this->showFormModal = true;
     }
 
@@ -621,6 +609,23 @@ new #[Title('Purchase Invoices')] class extends Component
     {
         Gate::authorize('purchase_invoices.draft');
         $this->resetErrorBag('approval');
+        $actor = Auth::user();
+        abort_unless($actor instanceof User, 403);
+        $visibleStoreIds = Store::query()->visibleTo($actor)->select('id');
+        if ($this->editingInvoiceId !== null) {
+            $draft = PurchaseInvoice::query()->whereIn('store_id', $visibleStoreIds)->findOrFail($this->editingInvoiceId);
+            $this->invoiceForm['store_id'] = (string) $draft->store_id;
+            $this->invoiceForm['purchase_order_id'] = (string) ($draft->purchase_order_id ?? '');
+        } else {
+            $this->invoiceForm['purchase_order_id'] = '';
+            $warehouse = app(DefaultOperatingContext::class)->requireConfiguredWarehouse($actor, 'invoiceForm.store_id');
+            if ((string) $warehouse->id !== $this->invoiceForm['store_id']) {
+                $this->invoiceForm['store_id'] = (string) $warehouse->id;
+                $this->updatedInvoiceFormStoreId();
+                throw \Illuminate\Validation\ValidationException::withMessages(['invoiceForm.store_id' => __('The default warehouse changed. Review the form and submit it again.')]);
+            }
+            $this->updatedInvoiceFormStoreId();
+        }
         $payNow = trim($this->payNowAmount) !== '' && Gate::allows('purchase_invoices.approve');
         if ($payNow) {
             $this->validate([
@@ -690,21 +695,24 @@ new #[Title('Purchase Invoices')] class extends Component
     public function openDistribution(int $id): void
     {
         Gate::authorize('purchase_invoices.distribute');
-        $invoice=PurchaseInvoice::query()->whereIn('store_id', Store::query()->visibleTo(Auth::user())->select('id'))->with(['lines.product','distributions'])->findOrFail($id);
+        $invoice=PurchaseInvoice::query()->whereIn('store_id', Store::query()->visibleTo(Auth::user())->select('id'))->with('distributions')->findOrFail($id);
         $this->editingInvoiceId=$invoice->id; $this->invoiceForm['lock_version']=$invoice->lock_version;
-        $this->selectedDestinationIds=$invoice->distributions->pluck('destination_store_id')->unique()->map(fn($id)=>(string)$id)->values()->all();
-        $this->distributionMatrix=[];
-        foreach($invoice->distributions as $allocation) $this->distributionMatrix[$allocation->purchase_invoice_line_id][$allocation->destination_store_id]=(string)$allocation->quantity;
-        $this->showReceiving=false; $this->showDistribution=true;
+        $this->showReceiving = false;
+        $this->showDistribution = true;
     }
 
-    public function saveDistribution(SavePurchaseDistributionAction $action): void
+    public function clearDistribution(SavePurchaseDistributionAction $action): void
     {
         $this->resetValidation();
-        try { $invoice=$action->execute((int)$this->editingInvoiceId,array_map(fn ($destinations) => array_intersect_key($destinations, array_flip($this->selectedDestinationIds)), $this->distributionMatrix),(int)$this->invoiceForm['lock_version']); $this->invoiceForm['lock_version']=$invoice->lock_version; Flux::toast(__('Optional distribution saved. Remaining stock stays in the receiving store.'),variant:'success'); }
-        catch(\Illuminate\Validation\ValidationException $e){ throw $e; }
-        catch(\InvalidArgumentException $e){ $this->addError('distribution', $e->getMessage()); }
-        catch(Throwable $e){ Flux::toast(\App\Support\UserSafeError::message($e),variant:'danger'); }
+        try {
+            $action->execute((int) $this->editingInvoiceId, [], (int) $this->invoiceForm['lock_version']);
+            $this->showDistribution = false;
+            Flux::toast(__('Optional distribution cleared. Stock will remain in the receiving warehouse.'), variant: 'success');
+        } catch (\Illuminate\Validation\ValidationException $exception) {
+            throw $exception;
+        } catch (\InvalidArgumentException $exception) {
+            $this->addError('distribution', $exception->getMessage());
+        }
     }
 
     public function openReceivingReview(int $id): void
@@ -819,7 +827,6 @@ new #[Title('Purchase Invoices')] class extends Component
         $actor = auth()->user();
         abort_unless($actor instanceof User, 403);
         $visibleStoreIds = Store::query()->visibleTo($actor)->select('id');
-        $contextBranchId = $this->storeFilter === 'all' ? app(\App\Modules\Platform\Support\WorkContext::class)->branchId($actor) : null;
 
         $invoices = PurchaseInvoice::query()
             ->whereIn('store_id', $visibleStoreIds)
@@ -832,7 +839,6 @@ new #[Title('Purchase Invoices')] class extends Component
             ->when($this->statusFilter !== 'all', fn ($query) => $query->where('status', $this->statusFilter))
             ->when($this->supplierFilter !== 'all', fn ($query) => $query->where('supplier_id', (int) $this->supplierFilter))
             ->when($this->storeFilter !== 'all', fn ($query) => $query->where('store_id', (int) $this->storeFilter))
-            ->when($contextBranchId !== null, fn ($query) => $query->whereHas('store', fn ($stores) => $stores->where('branch_id', $contextBranchId)))
             ->when($this->dateFrom !== '', fn ($query) => $query->whereDate('invoice_date', '>=', $this->dateFrom))
             ->when($this->dateTo !== '', fn ($query) => $query->whereDate('invoice_date', '<=', $this->dateTo))
             ->latest()
@@ -844,7 +850,6 @@ new #[Title('Purchase Invoices')] class extends Component
             'invoices' => $invoices,
             'suppliers' => Supplier::query()->where('status', 'active')->orderBy('name_en')->get(),
             'stores' => $stores,
-            'receivingStores' => $stores->where('type', 'warehouse')->values(),
             'productResults' => $this->searchProducts($actor),
             'lineProducts' => Product::query()->with('productUnits.unit')->whereIn('id', collect($this->lineItems)->pluck('product_id')->filter()->map(fn($id)=>(int)$id))->get()->keyBy('id'),
             'categories' => Category::query()->where('status','active')->orderBy('name_en')->get(),
@@ -996,8 +1001,16 @@ new #[Title('Purchase Invoices')] class extends Component
     </flux:callout>
 
     @unless($showFormModal || $showDistribution || $showReceiving)
+    @if($storeFilter !== 'all')
+        <div class="flex items-end justify-between gap-3">
+            <x-fixed-warehouse :store="$stores->firstWhere('id', (int) $storeFilter)" />
+            <flux:button :href="route('purchasing.invoices', ['all_locations' => 1])" variant="subtle" wire:navigate>{{ __('Invoice history across warehouses') }}</flux:button>
+        </div>
+    @elseif(request()->boolean('all_locations'))
+        <flux:button :href="route('purchasing.invoices')" variant="subtle" wire:navigate>{{ __('Default warehouse') }}</flux:button>
+    @endif
     <flux:card id="purchase-invoices-filters" class="scroll-mt-24">
-        <div class="grid gap-3 sm:grid-cols-2 {{ $receivingStores->count() > 1 ? 'xl:grid-cols-6' : 'xl:grid-cols-5' }}">
+        <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
             <div class="min-w-64 flex-1">
                 <flux:label>{{ __('Search') }}</flux:label>
                 <flux:input wire:model.live.debounce.300ms="search" placeholder="{{ __('Invoice number or supplier reference') }}" />
@@ -1016,7 +1029,6 @@ new #[Title('Purchase Invoices')] class extends Component
                 </flux:select>
             </div>
             <flux:select wire:model.live="supplierFilter" :label="__('Supplier')"><flux:select.option value="all">{{ __('All') }}</flux:select.option>@foreach($suppliers as $supplier)<flux:select.option value="{{ $supplier->id }}">{{ str_starts_with(app()->getLocale(), 'ar') ? ($supplier->name_ar ?: '—') : ($supplier->name_en ?: '—') }}</flux:select.option>@endforeach</flux:select>
-            @if($receivingStores->count() > 1)<flux:select wire:model.live="storeFilter" :label="__('Store')"><flux:select.option value="all">{{ __('All') }}</flux:select.option>@foreach($receivingStores as $store)<flux:select.option value="{{ $store->id }}">{{ str_starts_with(app()->getLocale(), 'ar') ? ($store->name_ar ?: '—') : ($store->name_en ?: '—') }}</flux:select.option>@endforeach</flux:select>@endif
             <flux:input wire:model.live="dateFrom" type="date" :label="__('From')" />
             <flux:input wire:model.live="dateTo" type="date" :label="__('To')" />
         </div>
@@ -1096,9 +1108,11 @@ new #[Title('Purchase Invoices')] class extends Component
                                             <flux:menu.item as="button" type="button" icon="trash" class="!text-red-700 dark:!text-red-400" wire:click="deleteDraft({{ $invoice->id }})" wire:confirm="{{ __('Delete this unsubmitted draft?') }}">{{ __('Delete draft') }}</flux:menu.item>
                                         @endcan
                                     @elseif (in_array($invoice->status, ['submitted','awaiting_distribution'], true))
-                                        @can('purchase_invoices.distribute')
-                                            <flux:menu.item as="button" type="button" wire:click="openDistribution({{ $invoice->id }})">{{ __('Optional distribution') }}</flux:menu.item>
-                                        @endcan
+                                        @if($invoice->distributions->isNotEmpty())
+                                            @can('purchase_invoices.distribute')
+                                                <flux:menu.item as="button" type="button" wire:click="openDistribution({{ $invoice->id }})">{{ __('Saved distribution') }}</flux:menu.item>
+                                            @endcan
+                                        @endif
                                         @can('purchase_invoices.approve')
                                             <flux:menu.item as="button" type="button" wire:click="openTransitionModal('reject', {{ $invoice->id }})">{{ __('Reject') }}</flux:menu.item>
                                         @endcan
@@ -1148,12 +1162,10 @@ new #[Title('Purchase Invoices')] class extends Component
                             <flux:select.option value="{{ $supplier->id }}">{{ str_starts_with(app()->getLocale(), 'ar') ? ($supplier->name_ar ?: '—') : ($supplier->name_en ?: '—') }}</flux:select.option>
                         @endforeach
                     </flux:select>
-                    @if($receivingStores->count() === 1)
-                        <input type="hidden" wire:model="invoiceForm.store_id" />
-                        <div><span class="text-xs font-semibold text-text-muted">{{ __('Receiving store') }}</span><strong class="mt-1 flex h-10 items-center rounded-lg bg-surface-muted px-3 text-sm">{{ str_starts_with(app()->getLocale(), 'ar') ? $receivingStores->first()->name_ar : $receivingStores->first()->name_en }}</strong></div>
-                    @else
-                        <flux:select wire:model.live="invoiceForm.store_id" :label="__('Receiving warehouse')" :disabled="filled($invoiceForm['purchase_order_id'])"><flux:select.option value="">{{ __('Select store') }}</flux:select.option>@foreach ($receivingStores as $store)<flux:select.option value="{{ $store->id }}">{{ str_starts_with(app()->getLocale(), 'ar') ? ($store->name_ar ?: '—') : ($store->name_en ?: '—') }}</flux:select.option>@endforeach</flux:select>
-                    @endif
+                    <div>
+                        <x-fixed-warehouse :store="$stores->firstWhere('id', (int) $invoiceForm['store_id'])" :label="__('Receiving warehouse')" />
+                        <flux:error name="invoiceForm.store_id" />
+                    </div>
                     <flux:input wire:model="invoiceForm.invoice_date" type="date" :label="__('Invoice date')" />
                     <flux:input wire:model="invoiceForm.supplier_reference" :label="__('Supplier invoice reference')" />
                     <div><span class="text-xs font-semibold">{{ __('Currency') }}</span><div class="mt-1 flex h-10 items-center rounded-lg bg-zinc-100 px-3 font-mono text-sm dark:bg-zinc-800">{{ $invoiceForm['currency_code'] ?: '—' }}</div></div>
@@ -1283,24 +1295,19 @@ new #[Title('Purchase Invoices')] class extends Component
     @endif
 
     @if($showDistribution && $distributionInvoice)
-        <flux:card class="space-y-5" aria-label="{{ __('Optional distribution') }}">
-            <div class="flex items-center gap-2"><flux:heading size="xl">{{ __('Optional distribution') }}</flux:heading><x-context-help :title="__('Optional distribution')" :label="__('Open contextual help')"><p>{{ __('Leave distribution empty to receive all accepted stock in the invoice receiving store. Allocate quantities only when a transfer to another store is intended.') }}</p></x-context-help></div>
-            <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-                @foreach($stores->where('id','!=',$distributionInvoice->store_id) as $store)
-                    <flux:checkbox wire:key="distribution-destination-{{ $distributionInvoice->id }}-{{ $store->id }}" wire:model.live="selectedDestinationIds" value="{{ $store->id }}" :label="str_starts_with(app()->getLocale(), 'ar') ? ($store->name_ar ?: '—') : ($store->name_en ?: '—')" />
+        <flux:card class="space-y-4">
+            <flux:heading size="xl">{{ __('Saved distribution') }}</flux:heading>
+            <flux:callout variant="warning">{{ __('Clear the saved distribution before posting. New stock transfers are disabled.') }}</flux:callout>
+            <ul class="list-disc ps-5 text-sm">
+                @foreach($distributionInvoice->distributions as $allocation)
+                    <li>{{ \App\Support\HumanName::name($allocation->destination) }} · <bdi>{{ $this->formatQuantity($allocation->quantity) }}</bdi></li>
                 @endforeach
-            </div>
+            </ul>
             <flux:error name="distribution" />
-            @foreach($errors->all() as $message)<p role="alert" class="text-sm text-red-600">{{ $message }}</p>@endforeach
-            <form wire:submit="saveDistribution" class="space-y-4 overflow-x-auto">
-                <table class="min-w-full text-sm"><thead><tr><th class="p-2 text-start">{{__('Product')}}</th><th class="p-2">{{__('Purchased')}}</th>@foreach($stores->whereIn('id',array_map('intval',$selectedDestinationIds)) as $store)<th class="p-2">{{ str_starts_with(app()->getLocale(), 'ar')?$store->name_ar:($store->name_en?:$store->name_ar) }}@if($store->type==='selling')<div class="text-xs text-text-muted">{{__('Effective destination price')}}</div>@endif</th>@endforeach<th class="p-2">{{__('Distributed')}}</th><th class="p-2">{{__('Remaining')}}</th></tr></thead>
-                <tbody>@foreach($distributionInvoice->lines as $line) @php($distributed=collect($distributionMatrix[$line->id]??[])->only(array_map('intval',$selectedDestinationIds))->reduce(fn($t,$q)=>bcadd($t,is_numeric($q)?(string)$q:'0',6),'0'))
-                    <tr wire:key="distribution-line-{{ $distributionInvoice->id }}-{{ $line->id }}" class="border-t"><td class="p-2"><strong>{{ str_starts_with(app()->getLocale(), 'ar')?($line->product->name_ar?:'—'):($line->product->name_en?:'—') }}</strong><div dir="ltr">{{ $line->product->model_number }} · {{ $line->product->item_code }}</div></td><td class="p-2 text-center" dir="ltr">{{ $this->formatQuantity($line->quantity) }}</td>
-                    @foreach($stores->whereIn('id',array_map('intval',$selectedDestinationIds)) as $store)<td wire:key="distribution-cell-{{ $distributionInvoice->id }}-{{ $line->id }}-{{ $store->id }}" class="p-2"><flux:input wire:key="distribution-input-{{ $distributionInvoice->id }}-{{ $line->id }}-{{ $store->id }}" wire:model.live="distributionMatrix.{{ $line->id }}.{{ $store->id }}" type="number" min="0" step="1" aria-label="{{__('Distribution quantity')}}" /><flux:error name="distributionMatrix.{{ $line->id }}.{{ $store->id }}" />@php($saved=$distributionInvoice->distributions->first(fn($d)=>$d->purchase_invoice_line_id===$line->id&&$d->destination_store_id===$store->id))@if($saved?->effective_selling_price)<div class="mt-1 text-center"><x-money :amount="$saved->effective_selling_price" :currency="$distributionInvoice->currency_code" /></div>@endif</td>@endforeach
-                    <td class="p-2 text-center" dir="ltr">{{ $this->formatQuantity($distributed) }}</td><td class="p-2 text-center {{ bccomp(bcsub((string)$line->quantity,$distributed,6),'0',6)!==0?'text-red-600':'text-green-700' }}" dir="ltr">{{ $this->formatQuantity(bcsub((string)$line->quantity,$distributed,6)) }}</td></tr>
-                @endforeach</tbody></table>
-                <div class="flex flex-wrap justify-end gap-2"><flux:button type="button" variant="subtle" wire:click="$set('showDistribution', false)">{{__('Back to invoices')}}</flux:button><flux:button type="submit" variant="primary">{{__('Save distribution')}}</flux:button>@can('purchase_invoices.draft')<flux:button type="button" wire:click="postInvoice({{$distributionInvoice->id}})" wire:loading.attr="disabled" wire:target="postInvoice" wire:confirm="{{ __('Post this invoice to stock and the supplier account now?') }}" variant="primary">{{__('Post invoice')}}</flux:button>@endcan</div>
-            </form>
+            <div class="flex flex-wrap justify-end gap-2">
+                <flux:button type="button" variant="subtle" wire:click="$set('showDistribution', false)">{{ __('Back to invoices') }}</flux:button>
+                <flux:button type="button" wire:click="clearDistribution" wire:confirm="{{ __('Clear the saved distribution?') }}" variant="danger">{{ __('Clear distribution') }}</flux:button>
+            </div>
         </flux:card>
     @endif
 

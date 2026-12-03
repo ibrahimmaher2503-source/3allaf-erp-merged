@@ -5,7 +5,6 @@ use App\Modules\Catalog\Models\Product;
 use App\Modules\Inventory\Actions\SaveOpeningInventoryDraftAction;
 use App\Modules\Inventory\Models\OpeningInventoryDocument;
 use App\Modules\Inventory\Queries\SearchAssignableProducts;
-use App\Modules\Platform\Models\Branch;
 use App\Modules\Platform\Models\Store;
 use App\Modules\Platform\Support\AuthorizedCompanyContext;
 use App\Modules\Platform\Support\DefaultOperatingContext;
@@ -18,7 +17,6 @@ new class extends Component
 {
     public ?int $documentId = null;
     public string $companyId = '';
-    public string $branchId = '';
     public string $storeId = '';
     public string $documentDate = '';
     public string $search = '';
@@ -30,23 +28,25 @@ new class extends Component
     public function mount(?int $documentId = null): void
     {
         Gate::authorize($documentId === null ? 'inventory_stock_card.create' : 'inventory_stock_card.edit');
-        $company = app(AuthorizedCompanyContext::class)->resolve($this->actor());
-        $this->companyId = (string) $company->id;
         $this->documentId = $documentId;
         $this->documentDate = now()->toDateString();
         if ($documentId === null) {
-            $this->branchId = (string) (app(DefaultOperatingContext::class)->branch($this->actor())?->id ?? '');
+            $warehouse = app(DefaultOperatingContext::class)->configuredWarehouse($this->actor());
+            $this->companyId = (string) ($warehouse?->company_id ?? '');
+            $this->storeId = (string) ($warehouse?->id ?? '');
+
             return;
         }
 
-        $document = OpeningInventoryDocument::query()->where('company_id', $company->id)->with('lines')->findOrFail($documentId);
+        $companyIds = app(AuthorizedCompanyContext::class)->companies($this->actor())->pluck('id');
+        $document = OpeningInventoryDocument::query()->whereIn('company_id', $companyIds)->with('lines')->findOrFail($documentId);
+        $this->companyId = (string) $document->company_id;
         abort_unless($document->status === 'draft', 403);
         $this->notes = (string) $document->notes;
         $this->documentDate = $document->document_date?->toDateString() ?? $document->created_at->toDateString();
         $first = $document->lines->first();
         if ($first) {
             $store = Store::query()->visibleTo($this->actor())->findOrFail($first->store_id);
-            $this->branchId = (string) $store->branch_id;
             $this->storeId = (string) $store->id;
         }
         foreach ($document->lines as $line) {
@@ -54,9 +54,6 @@ new class extends Component
             $this->costs[(string) $line->product_id] = (string) $line->unit_cost;
         }
     }
-
-    public function updatedCompanyId(): void { $this->branchId = ''; $this->storeId = ''; }
-    public function updatedBranchId(): void { $this->storeId = ''; }
 
     public function addProduct(int $productId): void
     {
@@ -149,28 +146,40 @@ new class extends Component
 
     public function saveDraft(): void
     {
+        $actor = $this->actor();
+        if ($this->documentId === null) {
+            $store = app(DefaultOperatingContext::class)->requireConfiguredWarehouse($actor, 'storeId');
+            if ((string) $store->id !== $this->storeId) {
+                $this->storeId = (string) $store->id;
+                $this->companyId = (string) $store->company_id;
+                throw \Illuminate\Validation\ValidationException::withMessages(['storeId' => __('The default warehouse changed. Review the form and submit it again.')]);
+            }
+        } else {
+            $company = app(AuthorizedCompanyContext::class)->resolve($actor, $this->companyId);
+            $document = OpeningInventoryDocument::query()->where('company_id', $company->id)->findOrFail($this->documentId);
+            $locationIds = $document->lines()->distinct()->pluck('store_id');
+            abort_unless($locationIds->count() === 1, 422);
+            $store = Store::query()->visibleTo($actor)->findOrFail($locationIds->first());
+        }
+
         $this->validate([
-            'companyId' => ['required', 'integer'], 'branchId' => ['required', 'integer'], 'storeId' => ['required', 'integer'],
             'documentDate' => ['required', 'date_format:Y-m-d'], 'quantities' => ['required', 'array', 'min:1', 'max:500'],
             'quantities.*' => ['required', 'regex:/^\d+$/', 'gt:0'], 'costs.*' => ['required', 'regex:/^\d+(?:\.\d{1,4})?$/'],
             'notes' => ['nullable', 'string', 'max:2000'],
         ]);
-        $store = Store::query()->visibleTo($this->actor())->where('company_id', (int) $this->companyId)->where('branch_id', (int) $this->branchId)->whereKey((int) $this->storeId)->firstOrFail();
         $rows = collect($this->quantities)->map(fn ($quantity, $productId) => ['product_id' => (int) $productId, 'store_id' => $store->id, 'quantity' => $quantity, 'unit_cost' => $this->costs[(string) $productId] ?? null])->values()->all();
-        $document = app(SaveOpeningInventoryDraftAction::class)->execute($rows, $this->documentId, $this->notes ?: null, (int) $this->companyId, $this->documentDate);
+        $document = app(SaveOpeningInventoryDraftAction::class)->execute($rows, $this->documentId, $this->notes ?: null, (int) $store->company_id, $this->documentDate);
         $this->redirectRoute('inventory.opening.show', ['document' => $document->id], navigate: true);
     }
 
     public function render()
     {
         $actor = $this->actor();
-        $companies = app(AuthorizedCompanyContext::class)->companies($actor);
-        $branches = $this->companyId === '' ? collect() : Branch::query()->visibleTo($actor)->where('company_id', (int) $this->companyId)->where('status', 'active')->orderBy('code')->get();
-        $stores = $this->branchId === '' ? collect() : Store::query()->visibleTo($actor)->where('company_id', (int) $this->companyId)->where('branch_id', (int) $this->branchId)->where('status', 'active')->whereIn('type', ['warehouse', 'selling'])->orderBy('code')->get();
+        $warehouse = $this->storeId === '' ? null : Store::query()->visibleTo($actor)->find((int) $this->storeId);
         $term = Str::limit(trim($this->search), 100, '');
         $searchResults = $term === '' ? collect() : app(SearchAssignableProducts::class)->query(['q' => $term, 'status' => 'active'])->limit(8)->get();
         $lineProducts = $this->quantities === [] ? collect() : Product::query()->with(['barcodes', 'preferredProductSupplier'])->whereIn('id', array_map('intval', array_keys($this->quantities)))->orderBy('item_code')->get();
-        return view('inventory.opening-workflow', compact('companies', 'branches', 'stores', 'searchResults', 'lineProducts'));
+        return view('inventory.opening-workflow', compact('warehouse', 'searchResults', 'lineProducts'));
     }
 
     private function actor(): User { $actor = Auth::user(); abort_unless($actor instanceof User, 403); return $actor; }
@@ -178,11 +187,12 @@ new class extends Component
 
 <div class="space-y-4" x-data x-on:opening-focus-quantity.window="requestAnimationFrame(() => document.getElementById('opening-quantity-'+$event.detail.productId)?.focus())">
     <flux:card class="space-y-4">
-        <div class="flex flex-wrap items-start justify-between gap-3"><div class="flex items-center gap-2"><flux:heading>{{ __('Opening inventory header') }}</flux:heading><x-context-help :title="__('Opening inventory header')" :label="__('Open contextual help')"><p>{{ __('The document number is allocated on first save from the branch opening-inventory sequence.') }}</p></x-context-help></div>@if($documentId)<flux:badge color="amber">{{ __('Draft · Resume') }}</flux:badge>@endif</div>
+        <div class="flex flex-wrap items-start justify-between gap-3"><div class="flex items-center gap-2"><flux:heading>{{ __('Opening inventory header') }}</flux:heading><x-context-help :title="__('Opening inventory header')" :label="__('Open contextual help')"><p>{{ __('The document number is allocated on first save for the warehouse.') }}</p></x-context-help></div>@if($documentId)<flux:badge color="amber">{{ __('Draft · Resume') }}</flux:badge>@endif</div>
         <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-            @if($companies->count() > 1)<flux:select wire:model.live="companyId" :label="__('Company')">@foreach($companies as $company)<option value="{{ $company->id }}">{{ $company->code }} · {{ str_starts_with(app()->getLocale(),'ar')?$company->name_ar:$company->name_en }}</option>@endforeach</flux:select>@endif
-            @if($branches->count() > 1)<flux:select wire:model.live="branchId" :label="__('Branch')" required><option value="">{{ __('Select branch') }}</option>@foreach($branches as $branch)<option value="{{ $branch->id }}">{{ $branch->code }} · {{ str_starts_with(app()->getLocale(),'ar')?$branch->name_ar:$branch->name_en }}</option>@endforeach</flux:select>@endif
-            <flux:select wire:model="storeId" :label="str_starts_with(app()->getLocale(),'ar') ? 'موقع المخزون' : 'Stock location'" required><option value="">{{ __('Select location') }}</option>@foreach($stores as $store)<option value="{{ $store->id }}">{{ $store->code }} · {{ str_starts_with(app()->getLocale(),'ar')?$store->name_ar:$store->name_en }}</option>@endforeach</flux:select>
+            <div>
+                <x-fixed-warehouse :store="$warehouse" />
+                <flux:error name="storeId" />
+            </div>
             <flux:input wire:model="documentDate" type="date" :label="__('Document date')" required />
             <flux:input value="{{ $documentId ? __('Allocated') : __('Automatic on save') }}" :label="__('Document number')" disabled />
             <flux:input wire:model="notes" :label="__('Notes (optional)')" class="lg:col-span-2" />

@@ -708,7 +708,7 @@ new #[Title('Store & Inventory Mapping Masters')] class extends Component
                     <flux:checkbox
                         wire:model="storeForm.is_default_warehouse"
                         :label="__('Default warehouse')"
-                        :description="__('Prefill this warehouse on new purchases when it is available in the selected scope.')"
+                        :description="__('Use this warehouse for new warehouse operations. Only one active warehouse can be the default.')"
                     />
                     <flux:error name="storeForm.is_default_warehouse" />
                 </flux:field>

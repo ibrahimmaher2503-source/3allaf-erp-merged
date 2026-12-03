@@ -15,10 +15,10 @@
                     <flux:select.option value="">اختر المورد</flux:select.option>
                     @foreach($suppliers as $supplier)<flux:select.option value="{{ $supplier->id }}">{{ $supplier->name_ar ?: $supplier->name_en }}</flux:select.option>@endforeach
                 </flux:select><flux:error name="selectedSupplierId" /></div>
-                <div><flux:select wire:model.live="selectedStoreId" label="مخزن الإرجاع" required>
-                    <flux:select.option value="">اختر المخزن</flux:select.option>
-                    @foreach($returnStores as $store)<flux:select.option value="{{ $store->id }}">{{ $store->name_ar ?: $store->name_en }}</flux:select.option>@endforeach
-                </flux:select><flux:error name="selectedStoreId" /></div>
+                <div>
+                    <x-fixed-warehouse :store="$returnWarehouse" :label="__('Return warehouse')" />
+                    <flux:error name="selectedStoreId" />
+                </div>
                 <div><flux:select wire:model.live="selectedInvoiceId" label="فاتورة المشتريات (اختياري)" :disabled="$selectedSupplierId === null">
                     <flux:select.option value="">بدون فاتورة شراء</flux:select.option>
                     @foreach($sourceInvoices->where('supplier_id', $selectedSupplierId) as $invoice)<flux:select.option value="{{ $invoice->id }}">{{ $invoice->invoice_number ?: '#'.$invoice->id }}</flux:select.option>@endforeach
@@ -38,7 +38,7 @@
             <x-product-line-lookup wire:model="returnProductEntry" label="المنتج" :supplier-return="true" :supplier-id="$selectedSupplierId" :supplier-only="$selectedSupplierId !== null" :purchase-invoice-id="$selectedInvoiceId" :disabled="$selectedStoreId === null" data-supplier-return-search x-on:product-selected="$wire.selectReturnProduct($event.detail.id)" />
             <flux:error name="returnProductEntry" />
             @if($returnLines === [])
-                <flux:callout variant="info">لم تُضف أصناف بعد. اختر مخزن الإرجاع والمورد أو اختر صنفًا ذا مورد واحد.</flux:callout>
+                <flux:callout variant="info">لم تُضف أصناف بعد. اختر المورد أو اختر صنفًا ذا مورد واحد.</flux:callout>
             @else
                 <div class="space-y-3 md:hidden">
                     @foreach($returnLines as $index => $line)

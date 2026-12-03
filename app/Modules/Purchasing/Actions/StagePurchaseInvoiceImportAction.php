@@ -13,6 +13,7 @@ use App\Modules\Platform\Actions\RecordAuditEvent;
 use App\Modules\Platform\Data\AttachmentSourceReference;
 use App\Modules\Platform\Models\Attachment;
 use App\Modules\Platform\Models\Store;
+use App\Modules\Platform\Support\DefaultOperatingContext;
 use App\Modules\Purchasing\Models\PurchaseInvoiceImportBatch;
 use App\Modules\Purchasing\Models\PurchaseInvoiceImportRow;
 use Illuminate\Support\Facades\Auth;
@@ -39,6 +40,7 @@ final class StagePurchaseInvoiceImportAction
         Gate::authorize('purchase_invoices_supplier_returns.create');
         $actor = Auth::user();
         abort_unless($actor instanceof User, 403);
+        $warehouse = app(DefaultOperatingContext::class)->requireConfiguredWarehouse($actor, 'file');
         $actorId = (int) $actor->getAuthIdentifier();
         abort_unless($userId === $actorId, 403);
 
@@ -81,7 +83,6 @@ final class StagePurchaseInvoiceImportAction
             $rows = [];
             $seenReferences = [];
             $suppliers = Supplier::query()->where('status', 'active')->pluck('id', 'code')->mapWithKeys(fn ($id, $code) => [strtoupper($code) => $id])->all();
-            $stores = Store::query()->visibleTo($actor)->where('status', 'active')->pluck('id', 'code')->mapWithKeys(fn ($id, $code) => [strtoupper($code) => $id])->all();
             $products = Product::query()->sellable()->pluck('id', 'item_code')->mapWithKeys(fn ($id, $code) => [strtoupper($code) => $id])->all();
             $barcodes = Barcode::query()->active()->pluck('product_id', 'barcode')->mapWithKeys(fn ($id, $code) => [(string) $code => $id])->all();
 
@@ -111,7 +112,7 @@ final class StagePurchaseInvoiceImportAction
                         }
                     }
                     $errors = $this->formulaErrors($cells);
-                    $mapped = $this->mapRow($raw, $suppliers, $stores, $products, $barcodes, $seenReferences, $errors);
+                    $mapped = $this->mapRow($raw, $suppliers, $warehouse, $products, $barcodes, $seenReferences, $errors);
                     $rows[] = new PurchaseInvoiceImportRow([
                         'purchase_invoice_import_batch_id' => $batch->id,
                         'row_number' => $rowNumber,
@@ -175,7 +176,7 @@ final class StagePurchaseInvoiceImportAction
         abort_unless($actor instanceof User, 403);
         $actorId = (int) $actor->getAuthIdentifier();
 
-        return DB::transaction(function () use ($actorId, $batch, $saveAction): PurchaseInvoiceImportBatch {
+        return DB::transaction(function () use ($actor, $actorId, $batch, $saveAction): PurchaseInvoiceImportBatch {
             $batch = PurchaseInvoiceImportBatch::query()
                 ->where('created_by', $actorId)
                 ->lockForUpdate()
@@ -184,9 +185,13 @@ final class StagePurchaseInvoiceImportAction
                 throw new InvalidArgumentException(__('Only a ready import with no rejected rows can create drafts.'));
             }
 
+            $warehouse = app(DefaultOperatingContext::class)->requireConfiguredWarehouse($actor, 'import');
             $groups = [];
             foreach ($batch->rows()->where('status', 'valid')->lockForUpdate()->get() as $row) {
                 $data = $row->mapped_data ?? [];
+                if ((int) ($data['store_id'] ?? 0) !== $warehouse->id) {
+                    throw new InvalidArgumentException(__('The default warehouse changed. Stage the file again before creating drafts.'));
+                }
                 $key = implode('|', [(string) $data['supplier_id'], (string) $data['supplier_reference'], (string) $data['store_id'], (string) $data['invoice_date']]);
                 $groups[$key]['data'] = $data;
                 $groups[$key]['lines'][] = $data;
@@ -253,14 +258,13 @@ final class StagePurchaseInvoiceImportAction
     /**
      * @param  array<string, mixed>  $raw
      * @param  array<string, int>  $suppliers
-     * @param  array<string, int>  $stores
      * @param  array<string, int>  $products
      * @param  array<string, int>  $barcodes
      * @param  array<string, bool>  $seenReferences
      * @param  array<int, string>  $errors
      * @return array<string, int|string|null>
      */
-    private function mapRow(array $raw, array $suppliers, array $stores, array $products, array $barcodes, array &$seenReferences, array &$errors): array
+    private function mapRow(array $raw, array $suppliers, Store $warehouse, array $products, array $barcodes, array &$seenReferences, array &$errors): array
     {
         $supplierCode = strtoupper(trim((string) ($raw['supplier_code'] ?? '')));
         $storeCode = strtoupper(trim((string) ($raw['receiving_store_code'] ?? '')));
@@ -269,7 +273,7 @@ final class StagePurchaseInvoiceImportAction
         $reference = trim((string) ($raw['supplier_invoice_number'] ?? ''));
         $productId = $itemCode !== '' ? ($products[$itemCode] ?? null) : ($barcodes[$barcode] ?? null);
         $supplierId = $suppliers[$supplierCode] ?? null;
-        $storeId = $stores[$storeCode] ?? null;
+        $storeId = in_array($storeCode, ['', strtoupper($warehouse->code)], true) ? $warehouse->id : null;
 
         if ($supplierId === null) {
             $errors[] = (string) __('Supplier code is missing or inactive.');
@@ -284,7 +288,7 @@ final class StagePurchaseInvoiceImportAction
             $seenReferences[$supplierCode.'|'.$reference] = true;
         }
         if ($storeId === null) {
-            $errors[] = (string) __('Receiving store code is missing or inactive.');
+            $errors[] = (string) __('Use the configured default warehouse code.');
         }
         if ($productId === null) {
             $errors[] = (string) __('Item code or barcode is missing or unknown.');

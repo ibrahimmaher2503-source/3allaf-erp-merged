@@ -13,7 +13,6 @@ use App\Modules\Inventory\Actions\ApproveStockTransferAction;
 use App\Modules\Inventory\Actions\AssertInventoryStoreScope;
 use App\Modules\Inventory\Actions\CancelStockCountSessionAction;
 use App\Modules\Inventory\Actions\CompleteStockCountLineAction;
-use App\Modules\Inventory\Actions\CreateStockTransferDraftAction;
 use App\Modules\Inventory\Actions\ImportStockCountWorkbookAction;
 use App\Modules\Inventory\Actions\OpenStockCountSessionAction;
 use App\Modules\Inventory\Actions\ReceiveStockTransferAction;
@@ -46,7 +45,7 @@ use App\Modules\Inventory\Support\StockMovementSourceReferences;
 use App\Modules\Platform\Actions\RecordAuditEvent;
 use App\Modules\Platform\Models\ApprovalRecord;
 use App\Modules\Platform\Models\Store;
-use App\Modules\Platform\Support\WorkContext;
+use App\Modules\Platform\Support\DefaultOperatingContext;
 use App\Modules\Pricing\Services\BarcodeDocumentSource;
 use App\Modules\Pricing\Services\BarcodeSellingPriceResolver;
 use App\Modules\Pricing\Services\EffectivePriceResolver;
@@ -68,10 +67,12 @@ $renderInventory = static function (?int $productId = null, ?string $focus = nul
     Gate::authorize($focus === 'count-create' ? 'stock_counts.create' : (str_starts_with((string) $focus, 'count') ? 'stock_counts.view' : (str_starts_with((string) $focus, 'transfer') ? 'transfers.view' : 'inventory_stock_card.view')));
     $user = Auth::user();
     abort_unless($user instanceof User, 403);
+    $defaultWarehouse = app(DefaultOperatingContext::class)->configuredWarehouse($user);
     $visibleStores = Store::query()->with('branch')->visibleTo($user)->orderBy('branch_id')->orderBy('name_ar')->orderBy('code')->limit(200)->get();
     $visibleStoreIds = $visibleStores->modelKeys();
     $search = trim((string) request()->query('q', ''));
-    $filterStoreId = request()->has('store_id') ? (request()->integer('store_id') ?: null) : ($focus === 'balances' ? null : app(WorkContext::class)->id($user));
+    $showAllHistory = request()->has('store_id') && ! request()->filled('store_id');
+    $filterStoreId = $showAllHistory ? null : (request()->integer('store_id') ?: $defaultWarehouse?->id);
     if ($filterStoreId !== null && ! in_array($filterStoreId, $visibleStoreIds, true)) {
         abort(403);
     }
@@ -94,6 +95,9 @@ $renderInventory = static function (?int $productId = null, ?string $focus = nul
     if ($filterStoreId !== null) {
         $balancesQuery->where('store_id', $filterStoreId);
         $movementsQuery->where('store_id', $filterStoreId);
+    } elseif (! $showAllHistory) {
+        $balancesQuery->whereRaw('1 = 0');
+        $movementsQuery->whereRaw('1 = 0');
     }
     if ($search !== '') {
         $like = '%'.addcslashes($search, '%_\\').'%';
@@ -126,8 +130,8 @@ $renderInventory = static function (?int $productId = null, ?string $focus = nul
         'negative' => $balancesQuery->whereRaw('(stock_balances.on_hand - stock_balances.reserved) < 0'),
         default => null,
     };
-    $scopedBalances = StockBalance::query()->whereIn('store_id', $visibleStoreIds);
-    $scopedMovements = StockMovement::query()->whereIn('store_id', $visibleStoreIds);
+    $scopedBalances = StockBalance::query()->where('store_id', $defaultWarehouse?->id);
+    $scopedMovements = StockMovement::query()->where('store_id', $defaultWarehouse?->id);
     $productOverview = $focus === null ? Product::query()->selectRaw("SUM(CASE WHEN status = 'active' AND parent_product_id IS NULL THEN 1 ELSE 0 END) AS active_products, SUM(CASE WHEN status = 'active' AND parent_product_id IS NOT NULL THEN 1 ELSE 0 END) AS active_variants, SUM(CASE WHEN status = 'active' AND (category_id IS NULL OR unit_of_measure IS NULL OR unit_of_measure = '') THEN 1 ELSE 0 END) AS missing_catalog_data")->first() : null;
     $balanceOverview = $focus === null ? (clone $scopedBalances)->selectRaw('COUNT(DISTINCT product_id) AS visible_products, COALESCE(SUM(on_hand), 0) AS stock_on_hand, COALESCE(SUM(total_value), 0) AS inventory_value, SUM(CASE WHEN (on_hand - reserved) > 0 AND (on_hand - reserved) <= COALESCE((SELECT reorder_threshold FROM products WHERE products.id = stock_balances.product_id), 0) THEN 1 ELSE 0 END) AS low_stock, SUM(CASE WHEN (on_hand - reserved) = 0 THEN 1 ELSE 0 END) AS out_of_stock, SUM(CASE WHEN (on_hand - reserved) < 0 THEN 1 ELSE 0 END) AS negative_stock')->first() : null;
     $inventoryOverview = $focus === null ? [
@@ -224,7 +228,7 @@ $renderInventory = static function (?int $productId = null, ?string $focus = nul
             ->first()
         : null;
 
-    return view('inventory/index', compact('balances', 'movements', 'transfers', 'transferApprovals', 'adjustments', 'counts', 'inventorySummary', 'focus', 'transfer', 'adjustment', 'count', 'countReviewTotals', 'visibleStores', 'visibleStoreIds', 'products', 'countAssignees', 'countManagers', 'countTeamEligibility', 'countCategories', 'countSuppliers', 'search', 'filterStoreId', 'movementType', 'stockState', 'includeZero', 'inventoryOverview', 'canViewCost', 'movementReferences'));
+    return view('inventory/index', compact('balances', 'movements', 'transfers', 'transferApprovals', 'adjustments', 'counts', 'inventorySummary', 'focus', 'transfer', 'adjustment', 'count', 'countReviewTotals', 'defaultWarehouse', 'visibleStores', 'visibleStoreIds', 'products', 'countAssignees', 'countManagers', 'countTeamEligibility', 'countCategories', 'countSuppliers', 'search', 'filterStoreId', 'movementType', 'stockState', 'includeZero', 'inventoryOverview', 'canViewCost', 'movementReferences'));
 };
 
 $deriveTransferLines = static function (array $lines): array {
@@ -273,7 +277,8 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
         $user = Auth::user();
         abort_unless($user instanceof User, 403);
         $visibleStoreIds = Store::query()->visibleTo($user)->pluck('id')->all();
-        $storeId = request()->integer('store_id') ?: null;
+        $storeId = request()->integer('store_id')
+            ?: app(DefaultOperatingContext::class)->requireConfiguredWarehouse($user)->id;
         if ($storeId !== null && ! in_array($storeId, $visibleStoreIds, true)) {
             abort(403);
         }
@@ -336,7 +341,7 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
 
         return response()->json(['invoice_id' => $invoice->id, 'invoice_store_id' => (int) $invoice->store_id, 'invoice_store' => HumanName::name($invoice->store), 'source_store_id' => $sourceStoreId, 'warehouse_mismatch' => $mismatch, 'message' => $mismatch ? __('فاتورة الشراء تتبع مخزنًا آخر. استخدم مخزن الفاتورة كمصدر صراحةً لتحميل المنتجات.') : null, 'lines' => $lines]);
     })->middleware('can:transfers.create')->name('inventory.transfers.purchase-invoice-products');
-    $router->get('inventory/transfers/create', fn () => $renderInventory(null, 'transfer-create'))->middleware('can:transfers.create')->name('inventory.transfers.create');
+    $router->get('inventory/transfers/create', fn () => to_route('inventory.transfers')->with('error', __('New stock transfers are disabled.')))->middleware('can:transfers.create')->name('inventory.transfers.create');
     $router->get('inventory/transfers/{transfer}/edit', function (StockTransfer $transfer) use ($renderInventory) {
         app(AssertInventoryStoreScope::class)->transfer($transfer);
 
@@ -462,25 +467,8 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
         return $renderInventory(null, 'count-reconcile', null, null, $count->load(['store', 'locations.store', 'members.user']));
     })->middleware('can:stock_counts.view')->name('inventory.counts.reconcile-page');
 
-    $router->post('inventory/transfers', function (CreateStockTransferDraftAction $action) use ($deriveTransferLines) {
-        $validated = request()->validate(['source_store_id' => ['required', 'integer', 'exists:stores,id'], 'destination_store_id' => ['nullable', 'integer', 'different:source_store_id', 'exists:stores,id'], 'destination_store_ids' => ['nullable', 'array', 'min:1'], 'destination_store_ids.*' => ['integer', 'exists:stores,id', 'different:source_store_id'], 'reason_code' => ['required', 'string', 'max:100'], 'reason_notes' => ['nullable', 'string', 'max:1000'], 'lines' => ['required', 'array', 'min:1'], 'lines.*.product_id' => ['required', 'integer'], 'lines.*.allocations' => ['nullable', 'array'], 'lines.*.allocations.*' => ['nullable', 'numeric', 'min:0'], 'lock_version' => ['nullable', 'integer'], 'idempotency_key' => ['nullable', 'uuid'], 'invoice_reference' => ['nullable', 'string', 'max:120']]);
-        $validated['lines'] = $deriveTransferLines($validated['lines']);
-        try {
-            $transfer = $action->execute((int) $validated['source_store_id'], (int) $validated['destination_store_id'], $validated['lines'], $validated['reason_code'], $validated['reason_notes'] ?? null, $validated['idempotency_key'] ?? null, $validated['invoice_reference'] ?? null);
-
-            // Owner decision 2026-12-02: approvals removed; saving sends the transfer to its destinations.
-            app(SubmitStockTransferAction::class)->execute($transfer->id);
-
-            return redirect()->route('inventory.transfers')->with('success', __('Transfer sent to its destinations for receiving.'));
-        } catch (AuthorizationException $exception) {
-            throw $exception;
-        } catch (InvalidArgumentException $exception) {
-            return back()->withInput()->with('error', UserSafeError::message($exception));
-        } catch (Throwable $exception) {
-            report($exception);
-
-            return back()->withInput()->with('error', __('Inventory operation failed. Please review the record and try again.'));
-        }
+    $router->post('inventory/transfers', function () {
+        abort(403, __('New stock transfers are disabled.'));
     })->middleware('can:transfers.create')->name('inventory.transfers.store');
 
     $router->post('inventory/transfers/{transfer}', function (StockTransfer $transfer, UpdateStockTransferDraftAction $action) use ($deriveTransferLines) {
@@ -674,8 +662,8 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
     })->whereNumber('adjustment')->middleware('can:inventory_stock_card.view')->name('inventory.adjustments.approve');
 
     $router->post('inventory/documents/{documentType}', function (string $documentType, SaveInventoryAdjustmentAction $action) {
+        $warehouse = app(DefaultOperatingContext::class)->requireConfiguredWarehouse(request()->user());
         $validated = request()->validate([
-            'store_id' => ['required', 'integer'],
             'reason_code' => ['required', 'string', 'max:100'],
             'reason_notes' => ['nullable', 'string', 'max:1000'],
             'allow_negative' => ['nullable', 'boolean'],
@@ -686,7 +674,7 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
         ]);
         try {
             // Owner decision 2026-12-02: approvals removed; saving posts the movement immediately.
-            $document = DB::transaction(fn () => app(ApproveInventoryAdjustmentAction::class)->execute($action->execute([...$validated, 'adjustment_type' => $documentType], $validated['lines'])->id, direct: true));
+            $document = DB::transaction(fn () => app(ApproveInventoryAdjustmentAction::class)->execute($action->execute([...$validated, 'store_id' => $warehouse->id, 'adjustment_type' => $documentType], $validated['lines'])->id, direct: true));
 
             return redirect()->route('inventory.adjustments.edit', $document)->with('success', __('Inventory movement saved and posted.'));
         } catch (AuthorizationException|ValidationException $exception) {
@@ -697,9 +685,10 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
     })->whereIn('documentType', ['entry', 'exit'])->middleware('can:inventory_stock_card.create')->name('inventory.documents.store');
 
     $router->post('inventory/adjustments', function (SaveInventoryAdjustmentAction $action) {
-        $validated = request()->validate(['store_id' => ['required', 'integer'], 'adjustment_type' => ['required', 'in:entry,exit,exchange,adjustment'], 'reason_code' => ['required', 'in:opening_stock,opening_inventory,count_variance,reversal,weight_loss,damage,moisture,scale_variance,entry_error'], 'reason_notes' => ['nullable', 'string', 'max:1000'], 'allow_negative' => ['nullable', 'boolean'], 'lines' => ['required', 'array', 'min:1'], 'lines.*.product_id' => ['required', 'integer'], 'lines.*.quantity_delta' => ['required', 'decimal:0,6', 'not_in:0'], 'lines.*.unit_cost' => ['nullable', 'numeric', 'min:0']]);
+        $warehouse = app(DefaultOperatingContext::class)->requireConfiguredWarehouse(request()->user());
+        $validated = request()->validate(['adjustment_type' => ['required', 'in:entry,exit,exchange,adjustment'], 'reason_code' => ['required', 'in:opening_stock,opening_inventory,count_variance,reversal,weight_loss,damage,moisture,scale_variance,entry_error'], 'reason_notes' => ['nullable', 'string', 'max:1000'], 'allow_negative' => ['nullable', 'boolean'], 'lines' => ['required', 'array', 'min:1'], 'lines.*.product_id' => ['required', 'integer'], 'lines.*.quantity_delta' => ['required', 'decimal:0,6', 'not_in:0'], 'lines.*.unit_cost' => ['nullable', 'numeric', 'min:0']]);
         try {
-            $document = DB::transaction(fn () => app(ApproveInventoryAdjustmentAction::class)->execute($action->execute($validated, $validated['lines'])->id, direct: true));
+            $document = DB::transaction(fn () => app(ApproveInventoryAdjustmentAction::class)->execute($action->execute([...$validated, 'store_id' => $warehouse->id], $validated['lines'])->id, direct: true));
 
             return redirect()->route('inventory.adjustments.edit', $document)->with('success', __('Inventory movement saved and posted.'));
         } catch (AuthorizationException $exception) {
@@ -714,9 +703,9 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
     })->middleware('can:inventory_stock_card.create')->name('inventory.adjustments.store');
 
     $router->post('inventory/adjustments/{adjustment}', function (InventoryAdjustment $adjustment, SaveInventoryAdjustmentAction $action) {
-        $validated = request()->validate(['store_id' => ['required', 'integer'], 'adjustment_type' => ['required', 'in:entry,exit,exchange,adjustment'], 'reason_code' => ['required', 'in:opening_stock,opening_inventory,count_variance,reversal,weight_loss,damage,moisture,scale_variance,entry_error'], 'reason_notes' => ['nullable', 'string', 'max:1000'], 'allow_negative' => ['nullable', 'boolean'], 'lines' => ['required', 'array', 'min:1'], 'lines.*.product_id' => ['required', 'integer'], 'lines.*.quantity_delta' => ['required', 'decimal:0,6', 'not_in:0'], 'lines.*.unit_cost' => ['nullable', 'numeric', 'min:0']]);
+        $validated = request()->validate(['adjustment_type' => ['required', 'in:entry,exit,exchange,adjustment'], 'reason_code' => ['required', 'in:opening_stock,opening_inventory,count_variance,reversal,weight_loss,damage,moisture,scale_variance,entry_error'], 'reason_notes' => ['nullable', 'string', 'max:1000'], 'allow_negative' => ['nullable', 'boolean'], 'lines' => ['required', 'array', 'min:1'], 'lines.*.product_id' => ['required', 'integer'], 'lines.*.quantity_delta' => ['required', 'decimal:0,6', 'not_in:0'], 'lines.*.unit_cost' => ['nullable', 'numeric', 'min:0']]);
         try {
-            $document = DB::transaction(fn () => app(ApproveInventoryAdjustmentAction::class)->execute($action->execute($validated, $validated['lines'], $adjustment->id, $adjustment->lock_version)->id, direct: true));
+            $document = DB::transaction(fn () => app(ApproveInventoryAdjustmentAction::class)->execute($action->execute([...$validated, 'store_id' => $adjustment->store_id], $validated['lines'], $adjustment->id, $adjustment->lock_version)->id, direct: true));
 
             return redirect()->route('inventory.adjustments.edit', $document)->with('success', __('Inventory movement saved and posted.'));
         } catch (AuthorizationException $exception) {
@@ -771,7 +760,9 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
     })->whereNumber('count')->middleware('can:stock_counts.submit')->name('inventory.counts.submit');
 
     $router->post('inventory/counts', function (SaveStockCountAction $action) {
-        $validated = request()->validate(['branch_id' => ['nullable', 'integer', 'exists:branches,id'], 'location_ids' => ['required', 'array', 'min:1'], 'location_ids.*' => ['integer', 'distinct', 'exists:stores,id'], 'member_ids' => ['required', 'array', 'min:1'], 'member_ids.*' => ['integer', 'distinct', 'exists:users,id'], 'manager_id' => ['required', 'integer', 'exists:users,id'], 'count_type' => ['required', 'in:full,partial,random'], 'scope_type' => ['required', 'in:full,category,supplier,partial,random'], 'category_id' => ['nullable', 'integer'], 'supplier_id' => ['nullable', 'integer'], 'execution_method' => ['required', 'in:manual,scan,excel,mobile'], 'notes' => ['nullable', 'string', 'max:1000'], 'assignments' => ['nullable', 'array'], 'assignments.*.store_id' => ['integer'], 'assignments.*.user_id' => ['integer'], 'assignments.*.zone' => ['nullable', 'string', 'max:120']]);
+        $warehouse = app(DefaultOperatingContext::class)->requireConfiguredWarehouse(request()->user(), 'stocktake');
+        $validated = request()->validate(['member_ids' => ['required', 'array', 'min:1'], 'member_ids.*' => ['integer', 'distinct', 'exists:users,id'], 'manager_id' => ['required', 'integer', 'exists:users,id'], 'count_type' => ['required', 'in:full,partial,random'], 'scope_type' => ['required', 'in:full,category,supplier,partial,random'], 'category_id' => ['nullable', 'integer'], 'supplier_id' => ['nullable', 'integer'], 'execution_method' => ['required', 'in:manual,scan,excel,mobile'], 'notes' => ['nullable', 'string', 'max:1000'], 'assignments' => ['nullable', 'array'], 'assignments.*.store_id' => ['integer', 'in:'.$warehouse->id], 'assignments.*.user_id' => ['integer'], 'assignments.*.zone' => ['nullable', 'string', 'max:120']]);
+        $validated['location_ids'] = [$warehouse->id];
         $requestedType = $validated['count_type'];
         $expectedScopes = ['full' => ['full'], 'partial' => ['category', 'supplier'], 'random' => ['random']];
         if (! in_array($validated['scope_type'], $expectedScopes[$requestedType], true) || ($requestedType === 'random' && $validated['execution_method'] === 'excel')) {

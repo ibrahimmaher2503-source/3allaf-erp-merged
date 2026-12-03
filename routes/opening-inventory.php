@@ -14,6 +14,7 @@ use App\Modules\Inventory\Models\StockMovement;
 use App\Modules\Platform\Actions\RecordAuditEvent;
 use App\Modules\Platform\Models\Store;
 use App\Modules\Platform\Support\AuthorizedCompanyContext;
+use App\Modules\Platform\Support\DefaultOperatingContext;
 use App\Support\DataExchange\ImportTemplateFactory;
 use App\Support\DataExchange\MasterDataDocument;
 use Illuminate\Support\Facades\Auth;
@@ -27,7 +28,9 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router): void
         Gate::authorize($document === null ? 'inventory_stock_card.create' : 'inventory_stock_card.view');
         $user = Auth::user();
         abort_unless($user instanceof User, 403);
-        $company = app(AuthorizedCompanyContext::class)->resolve($user, request()->input('company_id'));
+        $context = app(AuthorizedCompanyContext::class);
+        $warehouse = app(DefaultOperatingContext::class)->configuredWarehouse($user);
+        $company = $context->resolve($user, request()->input('company_id', $document?->company_id ?? $warehouse?->company_id));
         if ($document !== null) {
             abort_unless((int) $document->company_id === (int) $company->id, 404);
         }
@@ -58,9 +61,11 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router): void
         return $documents->xlsx('opening-inventory-rejections.xlsx', [__('Original row'), ...ImportOpeningInventoryWorkbookAction::HEADERS, __('Rejection reason')], $rows);
     })->middleware('can:inventory_stock_card.create')->name('inventory.opening.rejections');
     $router->post('inventory/opening', function (SaveOpeningInventoryDraftAction $action) {
+        $warehouse = app(DefaultOperatingContext::class)->requireConfiguredWarehouse(request()->user());
         request()->merge(['lines' => collect(request()->input('lines', []))->filter(fn (array $line): bool => collect($line)->contains(fn ($value): bool => filled($value)))->values()->all()]);
-        $data = request()->validate(['document_date' => ['nullable', 'date_format:Y-m-d'], 'notes' => ['nullable', 'string', 'max:2000'], 'lines' => ['required', 'array', 'min:1', 'max:100000'], 'lines.*.product_id' => ['required', 'integer'], 'lines.*.store_id' => ['required', 'integer'], 'lines.*.quantity' => ['required', 'integer', 'min:1'], 'lines.*.unit_cost' => ['nullable', 'numeric', 'min:0']]);
-        $document = $action->execute($data['lines'], notes: $data['notes'] ?? null, documentDate: $data['document_date'] ?? null);
+        $data = request()->validate(['document_date' => ['nullable', 'date_format:Y-m-d'], 'notes' => ['nullable', 'string', 'max:2000'], 'lines' => ['required', 'array', 'min:1', 'max:100000'], 'lines.*.product_id' => ['required', 'integer'], 'lines.*.quantity' => ['required', 'integer', 'min:1'], 'lines.*.unit_cost' => ['nullable', 'numeric', 'min:0']]);
+        $lines = array_map(fn (array $line) => [...$line, 'store_id' => $warehouse->id], $data['lines']);
+        $document = $action->execute($lines, notes: $data['notes'] ?? null, companyId: $warehouse->company_id, documentDate: $data['document_date'] ?? null);
         return redirect()->route('inventory.opening.show', $document)->with('success', __('Opening inventory draft saved. Review totals before approval.'));
     })->middleware('can:inventory_stock_card.create')->name('inventory.opening.store');
     $router->post('inventory/opening/{document}/approve', function (OpeningInventoryDocument $document, ApproveOpeningInventoryAction $action) { $action->execute($document->id); return back()->with('success', __('Opening inventory approved and posted once.')); })->whereNumber('document')->middleware('can:inventory_stock_card.create')->name('inventory.opening.approve');

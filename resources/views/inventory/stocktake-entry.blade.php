@@ -34,7 +34,11 @@
                 <button type="button" onclick="document.querySelector('[data-scan-camera]')?.click()" class="{{ $button }} inline-flex min-h-10 items-center border border-zinc-300 dark:border-zinc-700">{{ $t('مسح بالكاميرا', 'Camera scan') }}</button>
                 @if($count->scope_type !== 'random')<form method="POST" action="{{ route('inventory.counts.add-all', $count) }}" class="flex min-w-0 flex-wrap items-end gap-2" data-stocktake-add-all>
                     @csrf
+                    @if($count->locations->count() === 1)
+                    <input type="hidden" name="store_id" value="{{ $count->locations->first()->store_id }}">
+                @else
                     <label class="min-w-0 text-xs font-semibold">{{ $t('المستودع', 'Warehouse') }}<select name="store_id" class="{{ $field }} min-w-32">@foreach($count->locations as $location)<option value="{{ $location->store_id }}">{{ \App\Support\HumanName::name($location->store) }}</option>@endforeach</select></label>
+                @endif
                     <button class="{{ $button }} min-h-10 border border-emerald-700 bg-white text-emerald-800 dark:bg-zinc-900 dark:text-emerald-300">{{ $t('إضافة جميع المنتجات من المستودع', 'Add all warehouse products') }}</button>
                 </form>@endif
             @endcan
@@ -52,7 +56,11 @@
             <form method="POST" action="{{ route('inventory.counts.contribute', $count) }}" data-product-line-editor data-autofocus="false" class="flex min-w-0 flex-wrap items-end gap-2 border-b border-zinc-100 px-4 py-3 dark:border-zinc-800 sm:px-5">@csrf
             <input type="hidden" name="request_id" value="{{ (string) \Illuminate\Support\Str::uuid() }}"><input type="hidden" name="device_id" value="browser-{{ auth()->id() }}">
             <div data-product-line class="grid min-w-0 flex-1 gap-2 sm:grid-cols-2 xl:grid-cols-[minmax(9rem,1fr)_minmax(12rem,2fr)_minmax(7rem,.6fr)_minmax(9rem,1fr)] xl:items-end">
-                <label class="min-w-0 text-xs font-semibold">{{ $t('الموقع الدقيق', 'Exact location') }}<select name="store_id" class="{{ $field }}">@foreach($count->locations as $location)<option value="{{ $location->store_id }}">{{ \App\Support\HumanName::name($location->store) }} — {{ $location->store?->code }}</option>@endforeach</select></label>
+                @if($count->locations->count() === 1)
+                    <input type="hidden" name="store_id" value="{{ $count->locations->first()->store_id }}">
+                @else
+                    <label class="min-w-0 text-xs font-semibold">{{ $t('الموقع الدقيق', 'Exact location') }}<select name="store_id" class="{{ $field }}">@foreach($count->locations as $location)<option value="{{ $location->store_id }}">{{ \App\Support\HumanName::name($location->store) }} — {{ $location->store?->code }}</option>@endforeach</select></label>
+                @endif
                 <div class="min-w-0"><x-product-line-lookup name="lookup" value-field="item_code" :label="$t('المنتج', 'Product')" :required="true" /></div>
                 <label class="text-xs font-semibold">{{ $t('الكمية', 'Quantity') }}<input data-line-quantity name="quantity" type="number" value="{{ old('quantity', '1') }}" min="0" step="any" inputmode="decimal" class="{{ $field }}" required></label>
                 <label class="text-xs font-semibold">{{ $t('طريقة الإدخال', 'Input method') }}<select name="input_method" class="{{ $field }}"><option value="scan">{{ $t('مسح وحدة واحدة', 'Single scan') }}</option><option value="batch">{{ $t('إضافة كمية دفعة', 'Add batch quantity') }}</option><option value="manual">{{ $t('إدخال يدوي', 'Manual entry') }}</option></select></label>
@@ -71,7 +79,11 @@
                     <p class="text-[11px] text-zinc-500 dark:text-zinc-400">{{ $t('عناوين الأعمدة في النموذج:', 'Template column headers:') }} <span dir="ltr" class="inline-block font-mono">product_identifier · actual_quantity</span></p>
                 </div>
                 <form method="POST" action="{{ route('inventory.counts.import', $count) }}" enctype="multipart/form-data" class="grid min-w-0 gap-2 sm:grid-cols-[minmax(9rem,1fr)_minmax(12rem,2fr)_auto] sm:items-end" data-stocktake-import-form>@csrf
+                    @if($count->locations->count() === 1)
+                    <input type="hidden" name="store_id" value="{{ $count->locations->first()->store_id }}">
+                @else
                     <label class="min-w-0 text-xs font-semibold">{{ $t('موقع الجرد', 'Count location') }}<select name="store_id" class="{{ $field }}">@foreach($count->locations as $location)<option value="{{ $location->store_id }}" @selected((string) old('store_id') === (string) $location->store_id)>{{ \App\Support\HumanName::name($location->store) }}</option>@endforeach</select></label>
+                @endif
                     <div class="min-w-0 text-xs font-semibold">
                         <span id="stocktake-import-file-label">{{ $t('ملف Excel أو CSV', 'Excel or CSV file') }}</span>
                         <label class="relative mt-1 flex min-h-10 min-w-0 cursor-pointer items-center gap-2 rounded-lg border border-zinc-300 bg-white px-2 focus-within:ring-2 focus-within:ring-emerald-600 dark:border-zinc-700 dark:bg-zinc-900">
@@ -125,7 +137,11 @@
         <div id="stocktake-scan-controls" data-stocktake-scan data-count-id="{{ $count->id }}" data-user-id="{{ auth()->id() }}" data-endpoint="{{ route('inventory.counts.contribute', $count) }}" data-quantity-endpoint="{{ route('inventory.counts.quantity', $count) }}" class="min-w-0 border-b border-zinc-100 px-4 py-3 dark:border-zinc-800 sm:px-5" aria-label="{{ $t('وضع المسح السريع', 'Quick scan mode') }}">
             <div class="mb-2 flex flex-wrap items-center justify-between gap-2"><h3 class="text-sm font-bold">{{ $t('المسح السريع', 'Quick scan') }}</h3><span data-scan-save-state class="text-xs text-zinc-600" role="status">{{ $t('جاهز للمسح', 'Ready to scan') }}</span></div>
             <div class="grid min-w-0 gap-2 sm:grid-cols-2 xl:grid-cols-[minmax(9rem,.8fr)_minmax(12rem,2fr)_auto_auto] xl:items-end">
-                <label class="min-w-0 text-xs font-semibold">{{ $t('موقع العد', 'Count location') }}<select data-scan-store class="{{ $field }}">@foreach($count->locations as $location)<option value="{{ $location->store_id }}">{{ \App\Support\HumanName::name($location->store) }} — {{ $location->store?->code }}</option>@endforeach</select></label>
+                @if($count->locations->count() === 1)
+                    <input type="hidden" data-scan-store value="{{ $count->locations->first()->store_id }}">
+                @else
+                    <label class="min-w-0 text-xs font-semibold">{{ $t('موقع العد', 'Count location') }}<select data-scan-store class="{{ $field }}">@foreach($count->locations as $location)<option value="{{ $location->store_id }}">{{ \App\Support\HumanName::name($location->store) }} — {{ $location->store?->code }}</option>@endforeach</select></label>
+                @endif
                 <label class="min-w-0 text-xs font-semibold">{{ $t('باركود / رمز المنتج', 'Barcode / product code') }}<input data-scan-input data-scan-target type="text" inputmode="none" autocomplete="off" class="{{ $field }} min-w-0" placeholder="{{ $t('امسح الرمز ثم Enter', 'Scan code then Enter') }}"></label>
                 <button type="button" data-scan-submit class="{{ $button }} min-h-10 bg-emerald-700 text-white">{{ $t('إضافة مسح', 'Add scan') }}</button><button type="button" data-scan-camera class="{{ $button }} min-h-10 border border-emerald-700 text-emerald-800 dark:text-emerald-300">{{ $t('فتح الكاميرا', 'Open camera') }}</button>
             </div>
