@@ -465,3 +465,10 @@
 - Direct integrity audit returned zero violations for balance reconciliation, duplicate/orphan movements, over-released transfers, purchase/sales over-returns, negative balances, invalid conversions, missing cost snapshots, and FLOAT/DOUBLE columns.
 - EXPLAIN used the existing movement cost/product-store-date index for card ranges and an existing product/store/date index for valuation scanning; no new index was added.
 - PHP syntax, route discovery, Blade compilation, and diff hygiene passed. Authenticated Arabic and English browser UAT at port 8139 showed both sidebar links and both reports with expected totals, rows, historical-cost explanation, and drilldown. Mobile/tablet visual acceptance was not performed. No production or release action occurred.
+
+## 2026-12-03 — POS manual add with transport delay (D3)
+
+- Owner authorized the two-product check locally only. Used synthetic items in the dedicated XAMPP MariaDB fixture qa_rajh_pos_stock_feedback_20261203. Both directions of Livewire update transport were delayed by 650 ms.
+- Before the follow-up, the first add hid the product grid and the second button while the response was in flight. The first SKU was recorded correctly. A wrong SKU was not established by the controlled baseline check.
+- After the change, the grid and second button remained visible before the first result. Two different cards were clicked within 632 ms. POS and the stored local draft both contained only QA-RD-1 and QA-RD-2 at quantity 1 each. The displayed unit price stayed 12.00 EGP for both.
+- Cleared both test drafts, restored the original reservation for QA-RD-2 and verified zero diagnostic lines and zero sales. Pint, PHP and JS syntax, both compiled Blade views, Vite build, localization JSON, and git diff checks passed. No automated test suite or production browser check ran.

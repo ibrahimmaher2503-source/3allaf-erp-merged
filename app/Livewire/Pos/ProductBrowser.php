@@ -215,12 +215,19 @@ final class ProductBrowser extends Component
         $this->selectedVariantId = $match?->id;
     }
 
-    public function addProduct(int $productId, PosCartAction $cart): bool
+    public function addProduct(int $productId, PosCartAction $cart, ?string $itemCode = null): bool
     {
-        return $this->addToCart($productId, $cart);
+        Gate::authorize('pos_sales.create');
+        if ($itemCode === null || $itemCode === '') {
+            $this->selectionError = (string) __('Refresh the POS and select the product again.');
+
+            return false;
+        }
+
+        return $this->addToCart($productId, $cart, expectedItemCode: $itemCode);
     }
 
-    private function addToCart(int $productId, PosCartAction $cart, string $quantity = '1'): bool
+    private function addToCart(int $productId, PosCartAction $cart, string $quantity = '1', ?string $expectedItemCode = null): bool
     {
         Gate::authorize('pos_sales.create');
         $this->selectionError = '';
@@ -232,9 +239,11 @@ final class ProductBrowser extends Component
             return false;
         }
         try {
-            $cart->add(request(), $user, $productId, $quantity, expectedOrderUuid: $this->orderUuid);
+            $cart->add(request(), $user, $productId, $quantity, expectedOrderUuid: $this->orderUuid, expectedItemCode: $expectedItemCode);
             $this->dispatch('pos-product-added');
-            $this->dispatch('notify', message: __('Product added to cart.'));
+            $this->dispatch('notify', message: $expectedItemCode === null
+                ? __('Product added to cart.')
+                : __('Product :code added to cart.', ['code' => $expectedItemCode]));
             $this->dispatch('pos-product-search-focus');
             $this->openFamilyId = null;
             $this->selectedVariantId = null;

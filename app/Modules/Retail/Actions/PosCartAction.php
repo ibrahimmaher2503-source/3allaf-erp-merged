@@ -34,13 +34,16 @@ final class PosCartAction
         private readonly ConvertProductQuantity $converter,
     ) {}
 
-    public function add(Request $request, User $user, int $productId, string $quantity, ?int $productUnitId = null, ?string $expectedOrderUuid = null): void
+    public function add(Request $request, User $user, int $productId, string $quantity, ?int $productUnitId = null, ?string $expectedOrderUuid = null, ?string $expectedItemCode = null): void
     {
-        $this->mutate($request, $user, function (PosContext $context) use ($request, $productId, $quantity, $productUnitId): void {
+        $this->mutate($request, $user, function (PosContext $context) use ($request, $productId, $quantity, $productUnitId, $expectedItemCode): void {
             $store = $this->store($context);
             $product = Product::query()->sellable()->with(['parent', 'productUnits.unit'])->find($productId);
             if (! $product?->isSellable()) {
                 throw new InvalidArgumentException(__('Select an active simple product or a fully resolved variation SKU. Product families cannot be added.'));
+            }
+            if ($expectedItemCode !== null && $product->item_code !== $expectedItemCode) {
+                throw new InvalidArgumentException(__('Refresh the POS and select the product again.'));
             }
             $unit = $this->resolveUnit($product, $productUnitId);
             if ($productUnitId !== null && $unit?->id !== $productUnitId) {

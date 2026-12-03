@@ -2065,3 +2065,9 @@ Reviewed d9b5319b in isolated clone on review/merge-fixes. Four local fix commit
 - POS tiles and the cart use the same default sale unit and effective price resolution. Tiles show the corresponding unit and compare one additional selling unit with available base stock. Refund, label, and reporting price calls retain base-unit lookup. No schema, stock posting, payment, or barcode matching rule was changed.
 - Verification: Pint, PHP syntax, Blade cache and both compiled POS views, localization JSON, Vite production build, and diff checks passed. Slow-network browser acceptance remains pending. No database operation, browser-control check, or automated suite ran.
 - Delivery: local branch commit. No push, merge, deployment, or pending UI batch entry for this D3 change.
+
+## 2026-12-03 — Keep the clicked SKU stable on manual add (D3)
+
+- Continued hotfix/pos-slow-connection from a99309ce. Source main baseline is 3891c9d6f1218d7b2cfc08939806785fb734f902. The cashier observed the issue on the hosted site, and the earlier fixes were absent from the remote main and release refs inspected. The exact active production release was not verified.
+- Kept the product grid and cart mounted while Livewire adds are in flight and returned scanner focus without scrolling. Manual card buttons submit their displayed item code and product ID directly to Livewire. The cart action rejects a mismatched code and confirms the accepted code. Pricing, stock posting, barcode matching, and payment rules were unchanged.
+- Before/after local browser check authorized and completed. Refer to the POS manual add entry in .ai/TEST_RESULTS.md for the delayed click timings, saved IDs and cleanup. No migration, automated suite or production operation. No push, merge, deployment, or pending UI batch entry. Local branch commit only.
