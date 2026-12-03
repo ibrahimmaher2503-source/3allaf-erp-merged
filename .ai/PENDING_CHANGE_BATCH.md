@@ -226,3 +226,9 @@ Production access, deployment, backup execution, migration execution, active-sym
 ## 2026-09-13 — Hotfix36 Egyptian Arabic quality-repair batch
 
 - **V0 / release candidate / undeployed:** Integrated the direct-child localization repair onto exact Hotfix35, retaining all 6,115 JSON keys, 244 PHP leaves, unchanged `ar`/`en`, and unchanged functional boundaries. Offline package and fail-closed exact-Hotfix35 operator workflow prepared; no production or operator action executed.
+
+## 2026-12-03 — Arabic inventory approval and reversal messages (V0 / undeployed)
+
+- **Source baseline:** `ed46b133`. **Copy commit:** `c5a12ec5a52cf0e63ba747a732d2887f6599c65c`.
+- **File:** `lang/ar.json`. Reused the complete Arabic text already present in ar-EG for the approval and corrective reversal success messages.
+- **Verification:** Both corrected messages displayed through the isolated bag-opening browser flow. Blade cache compilation, locale parity and diff hygiene passed.

@@ -16,10 +16,10 @@ use InvalidArgumentException;
 
 final class PostInventoryMovement
 {
-    public function execute(int $productId, int $storeId, string $quantity, string $movementType, ?string $unitCost, string $idempotencyKey, ?string $sourceType = null, ?int $sourceId = null, ?int $sourceLineId = null, bool $allowNegative = false, ?int $reversalOfId = null, bool $requireFirstMovement = false, ?int $batchId = null): StockMovement
+    public function execute(int $productId, int $storeId, string $quantity, string $movementType, ?string $unitCost, string $idempotencyKey, ?string $sourceType = null, ?int $sourceId = null, ?int $sourceLineId = null, bool $allowNegative = false, ?int $reversalOfId = null, bool $requireFirstMovement = false, ?int $batchId = null, ?string $transferValue = null): StockMovement
     {
         try {
-            return $this->attempt($productId, $storeId, $quantity, $movementType, $unitCost, $idempotencyKey, $sourceType, $sourceId, $sourceLineId, $allowNegative, $reversalOfId, $requireFirstMovement, $batchId);
+            return $this->attempt($productId, $storeId, $quantity, $movementType, $unitCost, $idempotencyKey, $sourceType, $sourceId, $sourceLineId, $allowNegative, $reversalOfId, $requireFirstMovement, $batchId, $transferValue);
         } catch (UniqueConstraintViolationException $e) {
             if (! str_contains($e->getMessage(), 'idempotency_key')) {
                 throw $e;
@@ -30,19 +30,19 @@ final class PostInventoryMovement
             // lockable). The unique index is the real guard against a
             // duplicate row; this recovers the loser's request as a normal
             // idempotent replay instead of surfacing a raw DB error.
-            return $this->replayExisting($productId, $storeId, $quantity, $movementType, $unitCost, $idempotencyKey, $sourceType, $sourceId, $sourceLineId, $reversalOfId, $batchId);
+            return $this->replayExisting($productId, $storeId, $quantity, $movementType, $unitCost, $idempotencyKey, $sourceType, $sourceId, $sourceLineId, $reversalOfId, $batchId, $transferValue);
         }
     }
 
-    private function attempt(int $productId, int $storeId, string $quantity, string $movementType, ?string $unitCost, string $idempotencyKey, ?string $sourceType, ?int $sourceId, ?int $sourceLineId, bool $allowNegative, ?int $reversalOfId, bool $requireFirstMovement, ?int $batchId): StockMovement
+    private function attempt(int $productId, int $storeId, string $quantity, string $movementType, ?string $unitCost, string $idempotencyKey, ?string $sourceType, ?int $sourceId, ?int $sourceLineId, bool $allowNegative, ?int $reversalOfId, bool $requireFirstMovement, ?int $batchId, ?string $transferValue): StockMovement
     {
-        return DB::transaction(function () use ($productId, $storeId, $quantity, $movementType, $unitCost, $idempotencyKey, $sourceType, $sourceId, $sourceLineId, $allowNegative, $reversalOfId, $requireFirstMovement, $batchId): StockMovement {
+        return DB::transaction(function () use ($productId, $storeId, $quantity, $movementType, $unitCost, $idempotencyKey, $sourceType, $sourceId, $sourceLineId, $allowNegative, $reversalOfId, $requireFirstMovement, $batchId, $transferValue): StockMovement {
             $product = Product::query()->select(['id', 'has_variations', 'parent_product_id', 'fractional_quantity', 'track_batches', 'track_expiry'])->with('baseProductUnit.unit')->findOrFail($productId);
             $quantity = (string) ProductQuantity::normalizeSigned($quantity, decimalPlaces: $this->precision($product));
 
             $existing = StockMovement::query()->where('idempotency_key', $idempotencyKey)->first();
             if ($existing !== null) {
-                return $this->assertReplaySafe($existing, $productId, $storeId, $quantity, $movementType, $unitCost, $sourceType, $sourceId, $sourceLineId, $reversalOfId, $batchId);
+                return $this->assertReplaySafe($existing, $productId, $storeId, $quantity, $movementType, $unitCost, $sourceType, $sourceId, $sourceLineId, $reversalOfId, $batchId, $transferValue);
             }
 
             if (bccomp($quantity, '0', 6) === 0) {
@@ -76,14 +76,27 @@ final class PostInventoryMovement
                 throw new InvalidArgumentException(__('Negative stock is blocked by default. An authorized override with a reason is required.'));
             }
 
-            $cost = $unitCost !== null ? $this->decimal($unitCost) : $this->decimal($balance->average_cost);
             $oldValue = $this->decimal($balance->total_value);
+            $cost = $unitCost !== null ? $this->decimal($unitCost) : $this->decimal($balance->average_cost);
+            if ($transferValue !== null) {
+                $transferValue = $this->decimal($transferValue);
+                if (bccomp($transferValue, '0', 4) < 0 || $unitCost !== null) {
+                    throw new InvalidArgumentException(__('The stock value does not match this conversion movement.'));
+                }
+                if (bccomp($quantity, '0', 6) < 0
+                    && (bccomp($transferValue, $oldValue, 4) > 0
+                        || (bccomp($newOnHand, '0', 6) === 0 && bccomp($transferValue, $oldValue, 4) !== 0))) {
+                    throw new InvalidArgumentException(__('The remaining stock value cannot support this bag opening reversal.'));
+                }
+                $cost = bcdiv($transferValue, ltrim($quantity, '-'), 4);
+            }
+
             $consumedCost = '0.0000';
             if (bccomp($quantity, '0', 6) > 0) {
-                $totalCost = bcmul($quantity, $cost, 4);
+                $totalCost = $transferValue ?? bcmul($quantity, $cost, 4);
                 $newValue = bcadd($oldValue, $totalCost, 4);
             } else {
-                $consumedCost = bcmul(bcsub('0', $quantity, 6), $this->decimal($balance->average_cost), 4);
+                $consumedCost = $transferValue ?? bcmul(bcsub('0', $quantity, 6), $this->decimal($balance->average_cost), 4);
                 $totalCost = bcsub('0', $consumedCost, 4);
                 $newValue = bcsub($oldValue, $consumedCost, 4);
             }
@@ -113,7 +126,7 @@ final class PostInventoryMovement
         });
     }
 
-    private function assertReplaySafe(StockMovement $existing, int $productId, int $storeId, string $quantity, string $movementType, ?string $unitCost, ?string $sourceType, ?int $sourceId, ?int $sourceLineId, ?int $reversalOfId, ?int $batchId): StockMovement
+    private function assertReplaySafe(StockMovement $existing, int $productId, int $storeId, string $quantity, string $movementType, ?string $unitCost, ?string $sourceType, ?int $sourceId, ?int $sourceLineId, ?int $reversalOfId, ?int $batchId, ?string $transferValue): StockMovement
     {
         $normalizedCost = $unitCost !== null ? $this->decimal($unitCost) : null;
         $replaySafe = $existing->product_id === $productId
@@ -122,6 +135,7 @@ final class PostInventoryMovement
             && $existing->movement_type === $movementType
             && bccomp((string) $existing->quantity, $quantity, 6) === 0
             && ($normalizedCost === null || bccomp((string) $existing->unit_cost, $normalizedCost, 4) === 0)
+            && ($transferValue === null || bccomp(ltrim((string) $existing->total_cost, '-'), $this->decimal($transferValue), 4) === 0)
             && $existing->source_type === $sourceType
             && $existing->source_id === $sourceId
             && $existing->source_line_id === $sourceLineId
@@ -134,7 +148,7 @@ final class PostInventoryMovement
         return $existing;
     }
 
-    private function replayExisting(int $productId, int $storeId, string $quantity, string $movementType, ?string $unitCost, string $idempotencyKey, ?string $sourceType, ?int $sourceId, ?int $sourceLineId, ?int $reversalOfId, ?int $batchId): StockMovement
+    private function replayExisting(int $productId, int $storeId, string $quantity, string $movementType, ?string $unitCost, string $idempotencyKey, ?string $sourceType, ?int $sourceId, ?int $sourceLineId, ?int $reversalOfId, ?int $batchId, ?string $transferValue): StockMovement
     {
         $existing = StockMovement::query()->where('idempotency_key', $idempotencyKey)->first();
         if ($existing === null) {
@@ -144,7 +158,7 @@ final class PostInventoryMovement
             throw new InvalidArgumentException(__('This idempotency key was already used with a different request payload.'));
         }
 
-        return $this->assertReplaySafe($existing, $productId, $storeId, (string) ProductQuantity::normalizeSigned($quantity, decimalPlaces: 6), $movementType, $unitCost, $sourceType, $sourceId, $sourceLineId, $reversalOfId, $batchId);
+        return $this->assertReplaySafe($existing, $productId, $storeId, (string) ProductQuantity::normalizeSigned($quantity, decimalPlaces: 6), $movementType, $unitCost, $sourceType, $sourceId, $sourceLineId, $reversalOfId, $batchId, $transferValue);
     }
 
     public function adjustInTransit(int $productId, int $storeId, string $quantity): void

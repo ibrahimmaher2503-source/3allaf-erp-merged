@@ -89,6 +89,7 @@ final class PermissionPresentation
         'complete' => self::action('إكمال مرتجعات المبيعات', 'إكمال أثر مرتجع البيع بعد اعتماد مخرجاته.', 'Complete sales returns', 'Complete a sales return after its outcome is approved.'),
         'correct' => self::action('تصحيح عدّات الجرد', 'تصحيح العدّات المسموح بها قبل اعتماد التسوية.', 'Correct stock counts', 'Correct permitted count entries before reconciliation approval.'),
         'cost_edit' => self::action('تعديل تكلفة أصول التأجير', 'تعديل بيانات تكلفة الأصل ضمن صلاحيات التكلفة.', 'Edit rental-asset costs', 'Edit asset cost data within cost permissions.'),
+        'open_bag' => self::action('فتح شكارة', 'إرسال طلب لتحويل شكارة إلى الصنف المرتبط بالكيلو في المخزن المصرح.', 'Open a bag', 'Request conversion of a bag to its linked kilogram product in an authorized store.'),
         'cost_view' => self::action('عرض تكاليف :object', 'عرض بيانات التكلفة الحساسة في :object.', 'View :object costs', 'View sensitive cost information for :object.'),
         'create' => self::action('إنشاء :object', 'إنشاء سجل جديد ضمن :object.', 'Create :object', 'Create a new record within :object.'),
         'customer_create' => self::action('إنشاء ملفات العملاء', 'إضافة ملف عميل جديد وفق ضوابط الموافقة والخصوصية.', 'Create customer profiles', 'Add a customer profile under consent and privacy controls.'),

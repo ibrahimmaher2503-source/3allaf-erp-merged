@@ -29,6 +29,9 @@ final class ApproveInventoryAdjustmentAction
             if ($adjustment->status === 'approved') {
                 return $adjustment->fresh(['store', 'lines.product']);
             }
+            if ($adjustment->reason_code === 'opened_bag' && $adjustment->bag_opening_rule_id === null && $adjustment->status !== 'submitted') {
+                throw new InvalidArgumentException(__('Use the dedicated bag opening page for this operation.'));
+            }
             $directDocument = in_array($adjustment->adjustment_type, ['entry', 'exit'], true) && $adjustment->status === 'draft';
             if (! $directDocument && $adjustment->status !== 'submitted') {
                 throw new InvalidArgumentException(__('Only submitted adjustments can be approved.'));
@@ -46,12 +49,16 @@ final class ApproveInventoryAdjustmentAction
                 ->where('approval_state', ApprovalState::Pending->value)
                 ->lockForUpdate()
                 ->firstOrFail();
-            $poster = app(PostInventoryMovement::class);
-            foreach ($adjustment->lines as $line) {
-                $beforeOnHand = (string) (StockBalance::query()->where('product_id', $line->product_id)->where('store_id', $adjustment->store_id)->lockForUpdate()->value('on_hand') ?? '0');
-                $poster->execute($line->product_id, $adjustment->store_id, (string) $line->quantity_delta, 'inventory_'.$adjustment->adjustment_type, $line->unit_cost === null ? null : (string) $line->unit_cost, 'inventory-adjustment:'.$adjustment->id.':'.$line->id, InventoryAdjustment::class, $adjustment->id, $line->id, $adjustment->allow_negative);
-                $afterOnHand = (string) StockBalance::query()->where('product_id', $line->product_id)->where('store_id', $adjustment->store_id)->value('on_hand');
-                $line->update(['before_on_hand' => $beforeOnHand, 'after_on_hand' => $afterOnHand]);
+            if ($adjustment->bag_opening_rule_id !== null) {
+                app(PostBagOpeningMovements::class)->execute($adjustment);
+            } else {
+                $poster = app(PostInventoryMovement::class);
+                foreach ($adjustment->lines as $line) {
+                    $beforeOnHand = (string) (StockBalance::query()->where('product_id', $line->product_id)->where('store_id', $adjustment->store_id)->lockForUpdate()->value('on_hand') ?? '0');
+                    $poster->execute($line->product_id, $adjustment->store_id, (string) $line->quantity_delta, 'inventory_'.$adjustment->adjustment_type, $line->unit_cost === null ? null : (string) $line->unit_cost, 'inventory-adjustment:'.$adjustment->id.':'.$line->id, InventoryAdjustment::class, $adjustment->id, $line->id, $adjustment->allow_negative);
+                    $afterOnHand = (string) StockBalance::query()->where('product_id', $line->product_id)->where('store_id', $adjustment->store_id)->value('on_hand');
+                    $line->update(['before_on_hand' => $beforeOnHand, 'after_on_hand' => $afterOnHand]);
+                }
             }
             $before = $adjustment->only(['status', 'lock_version']);
             $adjustment->update(['status' => 'approved', 'approved_by' => Auth::id(), 'approved_at' => now(), 'lock_version' => $adjustment->lock_version + 1]);

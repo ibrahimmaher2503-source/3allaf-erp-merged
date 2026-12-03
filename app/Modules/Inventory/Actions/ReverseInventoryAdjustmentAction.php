@@ -31,11 +31,12 @@ final class ReverseInventoryAdjustmentAction
             if ($original->status !== 'approved' || $original->reversal_of_id !== null || $original->reversed_at !== null) {
                 throw new InvalidArgumentException(__('Only an approved, unreversed inventory document can be reversed.'));
             }
-            $store = Store::query()->findOrFail($original->store_id);
+            $store = Store::query()->when($original->bag_opening_rule_id !== null, fn ($stores) => $stores->lockForUpdate())->findOrFail($original->store_id);
             $reversal = InventoryAdjustment::query()->create([
                 'adjustment_number' => app(AllocateDocumentNumber::class)->executeForBranch('inventory_adjustment', (int) $store->branch_id),
                 'store_id' => $original->store_id,
                 'adjustment_type' => 'adjustment',
+                ...($original->bag_opening_rule_id === null ? [] : ['bag_opening_rule_id' => $original->bag_opening_rule_id]),
                 'status' => 'approved',
                 'reason_code' => 'reversal',
                 'reason_notes' => $reason,
@@ -50,14 +51,21 @@ final class ReverseInventoryAdjustmentAction
                 'notes' => 'Referenced reversal of '.$original->adjustment_number,
             ]);
             foreach ($original->lines as $line) {
-                $movement = StockMovement::query()->where('source_type', InventoryAdjustment::class)->where('source_id', $original->id)->where('source_line_id', $line->id)->lockForUpdate()->firstOrFail();
                 $reversalLine = InventoryAdjustmentLine::query()->create([
                     'inventory_adjustment_id' => $reversal->id,
                     'product_id' => $line->product_id,
                     'quantity_delta' => bcsub('0', (string) $line->quantity_delta, 6),
                     'unit_cost' => $line->unit_cost,
                 ]);
+                if ($original->bag_opening_rule_id !== null) {
+                    continue;
+                }
+
+                $movement = StockMovement::query()->where('source_type', InventoryAdjustment::class)->where('source_id', $original->id)->where('source_line_id', $line->id)->lockForUpdate()->firstOrFail();
                 app(PostInventoryMovement::class)->execute($line->product_id, $original->store_id, (string) $reversalLine->quantity_delta, 'inventory_reversal', (string) $line->unit_cost, 'inventory-adjustment-reversal-movement:'.$original->id.':'.$line->id, InventoryAdjustment::class, $reversal->id, $reversalLine->id, false, $movement->id);
+            }
+            if ($original->bag_opening_rule_id !== null) {
+                app(PostBagOpeningMovements::class)->execute($reversal, $original);
             }
             $originalBefore = $original->only(['status', 'reversed_at', 'reversed_by', 'reversal_of_id']);
             $original->mutateApprovedDocument(['reversed_by' => Auth::id(), 'reversed_at' => now(), 'reversal_reason' => $reason, 'lock_version' => $original->lock_version + 1]);

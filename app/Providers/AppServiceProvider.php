@@ -146,6 +146,7 @@ class AppServiceProvider extends ServiceProvider
             'products_categories_brands.logical_delete', 'products_categories_brands.print', 'products_categories_brands.approve',
             'products_categories_brands.export', 'products_categories_brands.reverse', 'products_categories_brands.cancel',
             'products_categories_brands.override',
+            'inventory_stock_card.open_bag',
             'suppliers.view', 'suppliers.create', 'suppliers.edit', 'suppliers.logical_delete',
             'purchase_orders.view', 'purchase_orders.create', 'purchase_orders.edit', 'purchase_orders.print', 'purchase_orders.cancel', 'purchase_orders.approve',
             'pricing_labels.view', 'pricing_labels.create', 'pricing_labels.edit', 'pricing_labels.submit', 'pricing_labels.approve', 'pricing_labels.reject', 'pricing_labels.export', 'pricing_labels.override',
