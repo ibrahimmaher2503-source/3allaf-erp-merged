@@ -103,7 +103,7 @@ final class ImportOpeningInventoryWorkbookAction
             if ($errors) { $rejections[] = [$raw['number'], ...array_values($source), implode(' | ', array_unique($errors))]; continue; }
             $rows[] = ['product_id' => $product->id, 'store_id' => $store->id, 'quantity' => $source['opening_quantity'], 'unit_cost' => $source['unit_cost']];
         }
-        $document = $rows ? app(SaveOpeningInventoryDraftAction::class)->execute($rows, notes: $notes, companyId: $company->id, documentDate: $documentDate) : null;
+        $document = $rows ? app(SaveAndPostOpeningInventoryAction::class)->execute($rows, notes: $notes, companyId: (int) $company->id, documentDate: $documentDate) : null;
         return ['document' => $document, 'total' => count($rows) + count($rejections), 'accepted' => count($rows), 'rejected' => count($rejections), 'rejections' => $rejections];
     }
 }

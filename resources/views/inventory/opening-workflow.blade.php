@@ -2,7 +2,7 @@
 
 use App\Models\User;
 use App\Modules\Catalog\Models\Product;
-use App\Modules\Inventory\Actions\SaveOpeningInventoryDraftAction;
+use App\Modules\Inventory\Actions\SaveAndPostOpeningInventoryAction;
 use App\Modules\Inventory\Models\OpeningInventoryDocument;
 use App\Modules\Inventory\Queries\SearchAssignableProducts;
 use App\Modules\Platform\Models\Store;
@@ -11,10 +11,12 @@ use App\Modules\Platform\Support\DefaultOperatingContext;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Str;
+use Livewire\Attributes\Locked;
 use Livewire\Component;
 
 new class extends Component
 {
+    #[Locked]
     public ?int $documentId = null;
     public string $companyId = '';
     public string $storeId = '';
@@ -50,7 +52,9 @@ new class extends Component
             $this->storeId = (string) $store->id;
         }
         foreach ($document->lines as $line) {
-            $this->quantities[(string) $line->product_id] = (string) $line->quantity;
+            $this->quantities[(string) $line->product_id] = str_contains((string) $line->quantity, '.')
+                ? rtrim(rtrim((string) $line->quantity, '0'), '.')
+                : (string) $line->quantity;
             $this->costs[(string) $line->product_id] = (string) $line->unit_cost;
         }
     }
@@ -144,7 +148,7 @@ new class extends Component
         unset($this->quantities[(string) $productId], $this->costs[(string) $productId]);
     }
 
-    public function saveDraft(): void
+    public function saveAndPost(): void
     {
         $actor = $this->actor();
         if ($this->documentId === null) {
@@ -168,7 +172,8 @@ new class extends Component
             'notes' => ['nullable', 'string', 'max:2000'],
         ]);
         $rows = collect($this->quantities)->map(fn ($quantity, $productId) => ['product_id' => (int) $productId, 'store_id' => $store->id, 'quantity' => $quantity, 'unit_cost' => $this->costs[(string) $productId] ?? null])->values()->all();
-        $document = app(SaveOpeningInventoryDraftAction::class)->execute($rows, $this->documentId, $this->notes ?: null, (int) $store->company_id, $this->documentDate);
+        $document = app(SaveAndPostOpeningInventoryAction::class)->execute($rows, $this->documentId, $this->notes ?: null, (int) $store->company_id, $this->documentDate);
+        session()->flash('success', __('Opening inventory saved and posted.'));
         $this->redirectRoute('inventory.opening.show', ['document' => $document->id], navigate: true);
     }
 
@@ -187,7 +192,7 @@ new class extends Component
 
 <div class="space-y-4" x-data x-on:opening-focus-quantity.window="requestAnimationFrame(() => document.getElementById('opening-quantity-'+$event.detail.productId)?.focus())">
     <flux:card class="space-y-4">
-        <div class="flex flex-wrap items-start justify-between gap-3"><div class="flex items-center gap-2"><flux:heading>{{ __('Opening inventory header') }}</flux:heading><x-context-help :title="__('Opening inventory header')" :label="__('Open contextual help')"><p>{{ __('The document number is allocated on first save for the warehouse.') }}</p></x-context-help></div>@if($documentId)<flux:badge color="amber">{{ __('Draft · Resume') }}</flux:badge>@endif</div>
+        <div class="flex flex-wrap items-start justify-between gap-3"><div class="flex items-center gap-2"><flux:heading>{{ __('Opening inventory header') }}</flux:heading><x-context-help :title="__('Opening inventory header')" :label="__('Open contextual help')"><p>{{ __('The document number is allocated on first save for the warehouse.') }}</p></x-context-help></div></div>
         <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
             <div>
                 <x-fixed-warehouse :store="$warehouse" />
@@ -216,6 +221,7 @@ new class extends Component
         @endif
 
         <details class="rounded-xl border border-border p-3"><summary class="cursor-pointer font-semibold">{{ __('Paste codes and quantities') }}</summary><div class="mt-3 grid gap-3 sm:grid-cols-[1fr_auto]"><flux:textarea wire:model="pasteRows" rows="3" :label="__('One row: code, quantity, optional unit cost')" placeholder="SKU-1001, 5, 12.50"/><flux:button type="button" class="self-end" wire:click="parsePastedRows">{{ __('Add pasted rows') }}</flux:button></div>@error('pasteRows')<p class="mt-1 text-sm text-red-600">{{ $message }}</p>@enderror</details>
-        <div class="flex flex-wrap items-center justify-between gap-3"><div>@can('products_categories_brands.create')<flux:button size="xs" variant="subtle" :href="route('catalog.products.import')" wire:navigate>{{ __('Map / import products') }}</flux:button>@endcan</div><flux:button type="button" variant="primary" wire:click="saveDraft" wire:loading.attr="disabled" wire:target="saveDraft"><span wire:loading.remove wire:target="saveDraft">{{ __('Save as Draft') }}</span><span wire:loading wire:target="saveDraft">{{ __('Saving…') }}</span></flux:button></div>
+        <flux:error name="lines" />
+        <div class="flex flex-wrap items-center justify-between gap-3"><div>@can('products_categories_brands.create')<flux:button size="xs" variant="subtle" :href="route('catalog.products.import')" wire:navigate>{{ __('Map / import products') }}</flux:button>@endcan</div><flux:button type="button" variant="primary" wire:click="saveAndPost" wire:loading.attr="disabled" wire:target="saveAndPost"><span wire:loading.remove wire:target="saveAndPost">{{ __('Save and approve') }}</span><span wire:loading wire:target="saveAndPost">{{ __('Saving…') }}</span></flux:button></div>
     </flux:card>
 </div>

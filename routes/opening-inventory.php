@@ -6,7 +6,7 @@ use App\Models\User;
 use App\Modules\Inventory\Actions\ApproveOpeningInventoryAction;
 use App\Modules\Inventory\Actions\ImportOpeningInventoryWorkbookAction;
 use App\Modules\Inventory\Actions\ReverseOpeningInventoryAction;
-use App\Modules\Inventory\Actions\SaveOpeningInventoryDraftAction;
+use App\Modules\Inventory\Actions\SaveAndPostOpeningInventoryAction;
 use App\Modules\Inventory\Models\OpeningInventoryDocument;
 use App\Modules\Inventory\Models\OpeningInventoryZeroDecision;
 use App\Modules\Inventory\Models\StockBalance;
@@ -38,6 +38,7 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router): void
         $documentLines = $document?->lines()->with(['product', 'store'])->orderBy('id')->paginate(100, pageName: 'document_lines');
         $documentTotal = $document === null ? null : $document->lines()->sum('total_value');
         $documentManualEditable = $document === null || (Gate::allows('inventory_stock_card.edit')
+            && Gate::allows('inventory_stock_card.create')
             && $document->status === 'draft'
             && $document->lines()->count() <= 500
             && $document->lines()->distinct()->count('store_id') <= 1);
@@ -54,21 +55,29 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router): void
         $result = $action->execute($data['workbook']->getRealPath(), $data['notes'] ?? null, $data['document_date'] ?? null);
         session(['opening_inventory_rejections' => $result['rejections']]);
         $target = $result['document'] ? route('inventory.opening.show', $result['document']) : route('inventory.opening.index');
-        return redirect($target)->with('success', __('Opening inventory import: :total total, :accepted accepted, :rejected rejected.', $result));
+        return redirect($target)->with($result['document'] ? 'success' : 'opening_inventory_import_notice', __('Opening inventory import: :total rows, :accepted posted, :rejected rejected.', ['total' => $result['total'], 'accepted' => $result['accepted'], 'rejected' => $result['rejected']]));
     })->middleware('can:inventory_stock_card.create')->name('inventory.opening.import');
     $router->get('inventory/opening-import-rejections.xlsx', function (MasterDataDocument $documents) {
         $rows = session('opening_inventory_rejections', []); abort_if($rows === [], 404);
         return $documents->xlsx('opening-inventory-rejections.xlsx', [__('Original row'), ...ImportOpeningInventoryWorkbookAction::HEADERS, __('Rejection reason')], $rows);
     })->middleware('can:inventory_stock_card.create')->name('inventory.opening.rejections');
-    $router->post('inventory/opening', function (SaveOpeningInventoryDraftAction $action) {
+    $router->post('inventory/opening', function (SaveAndPostOpeningInventoryAction $action) {
         $warehouse = app(DefaultOperatingContext::class)->requireConfiguredWarehouse(request()->user());
         request()->merge(['lines' => collect(request()->input('lines', []))->filter(fn (array $line): bool => collect($line)->contains(fn ($value): bool => filled($value)))->values()->all()]);
         $data = request()->validate(['document_date' => ['nullable', 'date_format:Y-m-d'], 'notes' => ['nullable', 'string', 'max:2000'], 'lines' => ['required', 'array', 'min:1', 'max:100000'], 'lines.*.product_id' => ['required', 'integer'], 'lines.*.quantity' => ['required', 'integer', 'min:1'], 'lines.*.unit_cost' => ['nullable', 'numeric', 'min:0']]);
         $lines = array_map(fn (array $line) => [...$line, 'store_id' => $warehouse->id], $data['lines']);
-        $document = $action->execute($lines, notes: $data['notes'] ?? null, companyId: $warehouse->company_id, documentDate: $data['document_date'] ?? null);
-        return redirect()->route('inventory.opening.show', $document)->with('success', __('Opening inventory draft saved. Review totals before approval.'));
+        $document = $action->execute($lines, notes: $data['notes'] ?? null, companyId: (int) $warehouse->company_id, documentDate: $data['document_date'] ?? null);
+        return redirect()->route('inventory.opening.show', $document)->with('success', __('Opening inventory saved and posted.'));
     })->middleware('can:inventory_stock_card.create')->name('inventory.opening.store');
-    $router->post('inventory/opening/{document}/approve', function (OpeningInventoryDocument $document, ApproveOpeningInventoryAction $action) { $action->execute($document->id); return back()->with('success', __('Opening inventory approved and posted once.')); })->whereNumber('document')->middleware('can:inventory_stock_card.create')->name('inventory.opening.approve');
+    $router->post('inventory/opening/{document}/approve', function (OpeningInventoryDocument $document, ApproveOpeningInventoryAction $action) {
+        try {
+            $action->execute($document->id, (int) $document->company_id);
+        } catch (InvalidArgumentException $exception) {
+            throw ValidationException::withMessages(['lines' => $exception->getMessage()]);
+        }
+
+        return redirect()->route('inventory.opening.show', $document)->with('success', __('Opening inventory saved and posted.'));
+    })->whereNumber('document')->middleware('can:inventory_stock_card.create')->name('inventory.opening.approve');
     $router->post('inventory/opening/{document}/reverse', function (OpeningInventoryDocument $document, ReverseOpeningInventoryAction $action) { $data = request()->validate(['reason' => ['required', 'string', 'max:1000']]); $action->execute($document->id, $data['reason']); return redirect()->route('inventory.opening.index')->with('success', __('Opening inventory reversal posted with audit history.')); })->whereNumber('document')->middleware('can:inventory_stock_card.reverse')->name('inventory.opening.reverse');
     $router->post('inventory/opening/start-without-stock', function () {
         Gate::authorize('inventory_stock_card.approve');

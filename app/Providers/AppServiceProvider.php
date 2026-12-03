@@ -207,7 +207,8 @@ class AppServiceProvider extends ServiceProvider
             $queryBudget = (int) config('performance.query_budget', 100);
             if ($queryCount > $queryBudget && ! $request->attributes->get('query_budget_exceeded')) {
                 $request->attributes->set('query_budget_exceeded', true);
-                if (in_array($request->route()?->getName(), (array) config('performance.query_budget_log_only_routes', []), true)) {
+                if ($request->attributes->get('query_budget_log_only')
+                    || in_array($request->route()?->getName(), (array) config('performance.query_budget_log_only_routes', []), true)) {
                     Log::warning('Database query budget exceeded on a posting route; logged only.', [
                         'budget' => $queryBudget,
                         'count' => $queryCount,
