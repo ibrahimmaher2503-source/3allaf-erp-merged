@@ -157,7 +157,7 @@ final class PosOpenOrderManager
         }
     }
 
-    public function hydrateSession(Request $request, PosOpenOrder $order): void
+    public function hydrateSession(Request $request, PosOpenOrder $order, bool $lockLines = false): void
     {
         $request->session()->put(self::SESSION_KEY, $order->uuid);
         $request->session()->put('pos.checkout_token', $order->checkout_token);
@@ -165,7 +165,11 @@ final class PosOpenOrderManager
         $order->customer_id === null
             ? $request->session()->forget('pos.customer_id')
             : $request->session()->put('pos.customer_id', $order->customer_id);
-        $request->session()->put('pos.cart', $order->lines()->orderBy('line_position')->get()->map(function (PosOpenOrderLine $line): array {
+        $lines = $order->lines()->orderBy('line_position');
+        if ($lockLines) {
+            $lines->lockForUpdate();
+        }
+        $request->session()->put('pos.cart', $lines->get()->map(function (PosOpenOrderLine $line): array {
             $payload = $line->draft_payload;
             $payload['product_id'] = (int) $line->product_id;
             $payload['quantity'] = (string) $line->quantity;

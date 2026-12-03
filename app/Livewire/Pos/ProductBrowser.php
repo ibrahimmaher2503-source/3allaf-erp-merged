@@ -12,6 +12,7 @@ use App\Modules\Inventory\Models\StockBalance;
 use App\Modules\Pricing\Services\EffectivePriceResolver;
 use App\Modules\Retail\Actions\PosCartAction;
 use App\Modules\Retail\Support\PosContextResolver;
+use App\Modules\Retail\Support\PosOpenOrderManager;
 use App\Modules\Retail\Support\ScaleLabelBarcode;
 use App\Support\UserSafeError;
 use Illuminate\Contracts\View\View;
@@ -53,42 +54,19 @@ final class ProductBrowser extends Component
         $this->cartRevision++;
     }
 
-    /** Code of the last scan that reached the cart, to ignore the same scan arriving twice. */
-    public string $lastScannedCode = '';
-
-    public float $lastScannedAt = 0;
-
-    /** 'enter' (scan handler / form submit) or 'live' (search box sync without Enter). */
-    public string $lastScannedVia = '';
-
-    public function submitSearch(PosCartAction $cart): void
+    public function submitSearch(PosCartAction $cart, ?string $term = null, bool $allowPrefix = true): string
     {
-        $term = trim($this->search);
-        if ($term === '') {
-            // A scanner fires both the scan handler and the form's Enter. The second, empty
-            // submit must not re-render, or it wipes the message from the first (e.g. out of stock).
-            $this->skipRender();
+        Gate::authorize('pos_sales.view');
+        $this->search = trim($term ?? $this->search);
+        $this->selectionError = '';
 
-            return;
-        }
-        if ($this->scanToCart($term, $cart, allowPrefix: true, via: 'enter')) {
+        // Without a terminator, only a complete numeric barcode can add an item.
+        if ($this->search !== '' && ($allowPrefix || preg_match('/\A\d{8,14}\z/', $this->search) === 1)
+            && $this->scanToCart($this->search, $cart, $allowPrefix)) {
             $this->search = '';
         }
-    }
 
-    /**
-     * Scanners that do not send Enter only fill the search box. A complete numeric barcode
-     * (8+ digits) that identifies one product, or a scale label, goes straight to the cart.
-     */
-    public function updatedSearch(string $value, PosCartAction $cart): void
-    {
-        $term = trim($value);
-        if (preg_match('/\A\d{8,14}\z/', $term) !== 1) {
-            return;
-        }
-        if ($this->scanToCart($term, $cart, allowPrefix: false, via: 'live')) {
-            $this->search = '';
-        }
+        return $this->search;
     }
 
     /**
@@ -97,14 +75,8 @@ final class ProductBrowser extends Component
      * item code starts with the scanned text, else a scale label. A product with options opens
      * its option picker. Returns true when the scan was handled (added, opened or refused).
      */
-    private function scanToCart(string $term, PosCartAction $cart, bool $allowPrefix, string $via): bool
+    private function scanToCart(string $term, PosCartAction $cart, bool $allowPrefix): bool
     {
-        // One physical scan can arrive twice: through Enter and through the search-box sync.
-        // Only that pair is ignored; scanning the same item again (two bags) adds it again.
-        if ($term === $this->lastScannedCode && $via !== $this->lastScannedVia && microtime(true) - $this->lastScannedAt < 1.2) {
-            return true;
-        }
-        $this->scanVia = $via;
         $match = $this->uniqueProduct(fn ($query) => $query->where('item_code', $term)->orWhere('model_number', $term)
             ->orWhereHas('barcodes', fn ($barcodes) => $barcodes->active()->where('barcode', $term)));
         if ($match === false && $allowPrefix) {
@@ -113,7 +85,6 @@ final class ProductBrowser extends Component
                 ->orWhereHas('barcodes', fn ($barcodes) => $barcodes->active()->where('barcode', 'like', $prefix)));
         }
         if ($match instanceof Product) {
-            $this->rememberScan($term);
             if ($match->has_variations) {
                 $this->openFamily((int) $match->id);
 
@@ -126,13 +97,8 @@ final class ProductBrowser extends Component
         if ($match === null) {
             return false; // several products match: leave the results for the cashier
         }
-        if ($this->addScaleLabel($term, $cart)) {
-            $this->rememberScan($term);
 
-            return true;
-        }
-
-        return false;
+        return $this->addScaleLabel($term, $cart);
     }
 
     /**
@@ -150,15 +116,6 @@ final class ProductBrowser extends Component
             1 => $matches->first(),
             default => null,
         };
-    }
-
-    private string $scanVia = '';
-
-    private function rememberScan(string $term): void
-    {
-        $this->lastScannedCode = $term;
-        $this->lastScannedAt = microtime(true);
-        $this->lastScannedVia = $this->scanVia;
     }
 
     /**
@@ -263,7 +220,7 @@ final class ProductBrowser extends Component
         return bccomp((string) ($line['quantity'] ?? '0'), $available, 6) >= 0;
     }
 
-    private function addToCart(int $productId, PosCartAction $cart): bool
+    private function addToCart(int $productId, PosCartAction $cart, string $quantity = '1'): bool
     {
         Gate::authorize('pos_sales.create');
         $this->selectionError = '';
@@ -275,7 +232,7 @@ final class ProductBrowser extends Component
             return false;
         }
         try {
-            $cart->add(request(), $user, $productId, $this->quantity);
+            $cart->add(request(), $user, $productId, $quantity);
             $this->dispatch('pos-product-added');
             $this->dispatch('notify', message: __('Product added to cart.'));
             $this->dispatch('pos-product-search-focus');
@@ -291,14 +248,14 @@ final class ProductBrowser extends Component
         }
     }
 
-    public function addSelected(PosCartAction $cart): void
+    public function addSelected(PosCartAction $cart, ?int $productId): void
     {
-        if (! $this->selectedVariantId) {
+        if ($productId === null || $productId !== $this->selectedVariantId) {
             $this->selectionError = (string) (__('Choose one value from every option group.'));
 
             return;
         }
-        $this->addToCart($this->selectedVariantId, $cart);
+        $this->addToCart($productId, $cart, $this->quantity);
     }
 
     public function render(EffectivePriceResolver $prices, PosContextResolver $contextResolver): View
@@ -325,7 +282,9 @@ final class ProductBrowser extends Component
         $products = $showCategories ? collect() : $query->get();
         $simpleIds = $products->where('has_variations', false)->pluck('id');
         $simpleStock = $store ? StockBalance::query()->where('store_id', $store->id)->whereIn('product_id', $simpleIds)->get()->keyBy('product_id') : collect();
-        $cartQuantities = collect(request()->session()->get('pos.cart', []))->mapWithKeys(fn (array $line): array => [(int) ($line['product_id'] ?? 0) => (string) ($line['quantity'] ?? '0')]);
+        $order = app(PosOpenOrderManager::class)->active(request(), $user, $context, false);
+        $cartQuantities = $order?->lines()->pluck('quantity', 'product_id')
+            ?? collect(request()->session()->get('pos.cart', []))->mapWithKeys(fn (array $line): array => [(int) ($line['product_id'] ?? 0) => (string) ($line['quantity'] ?? '0')]);
         $familyIds = $products->where('has_variations', true)->pluck('id');
         $familyVariants = Product::query()->whereIn('parent_product_id', $familyIds)->where('status', 'active')->get(['id', 'parent_product_id']);
         $drawer = $this->openFamilyId && $store
@@ -335,7 +294,7 @@ final class ProductBrowser extends Component
         if ($store !== null) {
             $productIds = $simpleIds->concat($familyVariants->pluck('id'))->concat($drawer?->variants->pluck('id') ?? [])->all();
             $at = Carbon::instance(now());
-            $customerId = request()->session()->get('pos.customer_id');
+            $customerId = $order === null ? request()->session()->get('pos.customer_id') : $order->customer_id;
             $prices->warm($productIds, $store->id, $at);
             $displayPrices = $prices->resolveForStore($productIds, $store->id, $at, $customerId ? (int) $customerId : null);
         }

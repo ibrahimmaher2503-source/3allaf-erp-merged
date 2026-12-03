@@ -1475,6 +1475,7 @@
     "Add Purchase Order": "Add Purchase Order",
     "Purchase Order Overview": "Purchase Order Overview",
     "Searching products…": "Searching products…",
+    "The POS could not confirm this request. Check the cart before scanning again.": "The POS could not confirm this request. Check the cart before scanning again.",
     "Search by PO #, supplier or notes...": "Search by PO #, supplier or notes...",
     "Submitted": "Submitted",
     "Partially Received": "Partially Received",

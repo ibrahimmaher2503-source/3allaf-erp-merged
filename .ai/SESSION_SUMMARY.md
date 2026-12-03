@@ -2049,3 +2049,11 @@ Reviewed d9b5319b in isolated clone on review/merge-fixes. Four local fix commit
 - Arabic "Change total" was relabelled from "إجمالي الباقي" to "الباقي للعميل (فكة)", so it no longer reads like unpaid balance.
 - Checked: `view:cache` passed and locale parity passed. The rendered thermal receipt for local sale MAIN-SI-000005 (payable 1,475, paid 1,000) shows 475.00 for this invoice and 1,283.00 total debt.
 - Committed together with the POS "remaining to customer debt" button. Neither is in the c5c8211e release package.
+
+## 2026-12-03 — POS request ordering on slow connections (D3)
+
+- Source baseline: 3891c9d6f1218d7b2cfc08939806785fb734f902 (remote main confirmed through ls-remote). Work was isolated on hotfix/pos-slow-connection. The exact active 3allaf production release was not verified.
+- Product lookup sends the captured search term in one Livewire action, queues each scan separately, clears stale stock messages during a new search, and gives an unconfirmed-request message on transport failure. Product cards and variation drawers retain identity during re-render. Grid and barcode additions use one unit and variation additions verify the submitted SKU.
+- Cart add, quantity, unit, removal, and clear lock the open order and its lines before loading draft contents. Product and cart previews read the saved open-order customer for the existing price resolver. No schema, financial posting, stock ledger, permission, or barcode matching rule was changed.
+- Verification: Pint, PHP and JavaScript syntax, Blade cache and compiled POS view lint, locale JSON validation, production Vite build, and git diff --check passed. The first build needed lock-matched vendor files, and Blade compilation needed a local view-cache directory. No automated suite, browser-control run, scanner exercise, database operation, or production check was performed. Slow-network cashier acceptance is pending. Prefix fallback on explicit submission remains part of Core behavior.
+- Delivery: local branch commit only. No push, merge, deployment, or pending UI batch entry for this D3 change.
