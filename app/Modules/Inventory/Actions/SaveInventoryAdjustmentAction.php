@@ -90,10 +90,11 @@ final class SaveInventoryAdjustmentAction
                 } elseif ($type === 'exit' && bccomp($quantity, '0', 6) > 0) {
                     $quantity = '-'.$quantity;
                 }
+                $unitCost = trim((string) ($line['unit_cost'] ?? ''));
                 $normalizedLines[] = [
                     'product_id' => $product->id,
                     'quantity_delta' => $quantity,
-                    'unit_cost' => $line['unit_cost'] === null || trim((string) $line['unit_cost']) === '' ? null : $this->cost($line['unit_cost']),
+                    'unit_cost' => $unitCost === '' ? null : $this->cost($unitCost),
                 ];
             }
 

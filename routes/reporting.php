@@ -163,6 +163,7 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         $filters = $request->only(['company_id', 'store_id', 'product_id', 'date_from', 'date_to', 'movement_type', 'reference', 'movement_page']);
         $warehouse = app(DefaultOperatingContext::class)->configuredWarehouse($user);
         abort_unless($warehouse, 403, __('The default warehouse is unavailable for this operation.'));
+        $filters['company_id'] = $warehouse->company_id;
         $filters['store_id'] = $warehouse->id;
         $options = [
             'warehouse' => $warehouse,
@@ -178,6 +179,7 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         $filters = $request->only(['company_id', 'store_id', 'product_id', 'category_id', 'as_of_date', 'valuation_page']);
         $warehouse = app(DefaultOperatingContext::class)->configuredWarehouse($user);
         abort_unless($warehouse, 403, __('The default warehouse is unavailable for this operation.'));
+        $filters['company_id'] = $warehouse->company_id;
         $filters['store_id'] = $warehouse->id;
         $options = [
             'warehouse' => $warehouse,

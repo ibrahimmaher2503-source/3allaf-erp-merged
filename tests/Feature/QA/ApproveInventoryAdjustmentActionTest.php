@@ -37,7 +37,7 @@ final class ApproveInventoryAdjustmentActionTest extends TestCase
 
         $this->post(route('inventory.documents.store', ['documentType' => 'entry']), [
             'reason_code' => 'opening_stock',
-            'lines' => [['product_id' => $product->id, 'quantity_delta' => 2, 'unit_cost' => null]],
+            'lines' => [['product_id' => $product->id, 'quantity_delta' => 2]],
         ])->assertRedirect()->assertSessionHasNoErrors();
 
         $adjustment = InventoryAdjustment::query()->latest('id')->firstOrFail();
