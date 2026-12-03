@@ -2372,3 +2372,13 @@ Verification actually run:
   - `resources/views/pages/pos/index.blade.php`: replaced Alpine `$dispatch('open-pos-refund'...)` with `window.Livewire?.dispatch('open-pos-refund'...)` on F7 shortcut, mobile button, invoice-lookup `Start return`, and header `مرتجع (F7)` button so `RefundWizard` receives the Livewire event directly.
 - Verification: `php -l app/Livewire/Pos/RefundWizard.php`, `php artisan view:clear && php artisan view:cache`, `npm run build`, and `git diff --check` passed. Browser E2E (via local server against `qa_3allaf_pos_full_e2e_20261203`) verified Customer index/create/show without Governorate/City, POS new-customer modal without Governorate/City, shift cash movement & shift list, catalog browse, incremental search (`نا` -> `نام`), out-of-stock guard, family variations, multi-unit switching, cart quantity edits, line & invoice discounts, open price above minimum (`admin` also holds `pos_sales.override_below_minimum`), tax toggle, order tabs, all 7 sale modes (`MAIN-SI-000001`..`MAIN-SI-000007`), and linked refund via `مرتجع F7` (`RET-4LSUGKDGGHNAXCZ3UMZS` on `/pos` and `/returns`), with 0 console errors and 0 HTTP >= 400 responses.
 - Delivery: committed and pushed `release/2026-12-03-single-warehouse` to `origin`. No changes made to `main`, `feature/purchasing-direct-post`, or live production `3allaf.duckdns.org`.
+
+## 2026-12-03 — Display product and store names in inventory ledger and lists (L1)
+
+- Worktree: `.claude/worktrees/release-20261203` on branch `release/2026-12-03-single-warehouse`.
+- Updated [resources/views/inventory/index.blade.php](resources/views/inventory/index.blade.php) to show localized product and store names (`HumanName::name` / `HumanName::text`) as the primary label with SKU/store code as muted subtext in:
+  - Inventory movement ledger (`دفتر حركات المخزون`)
+  - Store stock distribution overview (`توزيع المخزون حسب المتجر`)
+  - Stock transfer summary row and stock count subtitle
+- Verification: `php artisan view:clear && php artisan view:cache`, `git diff --check`, and an authenticated `GET /inventory` HTTP kernel check (`admin`, locale `ar`, disposable DB `qa_3allaf_pos_full_e2e_20261203`) returned HTTP 200 with 8 `<tr data-movement-row>` rows displaying Arabic product and store names above their codes.
+- Delivery: committed and pushed on `release/2026-12-03-single-warehouse`. No changes to `main`, `feature/purchasing-direct-post`, `CashDrawerFactory.php`, or live production `3allaf.duckdns.org`.
