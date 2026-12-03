@@ -73,6 +73,7 @@
     "Product added to cart.": "Product added to cart.",
     "Refresh the POS and select the product again.": "Refresh the POS and select the product again.",
     "Product :code added to cart.": "Product :code added to cart.",
+    "Product :code — :message": "Product :code — :message",
     "Sale completed successfully.": "Sale completed successfully.",
     "Sale suspended. Resume code: :code": "Sale suspended. Resume code: :code",
     "This suspended sale is no longer available.": "This suspended sale is no longer available.",

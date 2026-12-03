@@ -2839,6 +2839,7 @@
     "Product added to cart.": "تمت إضافة المنتج إلى السلة.",
     "Refresh the POS and select the product again.": "حدّث صفحة نقطة البيع واختر المنتج مرة أخرى.",
     "Product :code added to cart.": "تمت إضافة الصنف :code إلى السلة.",
+    "Product :code — :message": "الصنف :code — :message",
     "Product and Party Wallets": "محافظ المنتجات والأطراف",
     "Product card": "بطاقة الصنف",
     "Product card could not be saved": "تعذر حفظ بطاقة المنتج",

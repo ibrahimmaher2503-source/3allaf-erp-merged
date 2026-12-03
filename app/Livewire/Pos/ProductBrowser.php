@@ -101,7 +101,7 @@ final class ProductBrowser extends Component
 
                 return true;
             }
-            $this->addToCart((int) $match->id, $cart);
+            $this->addToCart((int) $match->id, $cart, expectedItemCode: $match->item_code);
 
             return true;
         }
@@ -120,7 +120,7 @@ final class ProductBrowser extends Component
     {
         // Active simple products, variation SKUs and families (a family opens its option picker).
         $matches = Product::query()->where('status', 'active')
-            ->where($criteria)->limit(2)->get(['id', 'has_variations', 'parent_product_id']);
+            ->where($criteria)->limit(2)->get(['id', 'item_code', 'has_variations', 'parent_product_id']);
 
         return match ($matches->count()) {
             0 => false,
@@ -251,20 +251,23 @@ final class ProductBrowser extends Component
 
             return true;
         } catch (\Throwable $exception) {
-            $this->selectionError = (string) (UserSafeError::message($exception));
+            $message = UserSafeError::message($exception);
+            $this->selectionError = $expectedItemCode === null
+                ? $message
+                : __('Product :code — :message', ['code' => $expectedItemCode, 'message' => $message]);
 
             return false;
         }
     }
 
-    public function addSelected(PosCartAction $cart, ?int $productId): void
+    public function addSelected(PosCartAction $cart, ?int $productId, ?string $itemCode = null): void
     {
         if ($productId === null || $productId !== $this->selectedVariantId) {
             $this->selectionError = (string) (__('Choose one value from every option group.'));
 
             return;
         }
-        $this->addToCart($productId, $cart, $this->quantity);
+        $this->addToCart($productId, $cart, $this->quantity, expectedItemCode: $itemCode);
     }
 
     public function render(EffectivePriceResolver $prices, PosContextResolver $contextResolver): View
