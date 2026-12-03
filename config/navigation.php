@@ -45,6 +45,8 @@ return [
         ['type' => 'heading', 'label' => ['ar' => 'أذون المخزن', 'en' => 'Stock vouchers']],
         ['route' => 'inventory.adjustments.create', 'parameters' => ['type' => 'entry'], 'permission' => 'inventory_stock_card.create', 'icon' => 'plus-circle', 'label' => ['ar' => 'إذن إضافة', 'en' => 'Stock addition']],
         ['route' => 'inventory.adjustments.create', 'parameters' => ['type' => 'exit'], 'permission' => 'inventory_stock_card.create', 'icon' => 'minus-circle', 'label' => ['ar' => 'إذن خصم', 'en' => 'Stock deduction']],
+        ['route' => 'inventory.bag-opening', 'permission' => 'inventory_stock_card.open_bag', 'permissions_all' => ['inventory_stock_card.view', 'inventory_stock_card.open_bag'], 'icon' => 'cube', 'label' => ['ar' => 'فتح شكارة', 'en' => 'Open a bag']],
+        ['route' => 'inventory.bag-opening', 'parameters' => ['settings' => 1], 'permission' => 'products_categories_brands.edit', 'permissions_all' => ['inventory_stock_card.view', 'products_categories_brands.edit'], 'icon' => 'adjustments-horizontal', 'label' => ['ar' => 'إعداد ربط الشكاير', 'en' => 'Bag opening rules']],
     ]],
     ['key' => 'purchasing', 'icon' => 'truck', 'label' => ['ar' => 'المشتريات والموردون', 'en' => 'Purchasing & suppliers'], 'items' => [
         ['type' => 'heading', 'label' => ['ar' => 'الموردون', 'en' => 'Suppliers']],

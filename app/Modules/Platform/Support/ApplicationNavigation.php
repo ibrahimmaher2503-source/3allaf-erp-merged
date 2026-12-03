@@ -28,6 +28,7 @@ final class ApplicationNavigation
         'inventory.opening.index' => ['inventory.opening*'],
         'inventory.transfers' => ['inventory.transfers*'],
         'inventory.counts' => ['inventory.counts*', 'inventory.adjustments*'],
+        'inventory.bag-opening' => ['inventory.bag-opening', 'inventory.bag-opening.show'],
         'pricing.labels' => ['pricing.labels*', 'barcodes.*'],
         'pricing.index' => ['pricing.index', 'pricing.approvals', 'pricing.focus', 'pricing.lists'],
         'parties.bookings.index' => ['parties.bookings*'],
@@ -98,6 +99,7 @@ final class ApplicationNavigation
                         $activeRoutes = is_array($activeRoutes) ? array_values(array_filter($activeRoutes, 'is_string')) : [$route];
                         $item['active'] = $activeRoutes !== []
                             && request()->routeIs(...$activeRoutes)
+                            && ($route !== 'inventory.bag-opening' || $parameters !== [] || ! request()->boolean('settings'))
                             && collect($parameters)->every(function (mixed $value, string $key): bool {
                                 $actual = request($key, request()->route($key));
 

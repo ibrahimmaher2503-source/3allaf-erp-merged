@@ -49,6 +49,8 @@ return [
         $additional('inventory.transfers.receiving-inbox', 'transfers.receive', 'inbox-arrow-down', 'التحويلات الواردة', 'Incoming transfers'),
         $item('inventory.adjustments.create', 'إذن إضافة', 'Stock addition', ['type' => 'entry']),
         $item('inventory.adjustments.create', 'إذن خصم', 'Stock deduction', ['type' => 'exit']),
+        $item('inventory.bag-opening', 'فتح شكارة', 'Open a bag'),
+        $item('inventory.bag-opening', 'إعداد ربط الشكاير', 'Bag opening rules', ['settings' => 1]),
         $additional('inventory.counts.create', 'stock_counts.create', 'clipboard-document-check', 'تحضير الجرد', 'Stocktake preparation'),
         $item('inventory.counts', 'الجرد والتسويات', 'Counts & adjustments'),
     ]),

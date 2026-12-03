@@ -2382,3 +2382,10 @@ Verification actually run:
   - Stock transfer summary row and stock count subtitle
 - Verification: `php artisan view:clear && php artisan view:cache`, `git diff --check`, and an authenticated `GET /inventory` HTTP kernel check (`admin`, locale `ar`, disposable DB `qa_3allaf_pos_full_e2e_20261203`) returned HTTP 200 with 8 `<tr data-movement-row>` rows displaying Arabic product and store names above their codes.
 - Delivery: committed and pushed on `release/2026-12-03-single-warehouse`. No changes to `main`, `feature/purchasing-direct-post`, `CashDrawerFactory.php`, or live production `3allaf.duckdns.org`.
+
+## 2026-12-03 — Expose bag opening in sidebar navigation (L1)
+
+- Worktree: `.claude/worktrees/release-20261203` on branch `release/2026-12-03-single-warehouse`.
+- Added «فتح شكارة» (`inventory.bag-opening`) and «إعداد ربط الشكاير» (`inventory.bag-opening?settings=1`) under the inventory group in [config/navigation.php](config/navigation.php) and [config/navigation_b.php](config/navigation_b.php), and wired active-state matching in [app/Modules/Platform/Support/ApplicationNavigation.php](app/Modules/Platform/Support/ApplicationNavigation.php).
+- Verification: `php -l` on all three PHP files, `php artisan view:clear && php artisan view:cache`, `git diff --check`, `ApplicationNavigation::for` in both default and `menu_variant = 'b'` modes, and authenticated `GET /inventory/bag-opening` and `GET /inventory/bag-opening?settings=1` (`admin`, locale `ar`, disposable DB `qa_3allaf_pos_full_e2e_20261203`) returned HTTP 200 with both sidebar items present.
+- Delivery: committed and pushed on `release/2026-12-03-single-warehouse`. No changes to `main`, `feature/purchasing-direct-post`, `CashDrawerFactory.php`, or live production `3allaf.duckdns.org`.
