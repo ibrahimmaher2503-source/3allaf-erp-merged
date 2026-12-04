@@ -118,6 +118,8 @@ final class AuthenticationRedTeamReviewTest extends TestCase
 
     public function test_inactive_session_is_revoked_before_livewire_component_updates(): void
     {
+        config(['approvals.enabled' => true]);
+
         $user = User::factory()->create([
             'username' => 'redteam_livewire_'.Str::lower(Str::random(8)),
             'status' => 'active',

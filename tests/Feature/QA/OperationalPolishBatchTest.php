@@ -174,6 +174,10 @@ final class OperationalPolishBatchTest extends TestCase
         $otherCompany = Company::query()->create(['code' => 'QA-OTHER-CO', 'name_ar' => 'شركة أخرى', 'name_en' => 'Other company', 'status' => 'active', 'currency_code' => 'EGP', 'timezone' => 'Africa/Cairo']);
         $otherBranch = Branch::query()->create(['company_id' => $otherCompany->id, 'code' => 'QA-OTHER-BR', 'name_ar' => 'فرع آخر', 'name_en' => 'Other branch', 'status' => 'active', 'timezone' => 'Africa/Cairo']);
         $crossCompany = $this->approval($requester->id, $otherBranch->id, 99);
+        $this->assertCount(0, app(DashboardApprovalPreview::class)->for($admin));
+        $this->actingAs($admin)->get(route('dashboard'))->assertOk()->assertSee('data-dashboard-quick-actions', false)->assertDontSee('data-dashboard-approval-inbox', false);
+
+        config(['approvals.enabled' => true]);
         $items = app(DashboardApprovalPreview::class)->for($admin);
         $this->assertCount(10, $items);
         $this->assertFalse($items->contains('id', $crossCompany->id));
