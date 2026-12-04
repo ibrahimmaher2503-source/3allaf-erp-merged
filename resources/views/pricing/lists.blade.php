@@ -4,7 +4,9 @@ use App\Models\User;
 use App\Modules\Catalog\Models\Product;
 use App\Modules\Catalog\Models\ProductUnit;
 use App\Modules\Customer\Models\Customer;
+use App\Modules\Customer\Models\CustomerGroup;
 use App\Modules\Platform\Models\Company;
+use App\Modules\Pricing\Actions\AssignCustomerGroupPriceListAction;
 use App\Modules\Pricing\Actions\AssignCustomerPriceListAction;
 use App\Modules\Pricing\Actions\SavePriceListAction;
 use App\Modules\Pricing\Actions\SaveProductPriceOverrideAction;
@@ -51,9 +53,13 @@ new #[Title('Price lists')] class extends Component
 
     public bool $showCustomersModal = false;
 
+    public bool $showGroupsModal = false;
+
     public ?int $activeListId = null;
 
     public string $customerSearch = '';
+
+    public string $groupSearch = '';
 
     public bool $showOverridesModal = false;
 
@@ -330,6 +336,99 @@ new #[Title('Price lists')] class extends Component
             : 'Customer returned to default retail pricing.');
     }
 
+    public function openGroups(int $listId): void
+    {
+        Gate::authorize('pricing_lists.assign');
+        $list = $this->companyPriceList($listId);
+        abort_if($list->isBase(), 422);
+
+        $this->resetErrorBag('groupAssign');
+        $this->activeListId = $list->id;
+        $this->groupSearch = '';
+        $this->showGroupsModal = true;
+    }
+
+    public function updatedShowGroupsModal(bool $value): void
+    {
+        if (! $value) {
+            $this->activeListId = null;
+            $this->groupSearch = '';
+        }
+    }
+
+    public function assignGroup(int $groupId, AssignCustomerGroupPriceListAction $action): void
+    {
+        Gate::authorize('pricing_lists.assign');
+        $this->resetErrorBag('groupAssign');
+        if ($this->activeListId === null) {
+            return;
+        }
+
+        $companyId = $this->activeCompanyId();
+        $list = $this->companyPriceList($this->activeListId);
+        $group = CustomerGroup::query()
+            ->forCompany($companyId)
+            ->active()
+            ->findOrFail($groupId);
+
+        try {
+            $action->execute($this->actor(), $group, $list);
+            RequestMemo::forget('pricing.');
+        } catch (AuthorizationException) {
+            $this->addError('groupAssign', __('Unable to complete the request. Please review the data and try again.'));
+
+            return;
+        } catch (InvalidArgumentException $exception) {
+            $this->addError('groupAssign', $exception->getMessage());
+
+            return;
+        } catch (Throwable $exception) {
+            $this->addError('groupAssign', UserSafeError::message($exception));
+
+            return;
+        }
+
+        Flux::toast(variant: 'success', text: str_starts_with(app()->getLocale(), 'ar')
+            ? 'تم ربط مجموعة العملاء بقائمة الأسعار.'
+            : 'Customer group assigned to price list.');
+    }
+
+    public function removeGroup(int $groupId, AssignCustomerGroupPriceListAction $action): void
+    {
+        Gate::authorize('pricing_lists.assign');
+        $this->resetErrorBag('groupAssign');
+        if ($this->activeListId === null) {
+            return;
+        }
+
+        $companyId = $this->activeCompanyId();
+        $group = CustomerGroup::query()
+            ->forCompany($companyId)
+            ->where('price_list_id', $this->activeListId)
+            ->findOrFail($groupId);
+
+        try {
+            $action->execute($this->actor(), $group, null);
+            RequestMemo::forget('pricing.');
+        } catch (AuthorizationException) {
+            $this->addError('groupAssign', __('Unable to complete the request. Please review the data and try again.'));
+
+            return;
+        } catch (InvalidArgumentException $exception) {
+            $this->addError('groupAssign', $exception->getMessage());
+
+            return;
+        } catch (Throwable $exception) {
+            $this->addError('groupAssign', UserSafeError::message($exception));
+
+            return;
+        }
+
+        Flux::toast(variant: 'success', text: str_starts_with(app()->getLocale(), 'ar')
+            ? 'تم فك ربط المجموعة وعاد عملاؤها للسعر الافتراضي.'
+            : 'Group unlinked; customers reverted to default pricing.');
+    }
+
     public function openOverrides(int $listId): void
     {
         Gate::authorize('pricing_lists.overrides');
@@ -543,8 +642,10 @@ new #[Title('Price lists')] class extends Component
 
         $query = PriceList::query()
             ->where('company_id', $companyId)
+            ->with(['customerGroups' => fn ($q) => $q->where('status', 'active')->orderBy($isArabic ? 'name_ar' : 'name_en')->select(['id', 'price_list_id', 'name_ar', 'name_en'])])
             ->withCount([
                 'overrides',
+                'customerGroups' => fn ($q) => $q->where('status', 'active'),
                 'customers' => fn ($q) => $q->where('status', 'active')->whereNull('merged_into_id'),
             ])
             ->when($this->search !== '', function ($q): void {
@@ -571,13 +672,46 @@ new #[Title('Price lists')] class extends Component
         $activeList = null;
         $assignedCustomers = collect();
         $availableCustomers = collect();
+        $assignedGroups = collect();
+        $availableGroups = collect();
         $existingOverrides = collect();
         $overrideProducts = collect();
         $overrideUnits = collect();
         $calculatedUnitPrice = null;
 
-        if (($this->showCustomersModal || $this->showOverridesModal) && $this->activeListId !== null) {
+        if (($this->showCustomersModal || $this->showGroupsModal || $this->showOverridesModal) && $this->activeListId !== null) {
             $activeList = PriceList::query()->where('company_id', $companyId)->find($this->activeListId);
+        }
+
+        if ($this->showGroupsModal && $activeList !== null) {
+            $assignedGroups = CustomerGroup::query()
+                ->forCompany($companyId)
+                ->active()
+                ->where('price_list_id', $activeList->id)
+                ->withCount(['customers as active_customers_count' => fn ($q) => $q->where('status', 'active')->whereNull('merged_into_id')])
+                ->orderBy($isArabic ? 'name_ar' : 'name_en')
+                ->limit(100)
+                ->get(['id', 'code', 'name_ar', 'name_en', 'price_list_id']);
+
+            $availableGroupsQuery = CustomerGroup::query()
+                ->forCompany($companyId)
+                ->active()
+                ->where(fn ($q) => $q->whereNull('price_list_id')->orWhere('price_list_id', '!=', $activeList->id));
+
+            if ($this->groupSearch !== '') {
+                $term = '%'.trim($this->groupSearch).'%';
+                $availableGroupsQuery->where(fn ($q) => $q
+                    ->where('name_ar', 'like', $term)
+                    ->orWhere('name_en', 'like', $term)
+                    ->orWhere('code', 'like', $term));
+            }
+
+            $availableGroups = $availableGroupsQuery
+                ->with('priceList:id,name_ar,name_en')
+                ->withCount(['customers as active_customers_count' => fn ($q) => $q->where('status', 'active')->whereNull('merged_into_id')])
+                ->orderBy($isArabic ? 'name_ar' : 'name_en')
+                ->limit(50)
+                ->get(['id', 'code', 'name_ar', 'name_en', 'price_list_id']);
         }
 
         if ($this->showCustomersModal && $activeList !== null) {
@@ -665,6 +799,8 @@ new #[Title('Price lists')] class extends Component
             'activeList' => $activeList,
             'assignedCustomers' => $assignedCustomers,
             'availableCustomers' => $availableCustomers,
+            'assignedGroups' => $assignedGroups,
+            'availableGroups' => $availableGroups,
             'existingOverrides' => $existingOverrides,
             'overrideProducts' => $overrideProducts,
             'overrideUnits' => $overrideUnits,
@@ -680,7 +816,7 @@ new #[Title('Price lists')] class extends Component
 @endphp
 <x-app.page
     :title="$pt('قوائم الأسعار', 'Price lists')"
-    :description="$pt('أنشئ قوائم أسعار لفئات عملائك (مثل: جملة، نصف جملة، مزارع) بنسبة خصم أو زيادة، واربط العملاء بها ليُطبّق السعر تلقائيًا في نقطة البيع.', 'Create customer pricing tiers (e.g. Wholesale, Farms) with a discount or markup and assign customers so POS applies their price automatically.')"
+    :description="$pt('أنشئ قوائم أسعار (مثل: جملة، نصف جملة، مزارع) بنسبة خصم أو زيادة، واربط بها مجموعات العملاء ليُطبّق السعر تلقائيًا على كل عملاء المجموعة في نقطة البيع.', 'Create price lists (e.g. Wholesale, Farms) with a discount or markup and link customer groups so every customer in the group automatically gets that price in POS.')"
     :breadcrumbs="$pt('التسعير', 'Pricing')"
     max-width="7xl"
 >
@@ -767,7 +903,10 @@ new #[Title('Price lists')] class extends Component
 
                             <div class="flex flex-wrap items-center gap-4 text-xs text-text-muted">
                                 @if (! $list->isBase())
-                                    <span><strong class="text-text-primary">{{ $list->customers_count }}</strong> {{ $pt('عميل مربوط', 'assigned customers') }}</span>
+                                    <span><strong class="text-text-primary">{{ $list->customer_groups_count }}</strong> {{ $pt('مجموعة عملاء', 'customer groups') }}</span>
+                                    @if ($list->customers_count > 0)
+                                        <span><strong class="text-text-primary">{{ $list->customers_count }}</strong> {{ $pt('عميل منفرد', 'individual customers') }}</span>
+                                    @endif
                                 @endif
                                 <span><strong class="text-text-primary">{{ $list->overrides_count }}</strong> {{ $pt('صنف بسعر مخصص', 'custom product prices') }}</span>
                                 @if ($list->effective_from || $list->effective_to)
@@ -776,6 +915,15 @@ new #[Title('Price lists')] class extends Component
                                     <span>{{ $pt('سارية دائمًا', 'Always active') }}</span>
                                 @endif
                             </div>
+
+                            @if (! $list->isBase() && $list->customerGroups->isNotEmpty())
+                                <div class="flex flex-wrap items-center gap-1.5 pt-0.5 text-xs">
+                                    <span class="text-text-muted">{{ $pt('المجموعات المربوطة:', 'Linked groups:') }}</span>
+                                    @foreach ($list->customerGroups as $linkedGroup)
+                                        <flux:badge color="sky" size="sm">{{ HumanName::name($linkedGroup) }}</flux:badge>
+                                    @endforeach
+                                </div>
+                            @endif
                         </div>
 
                         <div class="flex flex-wrap items-center gap-2">
@@ -785,13 +933,18 @@ new #[Title('Price lists')] class extends Component
                                 @endcan
                             @else
                                 @can('pricing_lists.assign')
-                                    <flux:button type="button" size="sm" variant="primary" icon="user-group" wire:click="openCustomers({{ $list->id }})">
-                                        {{ $pt('إدارة العملاء', 'Manage customers') }} ({{ $list->customers_count }})
+                                    <flux:button type="button" size="sm" variant="primary" icon="user-group" wire:click="openGroups({{ $list->id }})">
+                                        {{ $pt('مجموعات العملاء', 'Customer groups') }} ({{ $list->customer_groups_count }})
                                     </flux:button>
                                 @endcan
                                 @can('pricing_lists.overrides')
                                     <flux:button type="button" size="sm" variant="subtle" icon="tag" wire:click="openOverrides({{ $list->id }})">
                                         {{ $pt('أسعار مخصصة للأصناف', 'Custom product prices') }} ({{ $list->overrides_count }})
+                                    </flux:button>
+                                @endcan
+                                @can('pricing_lists.assign')
+                                    <flux:button type="button" size="sm" variant="ghost" wire:click="openCustomers({{ $list->id }})">
+                                        {{ $pt('عملاء منفردون', 'Individual customers') }}@if($list->customers_count > 0) ({{ $list->customers_count }})@endif
                                     </flux:button>
                                 @endcan
                                 @can('pricing_lists.manage')
@@ -1076,6 +1229,78 @@ new #[Title('Price lists')] class extends Component
                             </div>
                         @empty
                             <div class="px-3 py-5 text-center text-xs text-text-muted">{{ $pt('لا توجد أسعار مخصصة؛ كل المنتجات تحسب تلقائيًا حسب نسبة القائمة.', 'No custom prices yet; all products follow the list percentage.') }}</div>
+                        @endforelse
+                    </div>
+                </div>
+            </div>
+        </flux:modal>
+    @endif
+
+    {{-- Manage Customer Groups Modal --}}
+    @if ($showGroupsModal && $activeList)
+        <flux:modal wire:model="showGroupsModal" name="price-list-groups" class="md:w-[46rem]">
+            <div class="space-y-4">
+                <div class="flex items-start justify-between gap-3">
+                    <div>
+                        <flux:heading size="lg">{{ $pt('مجموعات العملاء في قائمة', 'Customer groups in') }} «{{ HumanName::name($activeList) }}»</flux:heading>
+                        <flux:text class="mt-1">{{ $pt('أي عميل داخل هذه المجموعات سيأخذ أسعار القائمة تلقائيًا في نقطة البيع دون الحاجة لربطه بشكل منفرد.', 'Every customer in these groups automatically gets this list’s prices in POS without per-customer setup.') }}</flux:text>
+                    </div>
+                    <flux:button size="sm" variant="ghost" wire:click="$set('showGroupsModal', false)">{{ __('Close') }}</flux:button>
+                </div>
+
+                @error('groupAssign')
+                    <flux:callout variant="danger" icon="exclamation-triangle">{{ $message }}</flux:callout>
+                @enderror
+
+                @if (! $activeList->isEffective())
+                    <flux:callout variant="warning" icon="exclamation-triangle">{{ $pt('هذه القائمة غير مفعلة حاليًا؛ فعّلها أولًا لتتمكن من ربط مجموعات العملاء بها.', 'This list is currently inactive or outside its validity dates; activate it before linking groups.') }}</flux:callout>
+                @endif
+
+                <div class="rounded-xl border border-border bg-surface-muted/30 p-3.5 space-y-3">
+                    <flux:input
+                        wire:model.live.debounce.250ms="groupSearch"
+                        size="sm"
+                        icon="magnifying-glass"
+                        :label="$pt('ربط مجموعة عملاء بالقائمة', 'Link a customer group')"
+                        :placeholder="$pt('ابحث باسم المجموعة أو كودها...', 'Search group name or code...')"
+                    />
+                    <div class="max-h-52 divide-y divide-border overflow-y-auto rounded-lg border border-border bg-surface">
+                        @forelse ($availableGroups as $group)
+                            <div wire:key="avail-group-{{ $group->id }}" class="flex items-center justify-between gap-3 px-3 py-2 text-sm">
+                                <div class="min-w-0">
+                                    <div class="truncate font-medium">{{ HumanName::name($group) }}</div>
+                                    <div class="flex flex-wrap items-center gap-2 text-xs text-text-muted">
+                                        <span>{{ $group->active_customers_count }} {{ $pt('عميل', 'customers') }}</span>
+                                        @if ($group->priceList)
+                                            <span>· {{ $pt('حاليًا:', 'Currently:') }} {{ HumanName::name($group->priceList) }}</span>
+                                        @endif
+                                    </div>
+                                </div>
+                                <flux:button type="button" size="xs" variant="primary" wire:click="assignGroup({{ $group->id }})" :disabled="! $activeList->isEffective()">
+                                    {{ $pt('+ ربط المجموعة', '+ Link group') }}
+                                </flux:button>
+                            </div>
+                        @empty
+                            <div class="px-3 py-4 text-center text-xs text-text-muted">{{ $pt('لا توجد مجموعات عملاء متاحة مطابقة للبحث.', 'No matching available customer groups.') }}</div>
+                        @endforelse
+                    </div>
+                </div>
+
+                <div class="space-y-2">
+                    <h3 class="text-sm font-bold text-text-primary">{{ $pt('المجموعات المربوطة حاليًا', 'Currently linked groups') }} ({{ $assignedGroups->count() }})</h3>
+                    <div class="max-h-56 divide-y divide-border overflow-y-auto rounded-xl border border-border bg-surface">
+                        @forelse ($assignedGroups as $group)
+                            <div wire:key="assigned-group-{{ $group->id }}" class="flex items-center justify-between gap-3 px-3 py-2.5 text-sm">
+                                <div class="min-w-0">
+                                    <div class="truncate font-semibold">{{ HumanName::name($group) }}</div>
+                                    <div class="text-xs text-text-muted">{{ $group->active_customers_count }} {{ $pt('عميل في المجموعة', 'customers in group') }}</div>
+                                </div>
+                                <flux:button type="button" size="xs" variant="ghost" wire:click="removeGroup({{ $group->id }})">
+                                    {{ $pt('إزالة', 'Unlink') }}
+                                </flux:button>
+                            </div>
+                        @empty
+                            <div class="px-3 py-5 text-center text-xs text-text-muted">{{ $pt('لا توجد مجموعات مربوطة بهذه القائمة بعد.', 'No customer groups linked to this list yet.') }}</div>
                         @endforelse
                     </div>
                 </div>

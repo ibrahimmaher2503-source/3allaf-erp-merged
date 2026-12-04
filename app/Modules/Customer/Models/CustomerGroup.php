@@ -6,6 +6,8 @@ namespace App\Modules\Customer\Models;
 
 use App\Models\User;
 use App\Modules\Platform\Models\Company;
+use App\Modules\Pricing\Models\PriceList;
+use DateTimeInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -16,7 +18,9 @@ final class CustomerGroup extends Model
 {
     protected $fillable = [
         'company_id',
-        'parent_id', 'code',
+        'parent_id',
+        'price_list_id',
+        'code',
         'name_ar',
         'name_en', 'sort_order',
         'status',
@@ -50,6 +54,39 @@ final class CustomerGroup extends Model
     public function parent(): BelongsTo
     {
         return $this->belongsTo(self::class, 'parent_id');
+    }
+
+    /** @return BelongsTo<PriceList, $this> */
+    public function priceList(): BelongsTo
+    {
+        return $this->belongsTo(PriceList::class);
+    }
+
+    public function effectivePriceList(?DateTimeInterface $at = null): ?PriceList
+    {
+        $current = $this;
+        $seen = [];
+
+        for ($hop = 0; $hop < 6 && $current !== null; $hop++) {
+            if (in_array((int) $current->id, $seen, true) || $current->status !== 'active') {
+                return null;
+            }
+            $seen[] = (int) $current->id;
+
+            $list = $current->relationLoaded('priceList') ? $current->priceList : $current->priceList()->first();
+            if ($list !== null && (int) $list->company_id === (int) $current->company_id && $list->isEffective($at)) {
+                return $list;
+            }
+
+            if ($current->parent_id === null) {
+                break;
+            }
+            $current = $current->relationLoaded('parent')
+                ? $current->parent
+                : $current->parent()->with('priceList')->first();
+        }
+
+        return null;
     }
 
     /** @return HasMany<CustomerGroup, $this> */

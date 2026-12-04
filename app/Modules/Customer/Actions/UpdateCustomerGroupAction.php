@@ -8,6 +8,7 @@ use App\Models\User;
 use App\Modules\Customer\Models\CustomerGroup;
 use App\Modules\Platform\Actions\RecordAuditEvent;
 use App\Modules\Platform\Models\Store;
+use App\Modules\Pricing\Models\PriceList;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
@@ -39,9 +40,23 @@ final class UpdateCustomerGroupAction
             throw new InvalidArgumentException(__('A customer group cannot be its own parent.'));
         }
 
+        $hasPriceListKey = array_key_exists('price_list_id', $data);
+        $requestedPriceListId = $hasPriceListKey && filled($data['price_list_id']) ? (int) $data['price_list_id'] : null;
+
         try {
-            return DB::transaction(function () use ($actor, $group, $store, $nameAr, $nameEn, $code, $sortOrder, $status, $parentId): CustomerGroup {
+            return DB::transaction(function () use ($actor, $group, $store, $nameAr, $nameEn, $code, $sortOrder, $status, $parentId, $hasPriceListKey, $requestedPriceListId): CustomerGroup {
                 $locked = CustomerGroup::query()->forCompany((int) $store->company_id)->lockForUpdate()->findOrFail($group->id);
+                $priceListId = $hasPriceListKey ? $requestedPriceListId : ($locked->price_list_id !== null ? (int) $locked->price_list_id : null);
+                $currentPriceListId = $locked->price_list_id !== null ? (int) $locked->price_list_id : null;
+                if ($hasPriceListKey && $priceListId !== $currentPriceListId) {
+                    Gate::forUser($actor)->authorize('pricing_lists.assign');
+                    if ($priceListId !== null) {
+                        $priceList = PriceList::query()->where('company_id', (int) $store->company_id)->find($priceListId);
+                        if ($priceList === null || $priceList->isBase() || ! $priceList->isEffective()) {
+                            throw new InvalidArgumentException(__('Select an active price list belonging to the customer company.'));
+                        }
+                    }
+                }
                 $parent = $parentId === null
                     ? null
                     : CustomerGroup::query()->forCompany((int) $store->company_id)->active()->lockForUpdate()->find($parentId);
@@ -62,9 +77,10 @@ final class UpdateCustomerGroupAction
                     throw new InvalidArgumentException(__('A customer group with this name already exists in this company.'));
                 }
 
-                $before = $locked->only(['parent_id', 'name_ar', 'name_en', 'status', 'lock_version']);
+                $before = $locked->only(['parent_id', 'price_list_id', 'name_ar', 'name_en', 'status', 'lock_version']);
                 $locked->fill([
                     'parent_id' => $parent?->id,
+                    'price_list_id' => $priceListId,
                     'code' => $code,
                     'name_ar' => $nameAr,
                     'name_en' => $nameEn,
@@ -74,13 +90,13 @@ final class UpdateCustomerGroupAction
                     'lock_version' => ((int) $locked->lock_version) + 1,
                 ])->save();
 
-                $saved = $locked->fresh(['parent']);
+                $saved = $locked->fresh(['parent', 'priceList']);
                 app(RecordAuditEvent::class)->execute(
                     category: 'customer_master_data',
                     event: 'customer_group_updated',
                     source: $saved,
                     before: $before,
-                    after: $saved->only(['parent_id', 'name_ar', 'name_en', 'status', 'lock_version']),
+                    after: $saved->only(['parent_id', 'price_list_id', 'name_ar', 'name_en', 'status', 'lock_version']),
                     branchId: (int) $store->branch_id,
                     storeId: (int) $store->id,
                     metadata: ['actor_id' => $actor->id, 'company_scoped' => true],

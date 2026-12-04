@@ -47,7 +47,7 @@ final class EffectivePriceResolver
             return null;
         }
 
-        $customer = $customerId === null ? null : RequestMemo::remember('pricing.customer.'.$customerId, fn (): ?Customer => Customer::query()->with(['createdStore', 'priceList'])->find($customerId));
+        $customer = $customerId === null ? null : RequestMemo::remember('pricing.customer.'.$customerId, fn (): ?Customer => Customer::query()->with(['createdStore', 'priceList', 'group.priceList', 'group.parent.priceList'])->find($customerId));
         if ($customer !== null && (int) $customer->createdStore?->company_id !== (int) $store->company_id) {
             $customer = null;
         }
@@ -69,6 +69,24 @@ final class EffectivePriceResolver
             $resolved = $this->lists->resolveForUnit($product, $unit, $customer->priceList, $at);
 
             return $this->line($product, $store, $unit, $resolved->finalPrice, 'customer_price_list', str_starts_with(app()->getLocale(), 'ar') ? $customer->priceList->name_ar : $customer->priceList->name_en, $resolved->priceListId, null, $resolved->overrideId ?? $resolved->baseOverrideId, $customer->priceList);
+        }
+
+        $groupList = $customer?->group?->effectivePriceList($at);
+        if ($groupList !== null && (int) $groupList->company_id === (int) $store->company_id) {
+            $resolved = $this->lists->resolveForUnit($product, $unit, $groupList, $at);
+
+            return $this->line(
+                $product,
+                $store,
+                $unit,
+                $resolved->finalPrice,
+                'customer_group_price_list',
+                str_starts_with(app()->getLocale(), 'ar') ? $groupList->name_ar : $groupList->name_en,
+                $resolved->priceListId,
+                null,
+                $resolved->overrideId ?? $resolved->baseOverrideId,
+                $groupList,
+            );
         }
 
         if ($unit->is_base_unit) {

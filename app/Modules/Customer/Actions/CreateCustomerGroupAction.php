@@ -8,6 +8,7 @@ use App\Models\User;
 use App\Modules\Customer\Models\CustomerGroup;
 use App\Modules\Platform\Actions\RecordAuditEvent;
 use App\Modules\Platform\Models\Store;
+use App\Modules\Pricing\Models\PriceList;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
@@ -30,9 +31,17 @@ final class CreateCustomerGroupAction
         }
 
         $parentId = filled($data['parent_id'] ?? null) ? (int) $data['parent_id'] : null;
+        $priceListId = filled($data['price_list_id'] ?? null) ? (int) $data['price_list_id'] : null;
+        if ($priceListId !== null) {
+            Gate::forUser($actor)->authorize('pricing_lists.assign');
+            $priceList = PriceList::query()->where('company_id', (int) $store->company_id)->find($priceListId);
+            if ($priceList === null || $priceList->isBase() || ! $priceList->isEffective()) {
+                throw new InvalidArgumentException(__('Select an active price list belonging to the customer company.'));
+            }
+        }
 
         try {
-            return DB::transaction(function () use ($actor, $store, $nameAr, $nameEn, $code, $sortOrder, $parentId): CustomerGroup {
+            return DB::transaction(function () use ($actor, $store, $nameAr, $nameEn, $code, $sortOrder, $parentId, $priceListId): CustomerGroup {
                 $parent = $parentId === null
                     ? null
                     : CustomerGroup::query()->forCompany((int) $store->company_id)->active()->lockForUpdate()->find($parentId);
@@ -49,6 +58,7 @@ final class CreateCustomerGroupAction
                 $group = CustomerGroup::query()->create([
                     'company_id' => $store->company_id,
                     'parent_id' => $parent?->id,
+                    'price_list_id' => $priceListId,
                     'code' => $code,
                     'name_ar' => $nameAr,
                     'name_en' => $nameEn,
@@ -63,13 +73,13 @@ final class CreateCustomerGroupAction
                     category: 'customer_master_data',
                     event: 'customer_group_created',
                     source: $group,
-                    after: $group->only(['company_id', 'parent_id', 'name_ar', 'name_en', 'status', 'lock_version']),
+                    after: $group->only(['company_id', 'parent_id', 'price_list_id', 'name_ar', 'name_en', 'status', 'lock_version']),
                     branchId: (int) $store->branch_id,
                     storeId: (int) $store->id,
                     metadata: ['actor_id' => $actor->id, 'company_scoped' => true],
                 );
 
-                return $group->fresh(['parent']);
+                return $group->fresh(['parent', 'priceList']);
             });
         } catch (UniqueConstraintViolationException $exception) {
             throw new InvalidArgumentException(__('A customer group with this name already exists in this company.'), previous: $exception);
