@@ -13,6 +13,7 @@ final class InvoiceDiscount
         if ($type === null) {
             return '0.00';
         }
+        $value = trim($value);
         if (! in_array($type, ['fixed', 'percentage'], true) || ! preg_match('/^\d+(?:\.\d{1,2})?$/', $value)) {
             throw new InvalidArgumentException(__('Enter a valid cart discount.'));
         }

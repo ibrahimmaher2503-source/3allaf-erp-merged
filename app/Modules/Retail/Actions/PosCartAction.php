@@ -12,8 +12,11 @@ use App\Modules\Inventory\Models\StockBalance;
 use App\Modules\Platform\Actions\RecordAuditEvent;
 use App\Modules\Platform\Models\Store;
 use App\Modules\Pricing\Services\EffectivePriceResolver;
+use App\Modules\Pricing\Services\OpenPricePolicy;
 use App\Modules\Retail\Data\PosContext;
 use App\Modules\Retail\Models\PosOpenOrder;
+use App\Modules\Retail\Services\DiscountPolicy;
+use App\Modules\Retail\Support\DecimalMoney;
 use App\Modules\Retail\Support\PosCartSnapshot;
 use App\Modules\Retail\Support\PosContextResolver;
 use App\Modules\Retail\Support\PosOpenOrderManager;
@@ -21,6 +24,7 @@ use App\Support\ProductQuantity;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
 use InvalidArgumentException;
 use Throwable;
 
@@ -162,6 +166,223 @@ final class PosCartAction
         $this->mutate($request, $user, function () use ($request): void {
             $request->session()->forget('pos.cart');
         });
+    }
+
+    public function setLinePrice(Request $request, User $user, int $productId, string $amount, ?string $reason = null, ?int $expectedRevision = null): void
+    {
+        Gate::forUser($user)->authorize('pos_sales.open_price');
+        $this->mutate($request, $user, function (PosContext $context) use ($request, $user, $productId, $amount, $reason, $expectedRevision): void {
+            $store = $this->store($context);
+            $cart = collect($request->session()->get('pos.cart', []));
+            $index = $cart->search(fn (array $line): bool => (int) ($line['product_id'] ?? 0) === $productId);
+            if ($index === false) {
+                throw new InvalidArgumentException(__('The requested cart line was not found.'));
+            }
+            $line = $cart[$index];
+            if ($expectedRevision !== null && (int) ($line['pricing_revision'] ?? 0) !== $expectedRevision) {
+                throw new InvalidArgumentException(__('The price changed in another request. Review it and try again.'));
+            }
+
+            $customerId = $request->session()->get('pos.customer_id');
+            $price = $this->prices->resolve(
+                (int) $line['product_id'],
+                $store->id,
+                productUnitId: filled($line['product_unit_id'] ?? null) ? (int) $line['product_unit_id'] : null,
+                customerId: $customerId ? (int) $customerId : null,
+            );
+            if ($price === null) {
+                throw new InvalidArgumentException(__('The product has no effective price.'));
+            }
+
+            $trimmedAmount = trim($amount);
+            $trimmedReason = filled($reason) ? trim((string) $reason) : null;
+            $reference = DecimalMoney::normalize((string) ($price->reference_amount ?? $price->amount), 4);
+            app(OpenPricePolicy::class)->validateOrThrow(
+                referenceAmount: $reference,
+                requestedAmount: $trimmedAmount,
+                minimum: $price->minimum_selling_price ?? $price->open_price_minimum,
+                maximum: $price->open_price_maximum === null ? null : (string) $price->open_price_maximum,
+                hasPermission: true,
+                reason: $trimmedReason,
+                allowBelowMinimum: $user->can('pos_sales.override_below_minimum'),
+            );
+
+            $normalizedAmount = DecimalMoney::normalize($trimmedAmount, 4);
+            $newGross = DecimalMoney::round(bcmul((string) $line['quantity'], $normalizedAmount, 8));
+            $existingDiscount = (string) ($line['discount_amount'] ?? '0.00');
+            if (bccomp($existingDiscount, $newGross, 2) > 0) {
+                throw new InvalidArgumentException(__('A line discount cannot exceed the line value.'));
+            }
+
+            $before = ['amount' => $line['open_price_amount'] ?? null, 'revision' => (int) ($line['pricing_revision'] ?? 0)];
+            $line['open_price_amount'] = $normalizedAmount;
+            $line['open_price_reason'] = $trimmedReason;
+            unset($line['open_price_approval_id'], $line['open_price_approval_state']);
+            $line['pricing_revision'] = $before['revision'] + 1;
+            $cart[$index] = $line;
+            $request->session()->put('pos.cart', $cart->values()->all());
+
+            app(RecordAuditEvent::class)->execute(
+                category: 'pricing',
+                event: 'pos_cart_open_price_set',
+                before: $before,
+                after: [
+                    'reference' => $reference,
+                    'amount' => $line['open_price_amount'],
+                    'minimum' => $price->minimum_selling_price ?? $price->open_price_minimum,
+                    'maximum' => $price->open_price_maximum,
+                    'revision' => $line['pricing_revision'],
+                ],
+                branchId: (int) $store->branch_id,
+                storeId: (int) $store->id,
+                reasonText: $trimmedReason,
+                metadata: ['product_id' => $productId, 'actor_id' => $user->id],
+            );
+        });
+    }
+
+    public function resetLinePrice(Request $request, User $user, int $productId): void
+    {
+        Gate::forUser($user)->authorize('pos_sales.open_price');
+        $this->mutate($request, $user, function (PosContext $context) use ($request, $user, $productId): void {
+            $store = $this->store($context);
+            $cart = collect($request->session()->get('pos.cart', []));
+            $index = $cart->search(fn (array $line): bool => (int) ($line['product_id'] ?? 0) === $productId);
+            if ($index === false) {
+                throw new InvalidArgumentException(__('The requested cart line was not found.'));
+            }
+            $line = $cart[$index];
+            $before = ['amount' => $line['open_price_amount'] ?? null, 'revision' => (int) ($line['pricing_revision'] ?? 0)];
+            if ($before['amount'] === null) {
+                return;
+            }
+            unset(
+                $line['open_price_amount'],
+                $line['open_price_reason'],
+                $line['open_price_approval_id'],
+                $line['open_price_approval_state'],
+            );
+            $line['pricing_revision'] = $before['revision'] + 1;
+            $cart[$index] = $line;
+            $request->session()->put('pos.cart', $cart->values()->all());
+
+            app(RecordAuditEvent::class)->execute(
+                category: 'pricing',
+                event: 'pos_cart_open_price_reset',
+                before: $before,
+                after: ['amount' => null, 'revision' => $line['pricing_revision']],
+                branchId: (int) $store->branch_id,
+                storeId: (int) $store->id,
+                metadata: ['product_id' => $productId, 'actor_id' => $user->id],
+            );
+        });
+    }
+
+    public function setLineDiscount(Request $request, User $user, int $productId, string $discountAmount, string $discountType = DiscountPolicy::TYPE_LINE, ?string $reason = null, ?int $expectedRevision = null): void
+    {
+        Gate::forUser($user)->authorize('pos_sales.apply_discount');
+        $this->mutate($request, $user, function (PosContext $context) use ($request, $user, $productId, $discountAmount, $discountType, $reason, $expectedRevision): void {
+            $store = $this->store($context);
+            $cart = collect($request->session()->get('pos.cart', []));
+            $index = $cart->search(fn (array $line): bool => (int) ($line['product_id'] ?? 0) === $productId);
+            if ($index === false) {
+                throw new InvalidArgumentException(__('The requested cart line was not found.'));
+            }
+            $line = $cart[$index];
+            if ($expectedRevision !== null && (int) ($line['discount_revision'] ?? 0) !== $expectedRevision) {
+                throw new InvalidArgumentException(__('The discount changed in another request. Review the current value and try again.'));
+            }
+
+            $existingType = filled($line['discount_type'] ?? null) ? (string) $line['discount_type'] : null;
+            $before = [
+                'type' => $existingType,
+                'amount' => (string) ($line['discount_amount'] ?? '0.00'),
+                'revision' => (int) ($line['discount_revision'] ?? 0),
+            ];
+
+            $trimmedAmount = trim($discountAmount);
+            if ($trimmedAmount === '' || (is_numeric($trimmedAmount) && bccomp(DecimalMoney::round($trimmedAmount), '0', 2) === 0)) {
+                unset(
+                    $line['discount_type'],
+                    $line['discount_amount'],
+                    $line['discount_reason'],
+                    $line['discount_replaces'],
+                    $line['discount_previous_type'],
+                    $line['discount_previous_amount'],
+                    $line['discount_approval_id'],
+                    $line['discount_approval_state'],
+                );
+                $line['discount_revision'] = $before['revision'] + 1;
+                $cart[$index] = $line;
+                $request->session()->put('pos.cart', $cart->values()->all());
+
+                if ($existingType !== null || bccomp($before['amount'], '0', 2) > 0) {
+                    app(RecordAuditEvent::class)->execute(
+                        category: 'retail',
+                        event: 'pos_cart_discount_removed',
+                        before: $before,
+                        after: ['type' => null, 'amount' => '0.00', 'revision' => $line['discount_revision']],
+                        branchId: (int) $store->branch_id,
+                        storeId: (int) $store->id,
+                        metadata: ['product_id' => $productId, 'actor_id' => $user->id],
+                    );
+                }
+
+                return;
+            }
+
+            $customerId = $request->session()->get('pos.customer_id');
+            $price = $this->prices->resolve(
+                (int) $line['product_id'],
+                $store->id,
+                productUnitId: filled($line['product_unit_id'] ?? null) ? (int) $line['product_unit_id'] : null,
+                customerId: $customerId ? (int) $customerId : null,
+            );
+            if ($price === null) {
+                throw new InvalidArgumentException(__('The product has no effective price.'));
+            }
+
+            $unitPrice = (string) ($line['open_price_amount'] ?? $price->amount);
+            $gross = DecimalMoney::round(bcmul((string) $line['quantity'], $unitPrice, 8));
+            $roundedAmount = DecimalMoney::round($trimmedAmount);
+            $trimmedReason = filled($reason) ? trim((string) $reason) : null;
+            $resolved = app(DiscountPolicy::class)->buildLineDiscount(
+                actor: $user,
+                discountAmount: $roundedAmount,
+                baseAmount: $gross,
+                newType: $discountType,
+                existingType: $existingType,
+                reason: $trimmedReason,
+                approved: true,
+            );
+
+            $line['discount_type'] = $resolved['discount_type'];
+            $line['discount_amount'] = DecimalMoney::round($resolved['discount_amount']);
+            $line['discount_reason'] = $trimmedReason;
+            $line['discount_replaces'] = $resolved['replaces'] ?? $existingType;
+            $line['discount_previous_type'] = $existingType;
+            $line['discount_previous_amount'] = $before['amount'];
+            $line['discount_revision'] = $before['revision'] + 1;
+            unset($line['discount_approval_id'], $line['discount_approval_state']);
+            $cart[$index] = $line;
+            $request->session()->put('pos.cart', $cart->values()->all());
+
+            app(RecordAuditEvent::class)->execute(
+                category: 'retail',
+                event: $existingType === null ? 'pos_cart_discount_applied' : 'pos_cart_discount_replaced',
+                before: $before,
+                after: ['type' => $line['discount_type'], 'amount' => $line['discount_amount'], 'revision' => $line['discount_revision']],
+                branchId: (int) $store->branch_id,
+                storeId: (int) $store->id,
+                reasonText: $trimmedReason,
+                metadata: ['product_id' => $productId, 'actor_id' => $user->id],
+            );
+        });
+    }
+
+    public function removeLineDiscount(Request $request, User $user, int $productId): void
+    {
+        $this->setLineDiscount($request, $user, $productId, '0.00');
     }
 
     private function persist(Request $request, User $user, PosContext $context): void

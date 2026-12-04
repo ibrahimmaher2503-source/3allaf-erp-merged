@@ -59,29 +59,29 @@ final class OpenPricePolicy
             return ['allowed' => false, 'reason' => __('Open-price selling is blocked while offline.')];
         }
 
-        if ($minimum === null || trim($referenceAmount) === '') {
-            return ['allowed' => false, 'reason' => __('A minimum selling price is required before editing the price.')];
+        if (trim($referenceAmount) === '') {
+            return ['allowed' => false, 'reason' => __('Open-price policy values are invalid.')];
         }
 
         try {
             $referenceAmount = DecimalMoney::normalize($referenceAmount, 4);
             $requestedAmount = DecimalMoney::normalize($requestedAmount, 4);
-            $minimum = DecimalMoney::normalize($minimum, 4);
+            $minimum = $minimum === null ? null : DecimalMoney::normalize($minimum, 4);
             $maximum = $maximum === null ? null : DecimalMoney::normalize($maximum, 4);
         } catch (\InvalidArgumentException) {
             return ['allowed' => false, 'reason' => __('Open-price policy values must be valid decimal amounts.')];
         }
 
-        if (bccomp($referenceAmount, '0', 4) <= 0 || bccomp($minimum, '0', 4) < 0 || ($maximum !== null && bccomp($maximum, $minimum, 4) < 0)) {
+        if (bccomp($referenceAmount, '0', 4) <= 0
+            || bccomp($requestedAmount, '0', 4) <= 0
+            || ($minimum !== null && bccomp($minimum, '0', 4) < 0)
+            || ($maximum !== null && $minimum !== null && bccomp($maximum, $minimum, 4) < 0)) {
             return ['allowed' => false, 'reason' => __('Open-price policy values are invalid.')];
         }
 
-        if ((! $allowBelowMinimum && bccomp($requestedAmount, $minimum, 4) < 0) || ($maximum !== null && bccomp($requestedAmount, $maximum, 4) > 0)) {
+        if (($minimum !== null && ! $allowBelowMinimum && bccomp($requestedAmount, $minimum, 4) < 0)
+            || ($maximum !== null && bccomp($requestedAmount, $maximum, 4) > 0)) {
             return ['allowed' => false, 'reason' => __('The requested open price is outside the configured range.')];
-        }
-
-        if (blank($reason)) {
-            return ['allowed' => false, 'reason' => __('A reason is required for an open price.')];
         }
 
         return ['allowed' => true, 'reason' => null];

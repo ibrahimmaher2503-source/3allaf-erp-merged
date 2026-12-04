@@ -110,11 +110,11 @@ final class DiscountPolicy
     ): array {
         $resolution = $this->resolveApplication($existingType, $newType);
 
-        if ($resolution['action'] === 'replace' && ($reason === null || trim($reason) === '')) {
-            throw new InvalidArgumentException(__('Replacing an existing discount requires a reason.'));
+        if (bccomp($discountAmount, '0', 2) < 0 || bccomp($discountAmount, $baseAmount, 2) > 0) {
+            throw ValidationException::withMessages(['discount_amount' => __('A line discount cannot exceed the line value or be negative.')]);
         }
 
-        if ($this->requiresApproval($discountAmount, $baseAmount) && ! $approved) {
+        if (! $approved && $this->requiresApproval($discountAmount, $baseAmount)) {
             throw new InvalidArgumentException(__('This discount exceeds the approved limit and requires an approval bound to this sale.'));
         }
 

@@ -156,8 +156,7 @@ final class RetailSaleAction
             }
 
             $this->assertPricesRemainCurrent($store, $lines);
-            $this->assertOpenPriceApprovalsRemainCurrent($cashier, $store, $lines);
-            $this->assertDiscountApprovalsRemainCurrent($cashier, $store, $lines);
+            // Owner decision 2026-12-04: POS line price & discount edits apply directly without independent manager approval.
 
             $totals = $this->calculator->calculate(
                 array_map(static fn (array $line): array => [
@@ -502,9 +501,6 @@ final class RetailSaleAction
             $openPriceApproverId = null;
             if ($isOpenPrice) {
                 abort_unless($cashier->can('pos_sales.open_price'), 403);
-                if (! $product->open_price || ! $price->open_price_allowed) {
-                    throw new InvalidArgumentException(__('Open price is not enabled for this product price.'));
-                }
                 $enteredUnitPrice = DecimalMoney::normalize((string) $requested['open_price_amount'], 4);
                 $unitPrice = bcdiv($enteredUnitPrice, $factor, 4);
                 $openPriceReason = trim((string) ($requested['open_price_reason'] ?? ''));
@@ -517,25 +513,8 @@ final class RetailSaleAction
                     reason: $openPriceReason,
                     allowBelowMinimum: $cashier->can('pos_sales.override_below_minimum'),
                 );
-                $approvalLimit = PosFinancialSettingRegistry::numericValue(PosFinancialSettingRegistry::OPEN_PRICE_APPROVAL_LIMIT);
-                $openPriceApprovalRequired = $this->openPrices->requiresApproval($enteredReferencePrice, $enteredUnitPrice, $approvalLimit);
-                if ($openPriceApprovalRequired && $openPriceApprovalId === null) {
-                    throw new InvalidArgumentException(__('Independent manager approval is required for this open-price deviation.'));
-                }
-                if ($openPriceApprovalId !== null) {
-                    $openPriceApproverId = $this->assertOpenPriceApproval(
-                        $cashier,
-                        $store,
-                        $product->id,
-                        $price,
-                        $enteredReferencePrice,
-                        $enteredUnitPrice,
-                        $openPriceReason,
-                        $approvalLimit,
-                        $openPriceApprovalId,
-                        false,
-                    );
-                }
+                $openPriceApprovalRequired = false;
+                $openPriceApproverId = null;
             }
 
             $discountAmount = filled($requested['discount_amount'] ?? null)
@@ -553,28 +532,8 @@ final class RetailSaleAction
             if ($discountType !== null) {
                 abort_unless($cashier->can('pos_sales.apply_discount'), 403);
                 $gross = DecimalMoney::round(bcmul($quantity, $unitPrice, 8));
-                $discountApprovalLimit = PosFinancialSettingRegistry::numericValue(PosFinancialSettingRegistry::DISCOUNT_APPROVAL_LIMIT);
-                $discountApprovalRequired = $this->discounts->requiresApproval($discountAmount, $gross);
-                if ($discountApprovalRequired && $discountApprovalId === null) {
-                    throw new InvalidArgumentException(__('Independent manager approval is required before checkout.'));
-                }
-                if ($discountApprovalId !== null) {
-                    $discountApproverId = $this->assertDiscountApproval(
-                        $cashier,
-                        $store,
-                        (int) $product->id,
-                        $price,
-                        $gross,
-                        $discountAmount,
-                        $discountType,
-                        $discountReason,
-                        $discountReplaces,
-                        (string) ($requested['discount_previous_amount'] ?? '0.00'),
-                        $discountApprovalLimit,
-                        $discountApprovalId,
-                        false,
-                    );
-                }
+                $discountApprovalRequired = false;
+                $discountApproverId = null;
                 $payload = $this->discounts->buildLineDiscount(
                     actor: $cashier,
                     discountAmount: $discountAmount,
@@ -582,7 +541,7 @@ final class RetailSaleAction
                     newType: $discountType,
                     existingType: $discountReplaces,
                     reason: $discountReason,
-                    approved: $discountApprovalRequired || $discountApprovalId !== null,
+                    approved: true,
                 );
                 $discountAmount = DecimalMoney::round($payload['discount_amount']);
                 $discountType = $payload['discount_type'];
@@ -874,11 +833,11 @@ final class RetailSaleAction
             }
 
             $reason = trim((string) ($line['open_price_reason'] ?: $line['discount_reason']));
-            if (! $cashier->can('pos_sales.override_below_minimum') || $reason === '') {
+            if (! $cashier->can('pos_sales.override_below_minimum')) {
                 throw new InvalidArgumentException(__('The net selling price is below the minimum allowed for this unit. An authorized override and reason are required.'));
             }
             $line['below_minimum'] = true;
-            $line['minimum_override_reason'] = $reason;
+            $line['minimum_override_reason'] = $reason !== '' ? $reason : __('Authorized below-minimum override');
         }
         unset($line);
     }

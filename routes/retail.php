@@ -1329,238 +1329,62 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         return back()->with('success', __('Cart quantity updated.'));
     })->middleware('can:pos_sales.create')->name('pos.cart.quantity.legacy');
 
-    Route::post('pos/cart/discount', function (Request $request, DiscountPolicy $policy, PosContextResolver $contextResolver) {
+    Route::post('pos/cart/discount', function (Request $request, PosCartAction $cartAction) {
         /** @var User $user */
         $user = $request->user();
         abort_unless($user->can('pos_sales.apply_discount'), 403);
         $data = $request->validate([
             'product_id' => ['required', 'integer'],
-            'discount_type' => ['required', Rule::in([DiscountPolicy::TYPE_LINE, DiscountPolicy::TYPE_CUSTOMER_GROUP])],
-            'discount_amount' => ['required', 'numeric', 'gt:0'],
+            'discount_type' => ['nullable', Rule::in([DiscountPolicy::TYPE_LINE, DiscountPolicy::TYPE_CUSTOMER_GROUP])],
+            'discount_amount' => ['required', 'numeric', 'gte:0'],
             'reason' => ['nullable', 'string', 'max:500'],
-            'expected_revision' => ['required', 'integer', 'min:0'],
+            'expected_revision' => ['nullable', 'integer', 'min:0'],
         ]);
-
-        /** @var array<int, array<string, mixed>> $sessionCart */
-        $sessionCart = $request->session()->get('pos.cart', []);
-        $cart = collect($sessionCart);
-        $index = $cart->search(fn (array $line): bool => (int) $line['product_id'] === (int) $data['product_id']);
-        abort_if($index === false, 404);
-        $line = $cart[$index];
-        if ((int) ($line['discount_revision'] ?? 0) !== (int) $data['expected_revision']) {
-            return back()->withErrors(['discount' => __('The discount changed in another request. Review the current value and try again.')]);
-        }
-
-        $context = $contextResolver->resolve($user);
-        if (! $context->isReady() || $context->store === null) {
-            return back()->withErrors(['discount' => $context->disabledReason]);
-        }
-        $store = $context->store;
-        $resolver = app(EffectivePriceResolver::class);
-        $customerId = $request->session()->get('pos.customer_id');
-        $price = $resolver->resolve((int) $line['product_id'], $store->id, productUnitId: filled($line['product_unit_id'] ?? null) ? (int) $line['product_unit_id'] : null, customerId: $customerId ? (int) $customerId : null);
-        abort_if($price === null, 422, __('The product has no effective price.'));
-        $unitPrice = (string) ($line['open_price_amount'] ?? $price->amount);
-        $gross = DecimalMoney::round(bcmul((string) $line['quantity'], $unitPrice, 8));
-        $existingType = filled($line['discount_type'] ?? null) ? (string) $line['discount_type'] : null;
-
-        $discountAmount = DecimalMoney::round((string) $data['discount_amount']);
-        $requiresApproval = $policy->requiresApproval($discountAmount, $gross);
-        $approvalLimit = PosFinancialSettingRegistry::numericValue(PosFinancialSettingRegistry::DISCOUNT_APPROVAL_LIMIT);
-        $checkoutToken = (string) $request->session()->get('pos.checkout_token', Str::uuid());
-        $request->session()->put('pos.checkout_token', $checkoutToken);
-        $nextRevision = (int) ($line['discount_revision'] ?? 0) + 1;
-        $sourceHash = app(OpenPricePolicy::class)->fingerprint([
-            'product_id' => (int) $line['product_id'],
-            'store_id' => (int) $store->id,
-            'price_identity' => $resolver->identity($price),
-            'gross' => $gross,
-            'discount_amount' => $discountAmount,
-            'discount_type' => (string) $data['discount_type'],
-            'reason' => trim((string) ($data['reason'] ?? '')),
-            'existing_type' => $existingType,
-            'existing_amount' => (string) ($line['discount_amount'] ?? '0.00'),
-            'approval_limit' => $approvalLimit,
-        ]);
-        $approval = null;
-        if ($requiresApproval) {
-            $approval = app(RequestApproval::class)->execute(new ApprovalRequestData(
-                sourceType: 'pos_discount',
-                sourceId: 'cart:'.$checkoutToken.':product:'.$line['product_id'].':discount-revision:'.$nextRevision,
-                sourceVersion: $resolver->identity($price),
-                requestedAction: 'approve_discount',
-                requestPermission: 'pos_sales.apply_discount',
-                branchId: (int) $store->branch_id,
-                storeId: (int) $store->id,
-                reasonText: trim((string) ($data['reason'] ?? '')),
-                limitContext: [
-                    'product_id' => (int) $line['product_id'],
-                    'gross' => $gross,
-                    'discount_amount' => $discountAmount,
-                    'discount_type' => (string) $data['discount_type'],
-                    'approval_limit_percent' => $approvalLimit,
-                ],
-                sourceHash: $sourceHash,
-                idempotencyKey: 'POS-DISCOUNT:'.$checkoutToken.':'.$line['product_id'].':'.$nextRevision.':'.$discountAmount,
-                expiresAt: now()->addMinutes(30),
-                decisionPermission: 'pos_sales.discount_approve',
-            ));
-        }
 
         try {
-            $resolved = $policy->buildLineDiscount(
-                actor: $user,
-                discountAmount: $discountAmount,
-                baseAmount: $gross,
-                newType: (string) $data['discount_type'],
-                existingType: $existingType,
-                reason: $data['reason'] ?? null,
-                approved: $requiresApproval,
+            $cartAction->setLineDiscount(
+                $request,
+                $user,
+                (int) $data['product_id'],
+                (string) $data['discount_amount'],
+                (string) ($data['discount_type'] ?? DiscountPolicy::TYPE_LINE),
+                $data['reason'] ?? null,
+                isset($data['expected_revision']) ? (int) $data['expected_revision'] : null,
             );
-        } catch (InvalidArgumentException $exception) {
+        } catch (Throwable $exception) {
             return back()->withErrors(['discount' => UserSafeError::message($exception)]);
         }
 
-        $before = [
-            'type' => $existingType,
-            'amount' => (string) ($line['discount_amount'] ?? '0.00'),
-            'revision' => (int) ($line['discount_revision'] ?? 0),
-        ];
-        $line['discount_type'] = $resolved['discount_type'];
-        $line['discount_amount'] = DecimalMoney::round($resolved['discount_amount']);
-        $line['discount_reason'] = $data['reason'] ?? null;
-        $line['discount_replaces'] = $resolved['replaces'] ?? $existingType;
-        $line['discount_previous_type'] = $existingType;
-        $line['discount_previous_amount'] = $before['amount'];
-        $line['discount_revision'] = $before['revision'] + 1;
-        $line['discount_approval_id'] = $approval?->id;
-        $line['discount_approval_state'] = $approval?->approval_state->value;
-        $cart[$index] = $line;
-        $request->session()->put('pos.cart', $cart->values()->all());
-        app(PosOpenOrderManager::class)->persistSession($request, $user, $context);
-
-        app(RecordAuditEvent::class)->execute(
-            category: 'retail',
-            event: $existingType === null ? 'pos_cart_discount_applied' : 'pos_cart_discount_replaced',
-            before: $before,
-            after: ['type' => $line['discount_type'], 'amount' => $line['discount_amount'], 'revision' => $line['discount_revision']],
-            branchId: (int) $store->branch_id,
-            storeId: (int) $store->id,
-            reasonText: $data['reason'] ?? null,
-            metadata: ['product_id' => (int) $line['product_id'], 'actor_id' => $user->id, 'approval_record_id' => $approval?->id, 'approval_limit_percent' => $approvalLimit],
-        );
-
-        return back()->with('success', $requiresApproval
-            ? __('Discount saved. Independent manager approval is required before checkout.')
-            : ($existingType === null ? __('Discount applied.') : __('The previous discount was replaced.')));
+        return back()->with('success', bccomp(DecimalMoney::round((string) $data['discount_amount']), '0', 2) === 0
+            ? __('Discount removed.')
+            : __('Discount applied.'));
     })->middleware('can:pos_sales.apply_discount')->name('pos.cart.discount');
 
-    Route::post('pos/cart/open-price', function (Request $request, OpenPricePolicy $policy, PosContextResolver $contextResolver) {
+    Route::post('pos/cart/open-price', function (Request $request, PosCartAction $cartAction) {
         /** @var User $user */
         $user = $request->user();
         abort_unless($user->can('pos_sales.open_price'), 403);
         $data = $request->validate([
             'product_id' => ['required', 'integer'],
             'amount' => ['required', 'numeric', 'gt:0'],
-            'reason' => ['required', 'string', 'max:500'],
-            'expected_revision' => ['required', 'integer', 'min:0'],
+            'reason' => ['nullable', 'string', 'max:500'],
+            'expected_revision' => ['nullable', 'integer', 'min:0'],
         ]);
 
-        /** @var array<int, array<string, mixed>> $sessionCart */
-        $sessionCart = $request->session()->get('pos.cart', []);
-        $cart = collect($sessionCart);
-        $index = $cart->search(fn (array $line): bool => (int) $line['product_id'] === (int) $data['product_id']);
-        abort_if($index === false, 404);
-        $line = $cart[$index];
-        if ((int) ($line['pricing_revision'] ?? 0) !== (int) $data['expected_revision']) {
-            return back()->withErrors(['open_price' => __('The open price changed in another request. Review it and try again.')]);
+        try {
+            $cartAction->setLinePrice(
+                $request,
+                $user,
+                (int) $data['product_id'],
+                (string) $data['amount'],
+                $data['reason'] ?? null,
+                isset($data['expected_revision']) ? (int) $data['expected_revision'] : null,
+            );
+        } catch (Throwable $exception) {
+            return back()->withErrors(['open_price' => UserSafeError::message($exception)]);
         }
 
-        $context = $contextResolver->resolve($user);
-        if (! $context->isReady() || $context->store === null) {
-            return back()->withErrors(['open_price' => $context->disabledReason]);
-        }
-        $store = $context->store;
-        $resolver = app(EffectivePriceResolver::class);
-        $customerId = $request->session()->get('pos.customer_id');
-        $price = $resolver->resolve((int) $line['product_id'], $store->id, productUnitId: filled($line['product_unit_id'] ?? null) ? (int) $line['product_unit_id'] : null, customerId: $customerId ? (int) $customerId : null);
-        abort_if($price === null || ! $price->open_price_allowed || ! Product::query()->whereKey((int) $line['product_id'])->where('open_price', true)->exists(), 422, __('Open price is not enabled for this product.'));
-        $reference = DecimalMoney::normalize((string) ($price->reference_amount ?? $price->amount), 4);
-        $policy->validateOrThrow(
-            referenceAmount: $reference,
-            requestedAmount: (string) $data['amount'],
-            minimum: $price->minimum_selling_price ?? $price->open_price_minimum,
-            maximum: $price->open_price_maximum === null ? null : (string) $price->open_price_maximum,
-            hasPermission: true,
-            reason: (string) $data['reason'],
-            allowBelowMinimum: $user->can('pos_sales.override_below_minimum'),
-        );
-
-        $before = ['amount' => $line['open_price_amount'] ?? null, 'revision' => (int) ($line['pricing_revision'] ?? 0)];
-        $approvalLimit = PosFinancialSettingRegistry::numericValue(PosFinancialSettingRegistry::OPEN_PRICE_APPROVAL_LIMIT);
-        $requiresApproval = $policy->requiresApproval($reference, (string) $data['amount'], $approvalLimit);
-        $checkoutToken = (string) $request->session()->get('pos.checkout_token', Str::uuid());
-        $request->session()->put('pos.checkout_token', $checkoutToken);
-        $sourceHash = $policy->fingerprint([
-            'product_id' => (int) $line['product_id'],
-            'store_id' => (int) $store->id,
-            'price_identity' => $resolver->identity($price),
-            'reference' => $reference,
-            'minimum' => $price->minimum_selling_price ?? $price->open_price_minimum,
-            'maximum' => $price->open_price_maximum,
-            'requested_amount' => DecimalMoney::normalize((string) $data['amount'], 4),
-            'reason' => trim((string) $data['reason']),
-            'approval_limit' => $approvalLimit,
-        ]);
-        $approval = null;
-        if ($requiresApproval) {
-            $approval = app(RequestApproval::class)->execute(new ApprovalRequestData(
-                sourceType: 'pos_open_price',
-                sourceId: 'cart:'.$checkoutToken.':product:'.$line['product_id'].':revision:'.((int) $before['revision'] + 1),
-                sourceVersion: $resolver->identity($price),
-                requestedAction: 'approve_open_price',
-                requestPermission: 'pos_sales.open_price',
-                branchId: (int) $store->branch_id,
-                storeId: (int) $store->id,
-                reasonText: trim((string) $data['reason']),
-                limitContext: [
-                    'product_id' => (int) $line['product_id'],
-                    'reference_amount' => $reference,
-                    'minimum' => $price->minimum_selling_price ?? $price->open_price_minimum,
-                    'maximum' => $price->open_price_maximum,
-                    'requested_amount' => DecimalMoney::normalize((string) $data['amount'], 4),
-                    'approval_limit_percent' => $approvalLimit,
-                ],
-                sourceHash: $sourceHash,
-                idempotencyKey: 'POS-OPEN-PRICE:'.$checkoutToken.':'.$line['product_id'].':'.((int) $before['revision'] + 1),
-                expiresAt: now()->addMinutes(30),
-                decisionPermission: 'pos_sales.open_price_approve',
-            ));
-        }
-
-        $line['open_price_amount'] = DecimalMoney::normalize((string) $data['amount'], 4);
-        $line['open_price_reason'] = trim((string) $data['reason']);
-        $line['open_price_approval_id'] = $approval?->id;
-        $line['open_price_approval_state'] = $approval?->approval_state->value;
-        $line['pricing_revision'] = $before['revision'] + 1;
-        $cart[$index] = $line;
-        $request->session()->put('pos.cart', $cart->values()->all());
-        app(PosOpenOrderManager::class)->persistSession($request, $user, $context);
-
-        app(RecordAuditEvent::class)->execute(
-            category: 'pricing',
-            event: 'pos_cart_open_price_set',
-            before: $before,
-            after: ['reference' => $reference, 'amount' => $line['open_price_amount'], 'minimum' => $price->minimum_selling_price ?? $price->open_price_minimum, 'maximum' => $price->open_price_maximum, 'revision' => $line['pricing_revision']],
-            branchId: (int) $store->branch_id,
-            storeId: (int) $store->id,
-            reasonText: (string) $data['reason'],
-            metadata: ['product_id' => (int) $line['product_id'], 'actor_id' => $user->id],
-        );
-
-        return back()->with('success', $requiresApproval
-            ? __('Open price saved. Independent manager approval is required before checkout.')
-            : __('Open price applied to the basket line.'));
+        return back()->with('success', __('Open price applied to the basket line.'));
     })->middleware('can:pos_sales.open_price')->name('pos.cart.open-price');
 
     Route::post('pos/cart/tax', function (Request $request, PosContextResolver $contextResolver) {

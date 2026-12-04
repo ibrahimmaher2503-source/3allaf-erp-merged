@@ -32,30 +32,99 @@ final class Cart extends Component
         try {
             /** @var User $user */
             $user = auth()->user();
+            $this->invoiceDiscountValue = trim($this->invoiceDiscountValue);
             $context = $contexts->resolve($user);
             $lines = $snapshot->build($context)['lines'];
             $base = $calculator->calculate(array_map(static fn (array $line): array => ['quantity' => $line['quantity'], 'unit_price' => $line['unit_price'], 'discount_amount' => $line['discount_amount']], $lines));
             InvoiceDiscount::amount($this->invoiceDiscountType, $this->invoiceDiscountValue, $base['taxable_base']);
             $orders->setInvoiceDiscount(request(), $user, $context, $this->invoiceDiscountType, $this->invoiceDiscountValue);
+            $updated = $snapshot->build($context);
+            $orders->updateTotals($updated['activeOrder'] ?? null, $updated['preview'] ?? null);
             $this->dispatch('pos-cart-updated');
         } catch (\Throwable $exception) {
             $this->addError('invoiceDiscountValue', UserSafeError::message($exception));
         }
     }
 
-    public function removeInvoiceDiscount(PosContextResolver $contexts, PosOpenOrderManager $orders): void
+    public function removeInvoiceDiscount(PosContextResolver $contexts, PosOpenOrderManager $orders, PosCartSnapshot $snapshot): void
     {
         Gate::authorize('pos_sales.apply_discount');
         /** @var User $user */
         $user = auth()->user();
-        $orders->setInvoiceDiscount(request(), $user, $contexts->resolve($user), null, '0.00');
+        $context = $contexts->resolve($user);
+        $orders->setInvoiceDiscount(request(), $user, $context, null, '0.00');
         $this->invoiceDiscountValue = '';
+        $updated = $snapshot->build($context);
+        $orders->updateTotals($updated['activeOrder'] ?? null, $updated['preview'] ?? null);
         $this->dispatch('pos-cart-updated');
     }
 
-    public function mount(): void
+    public function mount(PosContextResolver $contexts, PosOpenOrderManager $orders): void
     {
         Gate::authorize('pos_sales.view');
+        /** @var User $user */
+        $user = auth()->user();
+        $order = $orders->active(request(), $user, $contexts->resolve($user), create: false);
+        if ($order !== null && filled($order->invoice_discount_type)) {
+            $this->invoiceDiscountType = (string) $order->invoice_discount_type;
+            $this->invoiceDiscountValue = (string) ($order->invoice_discount_value ?? '');
+        }
+    }
+
+    public function applyLinePrice(int $productId, string $amount, string $reason = ''): void
+    {
+        Gate::authorize('pos_sales.open_price');
+        $this->resetErrorBag('cart');
+        try {
+            /** @var User $user */
+            $user = auth()->user();
+            app(PosCartAction::class)->setLinePrice(request(), $user, $productId, $amount, $reason === '' ? null : $reason);
+            $this->dispatch('pos-cart-updated');
+        } catch (\Throwable $exception) {
+            $this->addError('cart', UserSafeError::message($exception));
+        }
+    }
+
+    public function resetLinePrice(int $productId): void
+    {
+        Gate::authorize('pos_sales.open_price');
+        $this->resetErrorBag('cart');
+        try {
+            /** @var User $user */
+            $user = auth()->user();
+            app(PosCartAction::class)->resetLinePrice(request(), $user, $productId);
+            $this->dispatch('pos-cart-updated');
+        } catch (\Throwable $exception) {
+            $this->addError('cart', UserSafeError::message($exception));
+        }
+    }
+
+    public function applyLineDiscount(int $productId, string $amount, string $reason = ''): void
+    {
+        Gate::authorize('pos_sales.apply_discount');
+        $this->resetErrorBag('cart');
+        try {
+            /** @var User $user */
+            $user = auth()->user();
+            app(PosCartAction::class)->setLineDiscount(request(), $user, $productId, $amount, reason: $reason === '' ? null : $reason);
+            $this->dispatch('pos-cart-updated');
+        } catch (\Throwable $exception) {
+            $this->addError('cart', UserSafeError::message($exception));
+        }
+    }
+
+    public function removeLineDiscount(int $productId): void
+    {
+        Gate::authorize('pos_sales.apply_discount');
+        $this->resetErrorBag('cart');
+        try {
+            /** @var User $user */
+            $user = auth()->user();
+            app(PosCartAction::class)->removeLineDiscount(request(), $user, $productId);
+            $this->dispatch('pos-cart-updated');
+        } catch (\Throwable $exception) {
+            $this->addError('cart', UserSafeError::message($exception));
+        }
     }
 
     #[On('pos-cart-updated')]
