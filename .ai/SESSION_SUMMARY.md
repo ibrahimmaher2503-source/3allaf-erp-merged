@@ -2426,3 +2426,10 @@ Verification actually run:
   - [routes/customers.php](routes/customers.php), [groups.blade.php](resources/views/pages/customers/groups.blade.php), and [show.blade.php](resources/views/pages/customers/show.blade.php): added group price list selection & column on `/customers/groups`, and displayed effective group pricing (`تلقائي من مجموعة ...`) on `/customers/{id}`.
 - Verification: `php -l` on all 8 PHP files, `migrate --pretend` + `migrate --force` on disposable MariaDB `qa_3allaf_group_pricing_20261204`, `view:clear && view:cache`, `git diff --check`, authenticated browser E2E (`http://127.0.0.1:8151` creating `محلات الجملة` `WHOLESALE_SHOPS`, linking it to `أسعار الجملة`, confirming sync on `/customers/groups`, assigning `أحمد نقدي` on `/customers/2` and observing `أسعار الجملة (تلقائي من مجموعة محلات الجملة)` with `0` console/page/HTTP `>= 400` errors), and `EffectivePriceResolver::resolve(2, 3, customerId: 2)` verifying `1140.0000` (group `-5%`), `1100.0000` (list product override), and revert to `1200.0000` after unlinking.
 - Delivery: committed locally on `fix/pricing-product-names`; no push, merge, automated PHPUnit suite, or live production (`3allaf.duckdns.org`) changes occurred.
+
+
+## 2026-12-04 — Remove consent history panel from customer profile (V0)
+
+- Worktree: `.claude/worktrees/fix-pricing-product-names` on branch `fix/pricing-product-names` (continuing from `467020aa`).
+- Updated [resources/views/pages/customers/show.blade.php](resources/views/pages/customers/show.blade.php) to remove the `Consent history` (`سجل الموافقات`) panel and form; backend routes, permissions, and database records remain untouched.
+- Verification: `php artisan view:clear && php artisan view:cache` and `git diff --check` passed. No database, browser check, push, or deployment occurred.

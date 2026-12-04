@@ -95,32 +95,6 @@
                         </dl>
                     </section>
                 @endcan
-
-
-                @can('customers.sensitive')
-                    <section class="grid gap-6">
-                        <div class="rounded-2xl border border-cyan-200 bg-cyan-50/50 p-5 shadow-sm dark:border-cyan-900 dark:bg-cyan-950/20">
-                            <flux:heading size="lg">{{ __('Consent history') }}</flux:heading>
-                            <div class="mt-4 space-y-3">
-                                @forelse ($consents as $consent)
-                                    <div class="rounded-xl border border-cyan-100 bg-white/80 p-3 text-sm dark:border-cyan-900 dark:bg-zinc-900/70">
-                                        <div class="flex flex-wrap justify-between gap-3"><span class="font-semibold">{{ __('Purpose') }}: {{ $consent->purpose }}</span><span class="font-bold">{{ __('State') }}: {{ __($consent->status) }}</span></div>
-                                        <div class="mt-1 text-xs text-slate-500">{{ __('Captured') }}: {{ optional($consent->captured_at)->format('Y-m-d H:i') }} · {{ __('By') }}: {{ $consent->capturer?->name ?? __('Recorded user unavailable') }} · {{ __('Source') }}: {{ match ($consent->source) { 'profile_create' => __('Customer profile creation'), 'profile' => __('Customer profile'), 'pos' => __('Point of sale'), default => $consent->source } }} · {{ __('Wording') }}: {{ $consent->wording_version }}</div>
-                                    </div>
-                                @empty
-                                    <x-state.empty :title="__('No consent history found.')" :description="__('A configured consent event is required for this profile.')" />
-                                @endforelse
-                            </div>
-                            <form method="POST" action="{{ route('customers.consents.store', $customer) }}" class="mt-5 grid gap-3 sm:grid-cols-3">
-                                @csrf
-                                <input type="hidden" name="idempotency_key" value="{{ (string) \Illuminate\Support\Str::uuid() }}">
-                                <div><flux:input name="purpose" :label="__('Configured consent purpose')" required /><x-context-help :title="__('Configured consent purpose')" :label="__('Open contextual help')"><p>{{ __('Use a purpose listed in customer policy settings.') }}</p></x-context-help></div>
-                                <div><flux:select name="status" :label="__('Consent response')" required><flux:select.option value="granted">{{ __('Granted') }}</flux:select.option><flux:select.option value="withdrawn">{{ __('Withdrawn') }}</flux:select.option><flux:select.option value="denied">{{ __('Denied') }}</flux:select.option></flux:select><x-context-help :title="__('Consent response')" :label="__('Open contextual help')"><p>{{ __('Granted, withdrawn, or denied.') }}</p></x-context-help></div>
-                                <div class="flex items-end"><flux:button type="submit" variant="subtle">{{ __('Record consent') }}</flux:button></div>
-                            </form>
-                        </div>
-                    </section>
-                @endcan
             </div>
 
             <aside class="space-y-6">
