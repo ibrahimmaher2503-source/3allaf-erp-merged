@@ -847,6 +847,56 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
             return back()->withInput()->with('error', UserSafeError::message($exception));
         }
     })->whereNumber('count')->middleware('can:stock_counts.participate')->name('inventory.counts.quantity');
+    $router->post('inventory/counts/{count}/quantities', function (StockCount $count, SetStockCountQuantityAction $action) {
+        request()->attributes->set('query_budget_log_only', true);
+        $validated = request()->validate([
+            'device_id' => ['required', 'string', 'max:120'],
+            'items' => ['required', 'array', 'min:1', 'max:200'],
+            'items.*.store_id' => ['required', 'integer', 'exists:stores,id'],
+            'items.*.lookup' => ['required', 'string', 'max:255'],
+            'items.*.quantity' => ['required', 'numeric', 'min:0'],
+            'items.*.request_id' => ['required', 'uuid'],
+            'items.*.note' => ['nullable', 'string', 'max:1000'],
+        ]);
+
+        $saved = [];
+        $errors = [];
+        foreach ($validated['items'] as $item) {
+            try {
+                $line = $action->execute(
+                    $count->id,
+                    (int) $item['store_id'],
+                    $item['lookup'],
+                    (string) $item['quantity'],
+                    $item['request_id'],
+                    $validated['device_id'],
+                    $item['note'] ?? null,
+                );
+                $saved[] = [
+                    'store_id' => (int) $item['store_id'],
+                    'lookup' => $item['lookup'],
+                    'product_id' => $line->product_id,
+                    'quantity' => ProductQuantity::format($line->counted_quantity),
+                    'request_id' => $item['request_id'],
+                ];
+            } catch (InvalidArgumentException $exception) {
+                $errors[] = [
+                    'store_id' => (int) $item['store_id'],
+                    'lookup' => $item['lookup'],
+                    'message' => UserSafeError::message($exception),
+                ];
+            }
+        }
+
+        $status = $saved === [] && $errors !== [] ? 422 : 200;
+
+        return response()->json([
+            'saved_count' => count($saved),
+            'failed_count' => count($errors),
+            'saved' => $saved,
+            'errors' => $errors,
+        ], $status);
+    })->whereNumber('count')->middleware('can:stock_counts.participate')->name('inventory.counts.quantities.bulk');
     $router->post('inventory/counts/{count}/contributions', function (StockCount $count, RecordStockCountContributionAction $action, RecordStockCountZeroAction $zeroAction) {
         $validated = request()->validate(['store_id' => ['required', 'integer'], 'lookup' => ['required', 'string', 'max:255'], 'quantity' => ['required', 'numeric', 'min:0'], 'request_id' => ['required', 'uuid'], 'device_id' => ['required', 'string', 'max:120'], 'input_method' => ['required', 'in:scan,batch,manual']]);
         if (! $count->members()->where('user_id', Auth::id())->exists()) {

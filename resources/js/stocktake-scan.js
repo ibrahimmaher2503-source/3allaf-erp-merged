@@ -234,6 +234,42 @@ class StocktakeQuantityEditor {
         try { return JSON.parse(localStorage.getItem(this.key) || 'null'); } catch { return null; }
     }
 
+    cancelTimer() {
+        clearTimeout(this.timer);
+        this.timer = null;
+    }
+
+    buildPayload() {
+        const value = this.quantity ? this.quantity.value.trim() : '';
+        if (value === '') return null;
+        if (this.pending && String(this.pending.quantity).trim() === value && String(this.pending.note ?? '') === (this.note?.value ?? '')) {
+            return this.pending;
+        }
+        const payload = {
+            store_id: this.root.dataset.storeId,
+            lookup: this.root.dataset.lookup,
+            quantity: value,
+            note: this.note ? this.note.value : '',
+            request_id: crypto.randomUUID(),
+            device_id: `browser-${this.root.dataset.userId}`,
+        };
+        this.pending = payload;
+        localStorage.setItem(this.key, JSON.stringify(payload));
+        return payload;
+    }
+
+    markSaved(requestId) {
+        if (!requestId || this.pending?.request_id === requestId) {
+            this.pending = null;
+            localStorage.removeItem(this.key);
+            this.status.textContent = this.messages.saved;
+        }
+    }
+
+    markFailed(message) {
+        this.status.textContent = message || this.messages.failed;
+    }
+
     async save() {
         if (this.saving || !this.pending || this.pending.quantity === '') return;
         this.saving = true;
@@ -268,5 +304,106 @@ const initStocktakeEditors = () => document.querySelectorAll('[data-stocktake-qu
     if (!root._stocktakeEditor) root._stocktakeEditor = new StocktakeQuantityEditor(root);
 });
 
-document.addEventListener('DOMContentLoaded', initStocktakeEditors);
-document.addEventListener('livewire:navigated', initStocktakeEditors);
+const initStocktakeBulkSave = () => {
+    const buttons = document.querySelectorAll('[data-stocktake-save-all]');
+    if (!buttons.length) return;
+    const ar = document.documentElement.lang.startsWith('ar');
+    const copy = ar
+        ? {
+            empty: 'أدخل كمية واحدة على الأقل قبل الحفظ.',
+            saving: 'جارٍ حفظ كل الكميات…',
+            saved: (n) => `تم حفظ ${n} صنفًا بنجاح.`,
+            partial: (s, f) => `تم حفظ ${s} وتعذر حفظ ${f}.`,
+            failed: 'تعذر حفظ الكميات. راجع المدخلات وأعد المحاولة.',
+        }
+        : {
+            empty: 'Enter at least one quantity before saving.',
+            saving: 'Saving all quantities…',
+            saved: (n) => `Saved ${n} items.`,
+            partial: (s, f) => `Saved ${s}; ${f} failed.`,
+            failed: 'Could not save quantities. Check the inputs and try again.',
+        };
+    const setStatus = (text) => document.querySelectorAll('[data-stocktake-bulk-status]').forEach((el) => { el.textContent = text; });
+    const setDisabled = (disabled) => buttons.forEach((btn) => { btn.disabled = disabled; });
+
+    buttons.forEach((button) => {
+        if (button._stocktakeBulkBound) return;
+        button._stocktakeBulkBound = true;
+        button.addEventListener('click', async () => {
+            const rows = Array.from(document.querySelectorAll('[data-stocktake-quantity]'));
+            rows.forEach((row) => row._stocktakeEditor?.cancelTimer());
+
+            const entries = [];
+            for (const row of rows) {
+                const editor = row._stocktakeEditor;
+                if (!editor || !editor.quantity) continue;
+                if (editor.quantity.value.trim() === '') continue;
+                if (!editor.quantity.reportValidity()) return;
+                const payload = editor.buildPayload();
+                if (payload) entries.push({ editor, payload });
+            }
+
+            if (!entries.length) {
+                setStatus(copy.empty);
+                return;
+            }
+
+            setDisabled(true);
+            setStatus(copy.saving);
+            try {
+                const response = await fetch(button.dataset.bulkEndpoint, {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        Accept: 'application/json',
+                        'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content || '',
+                    },
+                    body: JSON.stringify({
+                        device_id: `browser-${button.dataset.userId}`,
+                        items: entries.map(({ payload }) => payload),
+                    }),
+                });
+                const result = await response.json().catch(() => null);
+                if (!response.ok || !result) {
+                    throw new Error(result?.message || copy.failed);
+                }
+
+                const errorMap = new Map(
+                    (result.errors || []).map((err) => [`${err.store_id}:${err.lookup}`, err.message])
+                );
+                const savedMap = new Map(
+                    (result.saved || []).map((item) => [`${item.store_id}:${item.lookup}`, item.request_id])
+                );
+                for (const { editor, payload } of entries) {
+                    const key = `${payload.store_id}:${payload.lookup}`;
+                    if (savedMap.has(key)) {
+                        editor.markSaved(savedMap.get(key));
+                    } else if (errorMap.has(key)) {
+                        editor.markFailed(errorMap.get(key));
+                    }
+                }
+
+                if ((result.failed_count || 0) === 0) {
+                    setStatus(copy.saved(result.saved_count || entries.length));
+                    window.location.reload();
+                } else {
+                    setStatus(copy.partial(result.saved_count || 0, result.failed_count));
+                }
+            } catch (error) {
+                setStatus(error?.message || copy.failed);
+            } finally {
+                setDisabled(false);
+            }
+        });
+    });
+};
+
+document.addEventListener('DOMContentLoaded', () => {
+    initStocktakeEditors();
+    initStocktakeBulkSave();
+});
+document.addEventListener('livewire:navigated', () => {
+    initStocktakeEditors();
+    initStocktakeBulkSave();
+});
