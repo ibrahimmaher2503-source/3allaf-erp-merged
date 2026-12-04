@@ -12,6 +12,7 @@ return [
         ['route' => 'sales.invoices', 'permission' => 'pos_sales.view', 'icon' => 'document-text', 'label' => ['ar' => 'فواتير المبيعات', 'en' => 'Sales invoices']],
         ['route' => 'returns.index', 'active_routes' => ['returns.*'], 'permission' => ['returns.view', 'returns_exchanges_gift_instruments.view'], 'icon' => 'arrow-uturn-left', 'label' => ['ar' => 'مرتجعات واستبدال العملاء', 'en' => 'Customer returns & exchanges']],
         ['route' => 'pos.shift', 'permission' => 'shifts_cash_movements.view', 'icon' => 'banknotes', 'label' => ['ar' => 'الورديات والتحصيل', 'en' => 'Shifts & collections']],
+        ['route' => 'pos.shifts.history', 'permission' => 'shifts_cash_movements.view', 'icon' => 'clock', 'label' => ['ar' => 'سجل كل الورديات', 'en' => 'Shifts history']],
         ['route' => 'feed-store.operations', 'permission' => 'access-feed-store-operations', 'icon' => 'calculator', 'label' => ['ar' => 'عمليات محل الأعلاف', 'en' => 'Feed store operations']],
         ['route' => 'treasury.accounts', 'permission' => 'shifts_cash_movements.view', 'icon' => 'building-library', 'label' => ['ar' => 'الخزينة والبنوك', 'en' => 'Treasury & banks']],
         ['type' => 'heading', 'label' => ['ar' => 'متابعة وتحليل', 'en' => 'Analysis']],

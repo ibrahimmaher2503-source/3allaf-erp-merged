@@ -63,6 +63,7 @@ return [
     $group('sales', 'shopping-cart', 'المبيعات ونقطة البيع', 'Sales & POS', [
         $item('sales.index', 'نظرة عامة عن المبيعات', 'Sales overview'),
         $item('pos.shift', 'الورديات والتحصيل', 'Shifts & collections'),
+        $item('pos.shifts.history', 'سجل كل الورديات', 'Shifts history'),
         $item('treasury.accounts', 'الخزينة والبنوك', 'Treasury & banks'),
         $item('pos', 'نقطة البيع', 'Point of sale'),
         $item('gift.receipts.index', 'إيصالات الهدايا', 'Gift receipts'),

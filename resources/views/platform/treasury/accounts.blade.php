@@ -1,11 +1,13 @@
 <?php
 
 use App\Modules\CashControl\Actions\DeleteCashAccountAction;
+use App\Modules\CashControl\Actions\RecordCashTransactionAction;
 use App\Modules\CashControl\Actions\SaveCashAccountAction;
 use App\Modules\CashControl\Actions\SetCashAccountStatusAction;
 use App\Modules\CashControl\Actions\TransferBetweenCashAccountsAction;
 use App\Modules\CashControl\Models\CashAccount;
 use App\Modules\CashControl\Models\CashTransaction;
+use App\Modules\CashControl\Support\CashAccountBalance;
 use App\Modules\Platform\Models\Company;
 use App\Modules\Platform\Models\Store;
 use App\Support\UserSafeError;
@@ -47,6 +49,15 @@ new #[Title('Treasury accounts')] class extends Component
     public array $transferForm = [];
 
     public string $transferToken = '';
+
+    public bool $showCashFlowModal = false;
+
+    public string $cashFlowDirection = 'in';
+
+    /** @var array{account_id: string, amount: string, date: string, description: string, reference: string} */
+    public array $cashFlowForm = [];
+
+    public string $cashFlowToken = '';
 
     #[Url(as: 'statement', except: null)]
     public ?int $statementAccountId = null;
@@ -206,11 +217,105 @@ new #[Title('Treasury accounts')] class extends Component
         }
     }
 
+    public function openCashFlowModal(string $direction = 'in', ?int $accountId = null): void
+    {
+        Gate::authorize('shifts_cash_movements.approve');
+        $this->resetValidation();
+        $this->cashFlowDirection = $direction === 'out' ? 'out' : 'in';
+        $this->resetCashFlowForm($accountId);
+        $this->showCashFlowModal = true;
+    }
+
+    public function recordCashFlow(RecordCashTransactionAction $action, CashAccountBalance $balanceHelper): void
+    {
+        Gate::authorize('shifts_cash_movements.approve');
+
+        $this->validate([
+            'cashFlowDirection' => 'required|in:in,out',
+            'cashFlowForm.account_id' => 'required|integer',
+            'cashFlowForm.amount' => 'required|decimal:0,4|gt:0',
+            'cashFlowForm.date' => 'required|date|before_or_equal:today',
+            'cashFlowForm.description' => 'required|string|max:500',
+            'cashFlowForm.reference' => 'nullable|string|max:120',
+        ], attributes: [
+            'cashFlowForm.account_id' => __('Account'),
+            'cashFlowForm.amount' => __('Amount'),
+            'cashFlowForm.date' => __('Date'),
+            'cashFlowForm.description' => __('Description'),
+            'cashFlowForm.reference' => __('Reference'),
+        ]);
+
+        try {
+            $account = $this->visibleAccounts()
+                ->where('status', 'active')
+                ->findOrFail((int) $this->cashFlowForm['account_id']);
+
+            $amount = bcadd((string) $this->cashFlowForm['amount'], '0', 4);
+            $isOut = $this->cashFlowDirection === 'out';
+
+            if ($isOut) {
+                $available = $balanceHelper->for($account);
+                if (bccomp($available, $amount, 4) < 0) {
+                    $this->addError('cashFlowForm.amount', __('Insufficient balance in this account (:balance).', ['balance' => number_format((float) $available, 2)]));
+
+                    return;
+                }
+            }
+
+            $signedAmount = $isOut ? bcmul($amount, '-1', 4) : $amount;
+            $transactionType = $isOut ? 'manual_withdrawal' : 'manual_deposit';
+
+            $action->execute(
+                Auth::user(),
+                $account,
+                $signedAmount,
+                $transactionType,
+                trim((string) $this->cashFlowForm['description']),
+                $this->cashFlowToken,
+                (string) $this->cashFlowForm['date'],
+                reference: filled($this->cashFlowForm['reference'] ?? null) ? trim((string) $this->cashFlowForm['reference']) : null,
+            );
+
+            $isArabic = str_starts_with(app()->getLocale(), 'ar');
+            Flux::toast(
+                $isOut
+                    ? ($isArabic ? 'تم تسجيل السحب من الخزينة بنجاح.' : __('Withdrawal recorded.'))
+                    : ($isArabic ? 'تم تسجيل الإيداع في الخزينة بنجاح.' : __('Deposit recorded.')),
+                variant: 'success',
+            );
+
+            $this->showCashFlowModal = false;
+            $this->resetCashFlowForm();
+        } catch (Throwable $exception) {
+            Flux::toast(UserSafeError::message($exception), variant: 'danger');
+        }
+    }
+
     public function openStatement(int $id): void
     {
         $this->statementAccountId = $this->visibleAccounts()->findOrFail($id)->id;
         $this->statementFrom = now()->startOfMonth()->toDateString();
         $this->statementTo = now()->toDateString();
+        $this->resetPage('statementPage');
+    }
+
+    public function applyStatementPreset(string $preset): void
+    {
+        if ($this->statementAccountId === null) {
+            return;
+        }
+
+        [$from, $to] = match ($preset) {
+            'today' => [now()->toDateString(), now()->toDateString()],
+            '7d' => [now()->subDays(6)->toDateString(), now()->toDateString()],
+            'this_month' => [now()->startOfMonth()->toDateString(), now()->toDateString()],
+            'last_month' => [now()->subMonthNoOverflow()->startOfMonth()->toDateString(), now()->subMonthNoOverflow()->endOfMonth()->toDateString()],
+            'all' => ['', ''],
+            default => [$this->statementFrom, $this->statementTo],
+        };
+
+        $this->statementFrom = $from;
+        $this->statementTo = $to;
         $this->resetPage('statementPage');
     }
 
@@ -249,6 +354,22 @@ new #[Title('Treasury accounts')] class extends Component
         $this->transferToken = (string) Str::uuid();
     }
 
+    private function resetCashFlowForm(?int $accountId = null): void
+    {
+        $defaultAccountId = $accountId !== null
+            ? (string) $accountId
+            : (($first = $this->visibleAccounts()->where('status', 'active')->orderBy('id')->value('id')) ? (string) $first : '');
+
+        $this->cashFlowForm = [
+            'account_id' => $defaultAccountId,
+            'amount' => '',
+            'date' => now()->toDateString(),
+            'description' => '',
+            'reference' => '',
+        ];
+        $this->cashFlowToken = (string) Str::uuid();
+    }
+
     private function companies()
     {
         return Company::query()->whereIn('id', Store::query()->visibleTo(Auth::user())->select('company_id'))->where('status', 'active')->orderBy('name_ar')->get();
@@ -262,8 +383,12 @@ new #[Title('Treasury accounts')] class extends Component
 
     public function movementLabel(string $type): string
     {
+        $isArabic = str_starts_with(app()->getLocale(), 'ar');
+
         return match ($type) {
             'opening_balance' => __('Opening balance'),
+            'manual_deposit' => $isArabic ? 'إيداع مباشر' : __('Manual deposit'),
+            'manual_withdrawal' => $isArabic ? 'سحب مباشر / مصروف' : __('Manual withdrawal'),
             'transfer_in' => __('Transfer in'),
             'transfer_out' => __('Transfer out'),
             'shift_treasury_transfer' => __('POS shift cash'),
@@ -308,8 +433,36 @@ new #[Title('Treasury accounts')] class extends Component
             ->get();
 
         $activeAccounts = (clone $visible)->where('status', 'active')->orderBy('name_ar')->get();
-        $activeBalances = DB::table('cash_transactions')->whereIn('cash_account_id', $activeAccounts->modelKeys())
+        $activeIds = $activeAccounts->modelKeys();
+        $activeBalances = DB::table('cash_transactions')->whereIn('cash_account_id', $activeIds)
             ->groupBy('cash_account_id')->selectRaw('cash_account_id, SUM(amount) as balance')->pluck('balance', 'cash_account_id');
+
+        $grandTotals = $totals->groupBy('currency_code')->map(function ($rows, string $currency): array {
+            $balance = '0.0000';
+            $accountsCount = 0;
+            foreach ($rows as $row) {
+                $balance = bcadd($balance, (string) $row->balance, 4);
+                $accountsCount += (int) $row->accounts;
+            }
+
+            return [
+                'currency_code' => $currency,
+                'balance' => $balance,
+                'accounts' => $accountsCount,
+            ];
+        })->values();
+
+        $today = now()->toDateString();
+        $todayByCurrency = $activeIds === []
+            ? collect()
+            : DB::table('cash_transactions')
+                ->join('cash_accounts', 'cash_accounts.id', '=', 'cash_transactions.cash_account_id')
+                ->whereIn('cash_transactions.cash_account_id', $activeIds)
+                ->whereDate('cash_transactions.transaction_date', $today)
+                ->groupBy('cash_accounts.currency_code')
+                ->selectRaw('cash_accounts.currency_code, COALESCE(SUM(CASE WHEN cash_transactions.amount > 0 THEN cash_transactions.amount ELSE 0 END), 0) as total_in, COALESCE(SUM(CASE WHEN cash_transactions.amount < 0 THEN -cash_transactions.amount ELSE 0 END), 0) as total_out')
+                ->get()
+                ->keyBy('currency_code');
 
         $statement = null;
         if ($this->statementAccountId !== null) {
@@ -349,6 +502,8 @@ new #[Title('Treasury accounts')] class extends Component
             'drawerLinks' => $drawerLinks,
             'usedIds' => $usedIds,
             'totals' => $totals,
+            'grandTotals' => $grandTotals,
+            'todayByCurrency' => $todayByCurrency,
             'companies' => $this->companies(),
             'activeAccounts' => $activeAccounts,
             'activeBalances' => $activeBalances,
@@ -361,8 +516,12 @@ new #[Title('Treasury accounts')] class extends Component
 @php
     $money = fn ($value): string => number_format((float) $value, 2);
     $name = fn ($account): string => $isArabic ? $account->name_ar : ($account->name_en ?: $account->name_ar);
+    $tr = fn (string $ar, string $en): string => $isArabic ? $ar : $en;
     $typeLabels = $this->typeLabels();
     $typeIcons = ['cash' => 'banknotes', 'bank' => 'building-library', 'wallet' => 'device-phone-mobile'];
+    $primaryCurrency = $grandTotals->first()['currency_code'] ?? ($activeAccounts->first()?->currency_code ?? 'EGP');
+    $primaryGrand = $grandTotals->firstWhere('currency_code', $primaryCurrency) ?? ['currency_code' => $primaryCurrency, 'balance' => '0.0000', 'accounts' => 0];
+    $primaryToday = $todayByCurrency->get($primaryCurrency);
 @endphp
 
 <x-app.page
@@ -378,12 +537,66 @@ new #[Title('Treasury accounts')] class extends Component
     </x-context-help>
     <x-slot:actions>
         <x-tables.resource-toolbar>
+            <flux:button href="{{ route('pos.shifts.history') }}" variant="subtle" icon="clock" wire:navigate>{{ $tr('سجل كل الورديات', 'Shifts history') }}</flux:button>
             @can('shifts_cash_movements.approve')
+                <flux:button type="button" variant="filled" icon="plus-circle" class="!bg-emerald-600 !text-white hover:!bg-emerald-700" wire:click="openCashFlowModal('in')">{{ $tr('إيداع في الخزنة', 'Cash in') }}</flux:button>
+                <flux:button type="button" variant="filled" icon="minus-circle" class="!bg-rose-600 !text-white hover:!bg-rose-700" wire:click="openCashFlowModal('out')">{{ $tr('سحب / مصروف', 'Cash out') }}</flux:button>
                 <flux:button type="button" variant="filled" icon="arrows-right-left" wire:click="openTransferModal">{{ __('Transfer between accounts') }}</flux:button>
                 <flux:button type="button" variant="primary" icon="plus" wire:click="openCreateModal">{{ __('Add treasury account') }}</flux:button>
             @endcan
         </x-tables.resource-toolbar>
     </x-slot:actions>
+
+    {{-- Hero summary: Total across all active accounts + today cash flow --}}
+    <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <flux:card class="border-primary/25 bg-primary/5 p-4">
+            <div class="flex items-center justify-between gap-3">
+                <div>
+                    <div class="text-xs font-medium text-text-muted">{{ $tr('إجمالي كل الفلوس الآن', 'Total cash across accounts') }}</div>
+                    <div class="mt-1 text-2xl font-extrabold tabular-nums {{ bccomp((string) $primaryGrand['balance'], '0', 4) < 0 ? 'text-rose-700 dark:text-rose-300' : 'text-text-primary' }}" dir="ltr">
+                        {{ $money($primaryGrand['balance']) }}
+                        <span class="text-sm font-semibold text-text-muted">{{ $primaryGrand['currency_code'] }}</span>
+                    </div>
+                    <div class="mt-1 text-xs text-text-muted">{{ trans_choice(':count account|:count accounts', $primaryGrand['accounts'], ['count' => $primaryGrand['accounts']]) }}</div>
+                </div>
+                <div class="flex size-12 shrink-0 items-center justify-center rounded-xl bg-primary/15 text-primary">
+                    <flux:icon name="wallet" class="size-6" />
+                </div>
+            </div>
+        </flux:card>
+
+        <flux:card class="border-emerald-200/80 bg-emerald-50/50 p-4 dark:border-emerald-900/50 dark:bg-emerald-950/20">
+            <div class="flex items-center justify-between gap-3">
+                <div>
+                    <div class="text-xs font-medium text-emerald-800 dark:text-emerald-300">{{ $tr('الداخل للخزائن اليوم (+)', 'Cash in today (+)') }}</div>
+                    <div class="mt-1 text-2xl font-extrabold tabular-nums text-emerald-700 dark:text-emerald-300" dir="ltr">
+                        +{{ $money($primaryToday->total_in ?? 0) }}
+                        <span class="text-sm font-semibold">{{ $primaryCurrency }}</span>
+                    </div>
+                    <div class="mt-1 text-xs text-emerald-700/80 dark:text-emerald-400">{{ $tr('مبيعات، إيداعات وتحصيل اليوم', 'Sales, deposits & collections today') }}</div>
+                </div>
+                <div class="flex size-12 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                    <flux:icon name="arrow-down-left" class="size-6" />
+                </div>
+            </div>
+        </flux:card>
+
+        <flux:card class="border-rose-200/80 bg-rose-50/50 p-4 dark:border-rose-900/50 dark:bg-rose-950/20">
+            <div class="flex items-center justify-between gap-3">
+                <div>
+                    <div class="text-xs font-medium text-rose-800 dark:text-rose-300">{{ $tr('الخارج من الخزائن اليوم (−)', 'Cash out today (−)') }}</div>
+                    <div class="mt-1 text-2xl font-extrabold tabular-nums text-rose-700 dark:text-rose-300" dir="ltr">
+                        -{{ $money($primaryToday->total_out ?? 0) }}
+                        <span class="text-sm font-semibold">{{ $primaryCurrency }}</span>
+                    </div>
+                    <div class="mt-1 text-xs text-rose-700/80 dark:text-rose-400">{{ $tr('مصروفات، مسحوبات وسداد اليوم', 'Expenses, withdrawals & payments today') }}</div>
+                </div>
+                <div class="flex size-12 shrink-0 items-center justify-center rounded-xl bg-rose-500/15 text-rose-700 dark:text-rose-300">
+                    <flux:icon name="arrow-up-right" class="size-6" />
+                </div>
+            </div>
+        </flux:card>
+    </div>
 
     {{-- Totals of active accounts per type and currency --}}
     <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -464,6 +677,12 @@ new #[Title('Treasury accounts')] class extends Component
                                 </td>
                                 <td class="px-4 py-3">
                                     <div class="flex flex-wrap justify-end gap-1.5">
+                                        @can('shifts_cash_movements.approve')
+                                            @if ($account->status === 'active')
+                                                <flux:button size="sm" variant="subtle" icon="plus" class="!text-emerald-700 dark:!text-emerald-300" wire:click="openCashFlowModal('in', {{ $account->id }})">{{ $tr('إيداع', 'In') }}</flux:button>
+                                                <flux:button size="sm" variant="subtle" icon="minus" class="!text-rose-700 dark:!text-rose-300" wire:click="openCashFlowModal('out', {{ $account->id }})">{{ $tr('سحب', 'Out') }}</flux:button>
+                                            @endif
+                                        @endcan
                                         <flux:button size="sm" variant="subtle" icon="document-text" wire:click="openStatement({{ $account->id }})">{{ __('Statement') }}</flux:button>
                                         @can('shifts_cash_movements.approve')
                                             <flux:dropdown position="bottom" align="end">
@@ -514,6 +733,11 @@ new #[Title('Treasury accounts')] class extends Component
                 <div>
                     <flux:heading size="lg">{{ __('Account statement') }}: {{ $name($account) }}</flux:heading>
                     <flux:text><span class="font-mono" dir="ltr">{{ $account->code }}</span> · {{ $typeLabels[$account->type] ?? $account->type }} · {{ $account->currency_code }}</flux:text>
+                    <div class="mt-2 flex flex-wrap gap-1.5">
+                        @foreach ([['today', $tr('اليوم', 'Today')], ['7d', $tr('آخر 7 أيام', 'Last 7 days')], ['this_month', $tr('هذا الشهر', 'This month')], ['last_month', $tr('الشهر الماضي', 'Last month')], ['all', $tr('من البداية (الكل)', 'All time')]] as [$presetKey, $presetLabel])
+                            <flux:button type="button" size="xs" variant="subtle" wire:click="applyStatementPreset('{{ $presetKey }}')">{{ $presetLabel }}</flux:button>
+                        @endforeach
+                    </div>
                 </div>
                 <div class="flex items-end gap-2">
                     <flux:input type="date" wire:model.live="statementFrom" :label="__('From date')" size="sm" />
@@ -638,6 +862,46 @@ new #[Title('Treasury accounts')] class extends Component
             <div class="flex justify-end gap-2 sm:col-span-2">
                 <flux:modal.close><flux:button variant="ghost">{{ __('Cancel') }}</flux:button></flux:modal.close>
                 <flux:button type="submit" variant="primary" icon="arrows-right-left" wire:loading.attr="disabled" wire:target="transfer">{{ __('Record transfer') }}</flux:button>
+            </div>
+        </form>
+    </flux:modal>
+
+    {{-- Direct deposit / withdrawal --}}
+    <flux:modal wire:model.self="showCashFlowModal" class="max-w-xl space-y-6">
+        <div>
+            <flux:heading size="lg">
+                {{ $cashFlowDirection === 'out' ? $tr('تسجيل سحب / مصروف من الخزينة', 'Record cash withdrawal / expense') : $tr('تسجيل إيداع مباشر في الخزينة', 'Record cash deposit') }}
+            </flux:heading>
+            <flux:text>
+                {{ $cashFlowDirection === 'out' ? $tr('تسجيل مبلغ خارج من الخزينة أو الحساب مع ذكر السبب.', 'Record money paid out of an account with a clear reason.') : $tr('تسجيل مبلغ داخل إلى الخزينة أو الحساب البنكي فوراً.', 'Record money deposited directly into an account.') }}
+            </flux:text>
+        </div>
+        @php($cashFlowBalance = filled($cashFlowForm['account_id'] ?? '') ? (string) ($activeBalances->get((int) $cashFlowForm['account_id']) ?? '0') : null)
+        <form wire:submit="recordCashFlow" class="grid gap-4 sm:grid-cols-2">
+            <div class="flex gap-2 sm:col-span-2">
+                <flux:button type="button" class="flex-1" :variant="$cashFlowDirection === 'in' ? 'primary' : 'subtle'" icon="plus-circle" wire:click="$set('cashFlowDirection', 'in')">{{ $tr('إيداع (+)', 'Deposit (+)') }}</flux:button>
+                <flux:button type="button" class="flex-1" :variant="$cashFlowDirection === 'out' ? 'danger' : 'subtle'" icon="minus-circle" wire:click="$set('cashFlowDirection', 'out')">{{ $tr('سحب / مصروف (−)', 'Withdrawal (−)') }}</flux:button>
+            </div>
+            <div class="sm:col-span-2">
+                <flux:select wire:model.live="cashFlowForm.account_id" :label="$tr('الحساب / الخزينة', __('Account'))" required>
+                    <option value="">{{ __('Select account') }}</option>
+                    @foreach ($activeAccounts as $option)
+                        <option value="{{ $option->id }}">{{ $name($option) }} ({{ $option->currency_code }})</option>
+                    @endforeach
+                </flux:select>
+                @if ($cashFlowBalance !== null)
+                    <flux:text class="mt-1 text-xs">{{ $tr('الرصيد المتاح الآن', __('Available')) }}: <span class="font-mono font-semibold" dir="ltr">{{ $money($cashFlowBalance) }}</span></flux:text>
+                @endif
+            </div>
+            <flux:input wire:model="cashFlowForm.amount" type="number" step="0.01" min="0.01" :label="__('Amount')" dir="ltr" required />
+            <flux:input wire:model="cashFlowForm.date" type="date" :label="__('Date')" max="{{ now()->toDateString() }}" required />
+            <flux:input wire:model="cashFlowForm.description" :label="$tr('السبب / البيان', __('Description'))" :placeholder="$cashFlowDirection === 'out' ? $tr('مثال: مصروف كهرباء / سحب مالك', 'Example: utility bill or owner draw') : $tr('مثال: تغذية خزينة / رأس مال إضافي', 'Example: cash top-up')" class="sm:col-span-2" required />
+            <flux:input wire:model="cashFlowForm.reference" :label="$tr('رقم مرجعي أو إيصال (اختياري)', __('Reference (optional)'))" dir="ltr" class="sm:col-span-2" />
+            <div class="flex justify-end gap-2 sm:col-span-2">
+                <flux:modal.close><flux:button variant="ghost">{{ __('Cancel') }}</flux:button></flux:modal.close>
+                <flux:button type="submit" :variant="$cashFlowDirection === 'out' ? 'danger' : 'primary'" :icon="$cashFlowDirection === 'out' ? 'minus-circle' : 'plus-circle'" wire:loading.attr="disabled" wire:target="recordCashFlow">
+                    {{ $cashFlowDirection === 'out' ? $tr('حفظ السحب', 'Record withdrawal') : $tr('حفظ الإيداع', 'Record deposit') }}
+                </flux:button>
             </div>
         </form>
     </flux:modal>

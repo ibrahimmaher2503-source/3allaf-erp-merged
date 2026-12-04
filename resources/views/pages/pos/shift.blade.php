@@ -12,6 +12,7 @@
             <div class="flex items-center gap-2"><flux:heading size="xl">{{ __('Shifts & collections') }}</flux:heading><x-context-help :title="__('Shifts & collections')" :label="__('Open contextual help')"><p>{{ __('Manage your active drawer and review recent immutable shift closes.') }}</p></x-context-help></div>
             <nav class="flex flex-wrap gap-2" aria-label="{{ __('Sales navigation') }}">
                 <flux:button href="{{ route('sales.index') }}" variant="subtle" icon="presentation-chart-line" wire:navigate>{{ __('Sales overview') }}</flux:button>
+                <flux:button href="{{ route('pos.shifts.history') }}" variant="subtle" icon="clock" wire:navigate>{{ str_starts_with(app()->getLocale(), 'ar') ? 'سجل كل الورديات' : __('Shifts history') }}</flux:button>
                 @can('pos_sales.create')<flux:button href="{{ route('pos') }}" variant="primary" icon="shopping-cart" wire:navigate>{{ __('Open POS') }}</flux:button>@endcan
             </nav>
         </header>
