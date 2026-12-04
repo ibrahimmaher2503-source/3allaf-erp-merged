@@ -209,7 +209,11 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router) {
 
         return app(ExportAuditLogs::class)->execute($filters);
     })->middleware('can:access-activity-log')->name('admin.audit.export');
-    $router->livewire('approvals', 'platform::system.approval-inbox')->middleware('can:view-approval-inbox')->name('admin.approvals');
+    if (config('approvals.enabled')) {
+        $router->livewire('approvals', 'platform::system.approval-inbox')->middleware('can:view-approval-inbox')->name('admin.approvals');
+    } else {
+        $router->get('approvals', fn () => redirect()->route('dashboard'))->name('admin.approvals');
+    }
     $router->get('approvals/{approval}/attachments/{attachment}', function (ApprovalRecord $approval, Attachment $attachment) {
         abort_unless($attachment->purpose === 'approval_evidence'
             && $attachment->source_type === ApprovalRecord::class

@@ -55,7 +55,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
         return view('dashboard', [
             'setup' => $setupStatus->snapshot(),
             'dashboard' => $dashboard->for($user, $request->only(['date_from', 'date_to', 'branch_id', 'store_id'])),
-            'approvalPreview' => $approvals->for($user),
+            'approvalPreview' => config('approvals.enabled') ? $approvals->for($user) : collect(),
         ]);
     })->middleware('can:dashboard_reports.view')->name('dashboard');
     require __DIR__.'/retail.php';

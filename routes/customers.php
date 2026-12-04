@@ -107,7 +107,7 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         }
         $batch = $action->stage($rows, $request->file('import_file')->getClientOriginalName(), $data['mode'], $user->id, $store);
 
-        return to_route('customers.import')->with('success', __('Customer file staged. Review errors before approval.'))->with('batch_id', $batch->id);
+        return to_route('customers.import')->with('success', str_starts_with(app()->getLocale(), 'ar') ? 'تم فحص ملف العملاء. راجع الملخص ثم نفّذ استيراد الصفوف الصالحة مباشرة.' : __('Customer file validated. Review the summary and import valid rows.'))->with('batch_id', $batch->id);
     })->middleware('can:customers.create')->name('customers.import.stage');
     Route::get('customers/import/{batch}/rejections', function (Request $request, CustomerImportBatch $batch, MasterDataDocument $documents) use ($sellingStore) {
         $store = $sellingStore($request->user());
@@ -119,9 +119,10 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
     })->name('customers.import.rejections');
     Route::post('customers/import/{batch}/approve', function (Request $request, CustomerImportBatch $batch, CreateCustomerAction $creator, UpdateCustomerAction $updater) {
         $user = $request->user();
-        abort_unless($user->can('customers.import.approve'), 403);
+        $isOwner = (int) $batch->created_by === (int) $user->id;
+        $ownerAbility = $batch->mode === 'update_existing' ? 'customers.edit' : 'customers.create';
+        abort_unless(($isOwner && $user->can($ownerAbility)) || $user->can('customers.import.approve'), 403);
         abort_unless($batch->status === 'ready_for_review' && $batch->valid_rows > 0, 422);
-        abort_if((int) $batch->created_by === (int) $user->id && ! $user->canBypassApproval(), 422, __('The requester cannot approve their own import batch.'));
         $store = Store::query()->visibleTo($user)->where('company_id', $batch->company_id)->where('type', 'selling')->where('status', 'active')->orderBy('id')->firstOrFail();
         DB::transaction(function () use ($batch, $creator, $updater, $user, $store) {
             foreach ($batch->rows()->where('status', 'valid')->lockForUpdate()->get() as $row) {
@@ -137,8 +138,8 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
             }$batch->update(['status' => 'completed', 'added_rows' => $batch->valid_rows, 'approved_at' => now()]);
         });
 
-        return to_route('customers.import')->with('success', __('Customer import approved and written.'));
-    })->middleware('can:customers.import.approve')->name('customers.import.approve');
+        return to_route('customers.import')->with('success', str_starts_with(app()->getLocale(), 'ar') ? 'تم استيراد صفوف العملاء الصالحة بنجاح.' : __('Valid customer rows imported successfully.'));
+    })->name('customers.import.approve');
     Route::get('customers/groups', function (Request $request) use ($sellingStore) {
         /** @var User $user */
         $user = $request->user();

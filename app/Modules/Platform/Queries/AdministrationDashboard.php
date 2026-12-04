@@ -43,7 +43,7 @@ final class AdministrationDashboard
             'roles' => $canUsers ? ['active' => (clone $roles)->where('status', 'active')->count(), 'inactive' => (clone $roles)->where('status', 'inactive')->count(), 'permissions' => Permission::query()->where('status', 'active')->count(), 'unassigned' => Permission::query()->where('status', 'active')->whereDoesntHave('roles', fn ($query) => $query->where('roles.status', 'active'))->count()] : null,
             'locations' => $canLocations ? ['active_branches' => (clone $branches)->where('status', 'active')->count(), 'active_stores' => (clone $stores)->where('status', 'active')->count()] : null,
             'configuration' => $canSettings ? ['payment_methods' => PaymentMethod::query()->where('status', 'active')->count(), 'tax_rules' => TaxSetting::query()->whereIn('company_id', $companyIds)->where('status', 'active')->count(), 'numbering_rules' => DocumentSequence::query()->where('status', 'active')->count(), 'printer_profiles' => PrinterConfiguration::query()->where('status', 'active')->count()] : null,
-            'pending_approvals' => ApprovalRecord::query()->visibleTo($user)->where('approval_state', ApprovalState::Pending->value)->count(),
+            'pending_approvals' => config('approvals.enabled') ? ApprovalRecord::query()->visibleTo($user)->where('approval_state', ApprovalState::Pending->value)->count() : null,
             'recent_audit' => $canAudit ? AuditLog::query()->visibleTo($user)->select(['id', 'category', 'event', 'actor_name', 'created_at'])->latest('id')->limit(8)->get() : collect(),
         ];
     }

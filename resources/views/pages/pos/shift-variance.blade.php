@@ -65,14 +65,16 @@
                             </flux:text>
                         @endif
 
-                        <div class="mt-5">
-                            {{-- Decisions are intentionally made only in the shared
-                                 Platform inbox. This screen is review evidence,
-                                 not a second approval workflow. --}}
-                            <flux:button :href="route('admin.approvals')" variant="primary" icon="inbox-arrow-down">
-                                {{ __('Open canonical approval request') }}
-                            </flux:button>
-                        </div>
+                        @if (config('approvals.enabled'))
+                            <div class="mt-5">
+                                {{-- Decisions are intentionally made only in the shared
+                                     Platform inbox. This screen is review evidence,
+                                     not a second approval workflow. --}}
+                                <flux:button :href="route('admin.approvals')" variant="primary" icon="inbox-arrow-down">
+                                    {{ __('Open canonical approval request') }}
+                                </flux:button>
+                            </div>
+                        @endif
                     </div>
                 @endforeach
             </div>

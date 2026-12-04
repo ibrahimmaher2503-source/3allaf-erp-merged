@@ -31,7 +31,7 @@
     </section>
     <section class="dashboard-panel lg:col-span-4">
         <header class="dashboard-panel__header"><flux:heading size="lg">{{ $isArabic ? 'حالة الاستلام' : 'Receiving status' }}</flux:heading><flux:icon.inbox-arrow-down class="size-5 text-primary" /></header>
-        <div class="dashboard-list"><div class="dashboard-list__row"><span>{{ $isArabic ? 'بانتظار الاستلام' : 'Pending receiving' }}</span><strong>{{ $dashboard['receiving']['pending'] }}</strong></div><div class="dashboard-list__row"><span>{{ $isArabic ? 'استلام جزئي' : 'Partially received' }}</span><strong>{{ $dashboard['receiving']['partial'] }}</strong></div><div class="dashboard-list__row"><span>{{ $isArabic ? 'مكتمل أو مغلق' : 'Completed or closed' }}</span><strong>{{ $dashboard['receiving']['completed'] }}</strong></div><div class="dashboard-list__row"><span>{{ $isArabic ? 'اعتمادات معلقة' : 'Pending approvals' }}</span><strong>{{ $dashboard['pending_approvals'] }}</strong></div></div>
+        <div class="dashboard-list"><div class="dashboard-list__row"><span>{{ $isArabic ? 'بانتظار الاستلام' : 'Pending receiving' }}</span><strong>{{ $dashboard['receiving']['pending'] }}</strong></div><div class="dashboard-list__row"><span>{{ $isArabic ? 'استلام جزئي' : 'Partially received' }}</span><strong>{{ $dashboard['receiving']['partial'] }}</strong></div><div class="dashboard-list__row"><span>{{ $isArabic ? 'مكتمل أو مغلق' : 'Completed or closed' }}</span><strong>{{ $dashboard['receiving']['completed'] }}</strong></div>@if(config('approvals.enabled'))<div class="dashboard-list__row"><span>{{ $isArabic ? 'اعتمادات معلقة' : 'Pending approvals' }}</span><strong>{{ $dashboard['pending_approvals'] }}</strong></div>@endif</div>
     </section>
 </div>
 

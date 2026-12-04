@@ -334,7 +334,7 @@ new #[Title('Product Import')] class extends Component
                         <x-actions.button semantic="cancel" :label="__('Cancel batch')" variant="danger" wire:click="cancelBatch" wire:loading.attr="disabled" wire:target="cancelBatch">{{ __('Cancel batch') }}</x-actions.button>
                     @endif
                     @if ($selectedBatch->created_by === auth()->id() || auth()->user()->can('products_categories_brands.approve'))
-                        <flux:button variant="primary" wire:click="approve" wire:loading.attr="disabled" wire:target="approve" :disabled="$selectedBatch->status !== 'ready_for_review' || $selectedBatch->valid_rows < 1" data-guide="import-approve-button"><span wire:loading.remove wire:target="approve">{{ __('Approve valid rows') }}</span><span wire:loading wire:target="approve">{{ __('Approving...') }}</span></flux:button>
+                        <flux:button variant="primary" wire:click="approve" wire:loading.attr="disabled" wire:target="approve" :disabled="$selectedBatch->status !== 'ready_for_review' || $selectedBatch->valid_rows < 1" data-guide="import-approve-button"><span wire:loading.remove wire:target="approve">{{ str_starts_with(app()->getLocale(), 'ar') ? 'استيراد الصفوف الصالحة' : __('Import valid rows') }}</span><span wire:loading wire:target="approve">{{ str_starts_with(app()->getLocale(), 'ar') ? 'جاري الاستيراد...' : __('Importing...') }}</span></flux:button>
                     @endif
                 </div>
             </div>

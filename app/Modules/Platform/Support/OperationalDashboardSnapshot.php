@@ -90,7 +90,7 @@ final class OperationalDashboardSnapshot
             'open_shifts' => $user->can('shifts_cash_movements.view') ? PosShift::query()->visibleTo($user)->open()->count() : null,
             'pending_orders' => $user->can('purchase_orders.view') ? PurchaseOrder::query()->whereIn('store_id', clone $storeIds)->whereIn('status', ['submitted', 'approved', 'partially_received'])->count() : null,
             'pending_returns' => $user->can('purchase_returns.view') ? PurchaseReturn::query()->whereIn('store_id', clone $storeIds)->where('status', 'submitted')->count() : null,
-            'pending_approvals' => $canDecideApprovals ? ApprovalRecord::query()->visibleTo($user)->where('approval_state', ApprovalState::Pending)->count() : null,
+            'pending_approvals' => config('approvals.enabled') && $canDecideApprovals ? ApprovalRecord::query()->visibleTo($user)->where('approval_state', ApprovalState::Pending)->count() : null,
         ];
     }
 

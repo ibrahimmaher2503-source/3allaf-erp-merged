@@ -25,9 +25,15 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router): void
         ->middleware('can:pricing_lists.view')
         ->name('pricing.lists');
 
-    $router->livewire('pricing/approvals', 'pricing::index')
-        ->middleware('can:pricing_labels.approve')
-        ->name('pricing.approvals');
+    if (config('approvals.enabled')) {
+        $router->livewire('pricing/approvals', 'pricing::index')
+            ->middleware('can:pricing_labels.approve')
+            ->name('pricing.approvals');
+    } else {
+        $router->get('pricing/approvals', fn () => redirect()->route('pricing.index'))
+            ->middleware('can:pricing_labels.view')
+            ->name('pricing.approvals');
+    }
 
     $router->get('pricing/labels', function (BarcodeLabelService $labels) {
         $actor = request()->user();

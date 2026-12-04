@@ -167,7 +167,7 @@ class AppServiceProvider extends ServiceProvider
         Gate::define('view-ui-showcase', fn (?User $user): bool => $user?->hasPermission('dashboard_reports.view') ?? false);
         Gate::define('access-administration-center', fn (?User $user): bool => $user?->hasGlobalApplicationAccess() ?? false);
         Gate::define('access-activity-log', fn (?User $user): bool => $user?->hasGlobalApplicationAccess() ?? false);
-        Gate::define('view-approval-inbox', fn (?User $user): bool => $user instanceof User && app(ApprovalInboxAccess::class)->allows($user));
+        Gate::define('view-approval-inbox', fn (?User $user): bool => (bool) config('approvals.enabled') && $user instanceof User && app(ApprovalInboxAccess::class)->allows($user));
         Gate::define('access-feed-store-operations', fn (?User $user): bool => $user instanceof User && collect([
             'customers.edit',
             'purchase_invoices.approve',

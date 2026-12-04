@@ -41,14 +41,14 @@
                             @csrf
                             <input type="hidden" name="idempotency_key" value="{{ \Illuminate\Support\Str::uuid() }}">
                             <flux:heading size="sm">{{ __('Administrator blind close') }}</flux:heading>
-                            <flux:text>{{ __('Count the physical cash only. Electronic totals are calculated from recorded shift transactions, then reviewed in the canonical approval inbox.') }}</flux:text>
+                            <flux:text>{{ str_starts_with(app()->getLocale(), 'ar') ? 'أدخل النقدية الفعلية بالدرج فقط؛ يتم احتساب الإجمالي الإلكتروني وتسجيل أي فرق وإغلاق الوردية مباشرة.' : __('Count the physical cash only. Electronic totals are calculated from recorded shift transactions, any variance is recorded, and the shift closes directly.') }}</flux:text>
                             <flux:input type="number" step="0.01" min="0" name="actual_cash" :label="__('Counted cash')" required />
                             <flux:textarea name="notes" :label="__('Resolution reason')" rows="2" required />
                             @error('notes')<flux:callout variant="danger" icon="exclamation-triangle">{{ $message }}</flux:callout>@enderror
                             @error('actual_cash')<flux:callout variant="danger" icon="exclamation-triangle">{{ $message }}</flux:callout>@enderror
-                            <flux:button type="submit" variant="primary" icon="lock-closed">{{ __('Submit count for approval') }}</flux:button>
+                            <flux:button type="submit" variant="primary" icon="lock-closed">{{ str_starts_with(app()->getLocale(), 'ar') ? 'إغلاق الوردية الآن' : __('Close shift now') }}</flux:button>
                         </form>
-                    @else
+                    @elseif (config('approvals.enabled'))
                         <flux:button class="mt-4" :href="route('admin.approvals')" variant="primary" icon="inbox-arrow-down">{{ __('Open canonical approval request') }}</flux:button>
                     @endif
                 @endif
