@@ -147,7 +147,7 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         $term = trim((string) $request->string('q'));
         $allGroups = CustomerGroup::query()
             ->forCompany((int) $store->company_id)
-            ->with('parent:id,name_ar,name_en')
+            ->with(['parent:id,name_ar,name_en', 'priceList:id,code,name_ar,name_en,percentage_increase'])
             ->withCount(['customers as active_customers_count' => fn ($query) => $query->where('status', 'active')])
             ->when($request->filled('status'), fn ($query) => $query->where('status', (string) $request->string('status')))
             ->when($request->string('hierarchy')->value() === 'root', fn ($query) => $query->whereNull('parent_id'))
@@ -155,6 +155,12 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
             ->get();
         $groups = GroupHierarchy::flatten($allGroups, $term);
         $parentOptions = GroupHierarchy::flatten(CustomerGroup::query()->forCompany((int) $store->company_id)->active()->get());
+        $priceLists = PriceList::query()
+            ->where('company_id', (int) $store->company_id)
+            ->where('status', 'active')
+            ->where('list_number', '>', 0)
+            ->orderBy('list_number')
+            ->get(['id', 'code', 'name_ar', 'name_en', 'percentage_increase']);
         $editingGroup = null;
         if ($request->string('mode')->value() === 'edit') {
             abort_unless($user->can('customers.edit'), 403);
@@ -203,7 +209,7 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         }
         $showGroupForm = $user->can('customers.edit') && (in_array($request->string('mode')->value(), ['create', 'edit'], true) || $request->session()->getOldInput() !== [] || $request->session()->has('errors'));
 
-        return view('pages.customers.groups', compact('groups', 'parentOptions', 'term', 'store', 'editingGroup', 'showGroupForm', 'managingGroup', 'memberQuery', 'groupMembers', 'availableCustomers'));
+        return view('pages.customers.groups', compact('groups', 'parentOptions', 'priceLists', 'term', 'store', 'editingGroup', 'showGroupForm', 'managingGroup', 'memberQuery', 'groupMembers', 'availableCustomers'));
     })->middleware('can:customers.view')->name('customers.groups.index');
 
     Route::post('customers/groups/{groupId}/customers', function (Request $request, int $groupId) use ($sellingStore) {
@@ -348,7 +354,11 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
             'code' => ['required', 'alpha_dash:ascii', 'max:50'],
             'sort_order' => ['nullable', 'integer', 'min:0'],
             'parent_id' => ['nullable', 'integer'],
+            'price_list_id' => ['nullable', 'integer'],
         ]);
+        if (! $user->can('pricing_lists.assign')) {
+            unset($validated['price_list_id']);
+        }
         try {
             $action->execute($user, $sellingStore($user), $validated);
         } catch (InvalidArgumentException|UniqueConstraintViolationException $exception) {
@@ -370,8 +380,12 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
             'code' => ['required', 'alpha_dash:ascii', 'max:50'],
             'sort_order' => ['nullable', 'integer', 'min:0'],
             'parent_id' => ['nullable', 'integer'],
+            'price_list_id' => ['nullable', 'integer'],
             'status' => ['required', Rule::in(['active', 'inactive'])],
         ]);
+        if (! $user->can('pricing_lists.assign')) {
+            unset($validated['price_list_id']);
+        }
         try {
             $action->execute($user, $group, $store, $validated);
         } catch (InvalidArgumentException|UniqueConstraintViolationException $exception) {
@@ -545,7 +559,7 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         $customer = Customer::query()->visibleTo($user)->whereKey($customerId)->where('status', 'active')->firstOrFail();
         $store = Store::query()->visibleTo($user)->with('company')->where('status', 'active')->find($customer->created_store_id)
             ?? $sellingStore($user)->load('company');
-        $customer->load(['scopes.store', 'scopes.branch', 'group.parent', 'governorate', 'city', 'priceList']);
+        $customer->load(['scopes.store', 'scopes.branch', 'group.priceList', 'group.parent.priceList', 'governorate', 'city', 'priceList']);
         $historyIds = Customer::query()->where(fn ($query) => $query->whereKey($customer->id)->orWhere('merged_into_id', $customer->id))->pluck('id');
         $consents = collect();
         if ($user->can('customers.sensitive')) {
@@ -584,8 +598,11 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         }
         $priceLists = PriceList::query()->where('company_id', $store->company_id)->where('status', 'active')->orderBy('list_number')->get();
         $specialPrices = $customer->specialPrices()->with(['product', 'productUnit.unit'])->latest('id')->limit(50)->get();
+        $effectiveGroupPriceList = $customer->group?->effectivePriceList();
         try {
-            $normalList = $customer->priceList ?: app(PriceListResolver::class)->listForOutlet($store);
+            $normalList = ($customer->priceList?->isEffective() ? $customer->priceList : null)
+                ?: $effectiveGroupPriceList
+                ?: app(PriceListResolver::class)->listForOutlet($store);
         } catch (Throwable) {
             $normalList = null;
         }
@@ -606,7 +623,7 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         })->values();
         $customerDebtsTotal = $debtEntries->reduce(fn (string $total, CustomerAccountAdjustment $entry): string => bcadd($total, (string) $entry->amount, 4), '0.0000');
 
-        return view('pages.customers.show', compact('customer', 'store', 'salesAnalysis', 'salesStores', 'salesProducts', 'salesCategories', 'salesPaymentMethods', 'partyBookings', 'balance', 'dueExpiry', 'adjustments', 'consents', 'productWalletBalance', 'partyWalletBalance', 'groupOptions', 'currencyCode', 'arInvoices', 'arOutstanding', 'unappliedCredit', 'currentBalance', 'availableCredit', 'priceLists', 'specialPrices', 'sellingUnits', 'customerDebts', 'customerDebtsTotal'));
+        return view('pages.customers.show', compact('customer', 'store', 'salesAnalysis', 'salesStores', 'salesProducts', 'salesCategories', 'salesPaymentMethods', 'partyBookings', 'balance', 'dueExpiry', 'adjustments', 'consents', 'productWalletBalance', 'partyWalletBalance', 'groupOptions', 'currencyCode', 'arInvoices', 'arOutstanding', 'unappliedCredit', 'currentBalance', 'availableCredit', 'priceLists', 'effectiveGroupPriceList', 'specialPrices', 'sellingUnits', 'customerDebts', 'customerDebtsTotal'));
     })->middleware('can:customers.view')->name('customers.show');
 
     Route::post('customers/{customerId}/debts', function (Request $request, int $customerId, PostCustomerAccountAdjustmentAction $action) {

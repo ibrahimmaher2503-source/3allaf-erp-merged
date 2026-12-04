@@ -38,7 +38,7 @@ return [
         $item('catalog.product-options', 'مرشحات المنتجات', 'Product filters'),
         $item('pricing.labels', 'الباركود', 'Barcodes'),
         $heading('التسعير', 'Pricing'),
-        $additional('pricing.index', 'pricing_labels.view', 'scale', 'نظرة عامة', 'Overview'),
+        $additional('pricing.index', 'pricing_labels.view', 'scale', 'تغيير الأسعار', 'Change prices'),
         $item('pricing.lists', 'قوائم الأسعار', 'Price lists'),
         $additional('admin.audit', 'access-activity-log', 'clock', 'سجل تغييرات المنتجات', 'Product change log', ['mode' => 'product']),
     ]),

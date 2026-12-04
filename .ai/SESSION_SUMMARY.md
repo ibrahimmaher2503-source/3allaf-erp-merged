@@ -2389,3 +2389,47 @@ Verification actually run:
 - Added «فتح شكارة» (`inventory.bag-opening`) and «إعداد ربط الشكاير» (`inventory.bag-opening?settings=1`) under the inventory group in [config/navigation.php](config/navigation.php) and [config/navigation_b.php](config/navigation_b.php), and wired active-state matching in [app/Modules/Platform/Support/ApplicationNavigation.php](app/Modules/Platform/Support/ApplicationNavigation.php).
 - Verification: `php -l` on all three PHP files, `php artisan view:clear && php artisan view:cache`, `git diff --check`, `ApplicationNavigation::for` in both default and `menu_variant = 'b'` modes, and authenticated `GET /inventory/bag-opening` and `GET /inventory/bag-opening?settings=1` (`admin`, locale `ar`, disposable DB `qa_3allaf_pos_full_e2e_20261203`) returned HTTP 200 with both sidebar items present.
 - Delivery: committed and pushed on `release/2026-12-03-single-warehouse`. No changes to `main`, `feature/purchasing-direct-post`, `CashDrawerFactory.php`, or live production `3allaf.duckdns.org`.
+
+
+## 2026-12-04 — Immediate pricing activation, localized names, and simplified UX (L2)
+
+- Worktree: `.claude/worktrees/fix-pricing-product-names` on branch `fix/pricing-product-names` (from `aa3fccc5` on `release/2026-12-03-single-warehouse`).
+- Task: removed pricing draft/approval workflow friction and simplified `/pricing` UX with localized product/store names (`HumanName::name` / `HumanName::text`) so products without `name_en` display their Arabic names everywhere.
+- Code changes:
+  - [resources/views/pricing/index.blade.php](resources/views/pricing/index.blade.php): replaced the modal + 6-panel dashboard with a top inline quick price-change form (`تغيير سعر منتج`), live product search filter (`productSearch`), immediate current-price lookup (`EffectivePriceResolver`), atomic save-and-activate (`CreatePriceProposalAction` + `SubmitPriceProposalAction` inside `DB::transaction`, plus `RequestMemo::forget('pricing.')`), immediate CSV import activation, 5-column history table with `تعديل السعر` shortcut and simplified status badges, clean Arabic validation attribute labels + `<flux:error name="form.product_id" />`, conditional `effective_to` validation when `effective_from` is empty, and boolean `showDiffModal` binding for the comparison modal.
+  - [resources/views/components/pricing/dashboard.blade.php](resources/views/components/pricing/dashboard.blade.php): updated scheduled and recent pricing activity rows to use `HumanName`.
+  - [config/navigation.php](config/navigation.php) and [config/navigation_b.php](config/navigation_b.php): renamed `pricing.index` sidebar label to «تغيير الأسعار» (`Change prices`).
+- Verification: `php -l` on both navigation config files, `php artisan view:clear && php artisan view:cache`, `git diff --check`, authenticated local browser E2E (`http://127.0.0.1:8149/pricing`, `/pricing/unpriced`, `/pricing/history`) against disposable MariaDB `qa_3allaf_pricing_check_20261204` (with `name_en = ''` on products 1 and 2) verifying product search, current price preview, one-click immediate price activation (`1250` -> `1275` with `سعر سابق`), `تعديل السعر`, diff modal open/close, empty validation error visibility, `EffectivePriceResolver::resolve(2, 3)` returning `1275.0000`, `0` console/page/HTTP `>= 400` errors, and `0` exceptions/query-budget violations in `storage/logs/laravel.log`.
+- Delivery: committed locally on `fix/pricing-product-names`; no push, merge, automated PHPUnit suite, or live production (`3allaf.duckdns.org`) changes occurred.
+
+
+## 2026-12-04 — Price Lists self-explanatory UX with customer linking & custom product prices (V1)
+
+- Worktree: `.claude/worktrees/fix-pricing-product-names` on branch `fix/pricing-product-names` (continuing from `f450be6b`).
+- Updated [resources/views/pricing/lists.blade.php](resources/views/pricing/lists.blade.php) using `<x-app.page>` to explain each list's role and concrete price effect in plain Arabic/English, add 1-click presets and live `1,000` EGP preview with optional English name fallback, add an inline `إدارة العملاء` modal (`AssignCustomerPriceListAction`), and add an inline `أسعار مخصصة للأصناف` modal (`SaveProductPriceOverrideAction` + `PriceListResolver::resolveForUnit`).
+- Verification: `php artisan view:clear && php artisan view:cache`, `git diff --check`, and authenticated browser E2E (`http://127.0.0.1:8150/pricing/lists/manage` against disposable MariaDB `qa_3allaf_pricelists_check_20261204`) verified preset creation (`أسعار الجملة`, `-5%`, `1,000 -> 950`), customer assign/remove (`أحمد نقدي`), product override create/remove (`علف نامى 21 % 50 ك`, `1100`), clean full-width override modal layout, `0` console/page/HTTP `>= 400` errors, and `0` exceptions/query-budget violations in `storage/logs/laravel.log`.
+- Delivery: committed locally on `fix/pricing-product-names` and recorded in `.ai/PENDING_CHANGE_BATCH.md`; no push, merge, automated PHPUnit suite, or production (`3allaf.duckdns.org`) changes occurred.
+
+
+## 2026-12-04 — Link customer groups to price lists for automatic group pricing (I4)
+
+- Worktree: `.claude/worktrees/fix-pricing-product-names` on branch `fix/pricing-product-names` (continuing from `9b77f7d1`).
+- Schema: added forward-compatible nullable migration [2026_12_04_140000_add_price_list_id_to_customer_groups_table.php](database/migrations/2026_12_04_140000_add_price_list_id_to_customer_groups_table.php) adding `customer_groups.price_list_id` referencing `price_lists.id` (`nullOnDelete`).
+- Domain & resolution:
+  - [CustomerGroup.php](app/Modules/Customer/Models/CustomerGroup.php): added `priceList()` and cycle-safe `effectivePriceList(?DateTimeInterface $at = null)` walking active parent groups.
+  - [PriceList.php](app/Modules/Pricing/Models/PriceList.php): added `customerGroups()` relation.
+  - [AssignCustomerGroupPriceListAction.php](app/Modules/Pricing/Actions/AssignCustomerGroupPriceListAction.php): permission-checked (`pricing_lists.assign`) and audited action linking/unlinking a customer group to an active non-base company price list.
+  - [CreateCustomerGroupAction.php](app/Modules/Customer/Actions/CreateCustomerGroupAction.php) and [UpdateCustomerGroupAction.php](app/Modules/Customer/Actions/UpdateCustomerGroupAction.php): supported optional `price_list_id` (preserving existing value when omitted).
+  - [EffectivePriceResolver.php](app/Modules/Pricing/Services/EffectivePriceResolver.php): resolves `customer_group_price_list` automatically after customer special price & direct customer price list, and before store/base fallback.
+- UI & routes:
+  - [lists.blade.php](resources/views/pricing/lists.blade.php): promoted **مجموعات العملاء** (`openGroups` / `assignGroup` / `removeGroup`) to the primary action on each non-base price list card with linked group badges, while keeping **عملاء منفردون** as a secondary override.
+  - [routes/customers.php](routes/customers.php), [groups.blade.php](resources/views/pages/customers/groups.blade.php), and [show.blade.php](resources/views/pages/customers/show.blade.php): added group price list selection & column on `/customers/groups`, and displayed effective group pricing (`تلقائي من مجموعة ...`) on `/customers/{id}`.
+- Verification: `php -l` on all 8 PHP files, `migrate --pretend` + `migrate --force` on disposable MariaDB `qa_3allaf_group_pricing_20261204`, `view:clear && view:cache`, `git diff --check`, authenticated browser E2E (`http://127.0.0.1:8151` creating `محلات الجملة` `WHOLESALE_SHOPS`, linking it to `أسعار الجملة`, confirming sync on `/customers/groups`, assigning `أحمد نقدي` on `/customers/2` and observing `أسعار الجملة (تلقائي من مجموعة محلات الجملة)` with `0` console/page/HTTP `>= 400` errors), and `EffectivePriceResolver::resolve(2, 3, customerId: 2)` verifying `1140.0000` (group `-5%`), `1100.0000` (list product override), and revert to `1200.0000` after unlinking.
+- Delivery: committed locally on `fix/pricing-product-names`; no push, merge, automated PHPUnit suite, or live production (`3allaf.duckdns.org`) changes occurred.
+
+
+## 2026-12-04 — Remove consent history panel from customer profile (V0)
+
+- Worktree: `.claude/worktrees/fix-pricing-product-names` on branch `fix/pricing-product-names` (continuing from `467020aa`).
+- Updated [resources/views/pages/customers/show.blade.php](resources/views/pages/customers/show.blade.php) to remove the `Consent history` (`سجل الموافقات`) panel and form; backend routes, permissions, and database records remain untouched.
+- Verification: `php artisan view:clear && php artisan view:cache` and `git diff --check` passed. No database, browser check, push, or deployment occurred.

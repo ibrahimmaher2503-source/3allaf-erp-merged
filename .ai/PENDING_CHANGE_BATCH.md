@@ -1,5 +1,19 @@
 # Pending Change Batch
 
+## 2026-12-04 — Remove consent history panel from customer profile
+
+- **V0 / verified locally / undeployed:** Removed the `Consent history` (`سجل الموافقات`) card and inline consent recording form from the customer profile view while leaving backend routes, consent records, and permissions untouched.
+- **File:** `resources/views/pages/customers/show.blade.php`.
+- **Commit:** Included in `fix(customers): remove consent history panel from customer profile` on `fix/pricing-product-names`.
+- **Verification:** `php artisan view:clear && php artisan view:cache` and `git diff --check` passed.
+
+## 2026-12-04 — Simplify price lists UX with presets, customer linking, and product overrides
+
+- **V1 / verified locally / undeployed:** Redesigned `/pricing/lists/manage` into self-explanatory price-list cards with live 1,000 EGP price previews, 1-click presets (`جملة -5%`, `نصف جملة -3%`, `مزارع -7%`, `تجار -10%`), optional English name fallback, inline `إدارة العملاء` modal (`AssignCustomerPriceListAction`), and inline `أسعار مخصصة للأصناف` modal (`SaveProductPriceOverrideAction`).
+- **File:** `resources/views/pricing/lists.blade.php`.
+- **Commit:** Included in `feat(pricing): simplify price lists UX with presets, customer linking, and product overrides` on `fix/pricing-product-names`.
+- **Verification:** `php artisan view:clear && php artisan view:cache`, `git diff --check`, and authenticated local browser E2E (`http://127.0.0.1:8150/pricing/lists/manage` against `qa_3allaf_pricelists_check_20261204`) verified list creation via preset, customer assign/remove, product price override/remove, modal layout, and `0` console/page/HTTP `>= 400`/log errors.
+
 ## 2026-12-03 — Clear the previous POS stock refusal on a new search
 
 - **V1 / verified locally / undeployed:** A fresh product search clears the previous add-to-cart refusal. An actual refusal still appears for the item that caused it.

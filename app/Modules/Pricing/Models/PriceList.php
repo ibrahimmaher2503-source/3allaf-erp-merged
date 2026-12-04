@@ -4,6 +4,7 @@ namespace App\Modules\Pricing\Models;
 
 use App\Models\User;
 use App\Modules\Customer\Models\Customer;
+use App\Modules\Customer\Models\CustomerGroup;
 use App\Modules\Platform\Models\Company;
 use Database\Factories\PriceListFactory;
 use Illuminate\Database\Eloquent\Factories\Factory;
@@ -46,6 +47,12 @@ class PriceList extends Model
     public function customers(): HasMany
     {
         return $this->hasMany(Customer::class);
+    }
+
+    /** @return HasMany<CustomerGroup, $this> */
+    public function customerGroups(): HasMany
+    {
+        return $this->hasMany(CustomerGroup::class);
     }
 
     public function isBase(): bool

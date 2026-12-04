@@ -61,7 +61,7 @@ return [
     ]],
     ['key' => 'pricing', 'icon' => 'tag', 'label' => ['ar' => 'التسعير', 'en' => 'Pricing'], 'items' => [
         ['route' => 'pricing.lists', 'permission' => 'pricing_lists.view', 'icon' => 'banknotes', 'label' => ['ar' => 'قوائم الأسعار', 'en' => 'Pricing Lists']],
-        ['route' => 'pricing.index', 'permission' => 'pricing_labels.view', 'icon' => 'scale', 'label' => ['ar' => 'اعتمادات الأسعار', 'en' => 'Price approvals']],
+        ['route' => 'pricing.index', 'permission' => 'pricing_labels.view', 'icon' => 'scale', 'label' => ['ar' => 'تغيير الأسعار', 'en' => 'Change prices']],
         ['route' => 'pricing.focus', 'parameters' => ['mode' => 'history'], 'permission' => 'pricing_labels.view', 'icon' => 'clock', 'label' => ['ar' => 'سجل الأسعار', 'en' => 'Price history']],
     ]],
     ['key' => 'reports', 'icon' => 'chart-bar', 'label' => ['ar' => 'التقارير والتصدير', 'en' => 'Reports & exports'], 'items' => [

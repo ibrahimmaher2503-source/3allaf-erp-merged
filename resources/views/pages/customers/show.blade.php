@@ -95,32 +95,6 @@
                         </dl>
                     </section>
                 @endcan
-
-
-                @can('customers.sensitive')
-                    <section class="grid gap-6">
-                        <div class="rounded-2xl border border-cyan-200 bg-cyan-50/50 p-5 shadow-sm dark:border-cyan-900 dark:bg-cyan-950/20">
-                            <flux:heading size="lg">{{ __('Consent history') }}</flux:heading>
-                            <div class="mt-4 space-y-3">
-                                @forelse ($consents as $consent)
-                                    <div class="rounded-xl border border-cyan-100 bg-white/80 p-3 text-sm dark:border-cyan-900 dark:bg-zinc-900/70">
-                                        <div class="flex flex-wrap justify-between gap-3"><span class="font-semibold">{{ __('Purpose') }}: {{ $consent->purpose }}</span><span class="font-bold">{{ __('State') }}: {{ __($consent->status) }}</span></div>
-                                        <div class="mt-1 text-xs text-slate-500">{{ __('Captured') }}: {{ optional($consent->captured_at)->format('Y-m-d H:i') }} · {{ __('By') }}: {{ $consent->capturer?->name ?? __('Recorded user unavailable') }} · {{ __('Source') }}: {{ match ($consent->source) { 'profile_create' => __('Customer profile creation'), 'profile' => __('Customer profile'), 'pos' => __('Point of sale'), default => $consent->source } }} · {{ __('Wording') }}: {{ $consent->wording_version }}</div>
-                                    </div>
-                                @empty
-                                    <x-state.empty :title="__('No consent history found.')" :description="__('A configured consent event is required for this profile.')" />
-                                @endforelse
-                            </div>
-                            <form method="POST" action="{{ route('customers.consents.store', $customer) }}" class="mt-5 grid gap-3 sm:grid-cols-3">
-                                @csrf
-                                <input type="hidden" name="idempotency_key" value="{{ (string) \Illuminate\Support\Str::uuid() }}">
-                                <div><flux:input name="purpose" :label="__('Configured consent purpose')" required /><x-context-help :title="__('Configured consent purpose')" :label="__('Open contextual help')"><p>{{ __('Use a purpose listed in customer policy settings.') }}</p></x-context-help></div>
-                                <div><flux:select name="status" :label="__('Consent response')" required><flux:select.option value="granted">{{ __('Granted') }}</flux:select.option><flux:select.option value="withdrawn">{{ __('Withdrawn') }}</flux:select.option><flux:select.option value="denied">{{ __('Denied') }}</flux:select.option></flux:select><x-context-help :title="__('Consent response')" :label="__('Open contextual help')"><p>{{ __('Granted, withdrawn, or denied.') }}</p></x-context-help></div>
-                                <div class="flex items-end"><flux:button type="submit" variant="subtle">{{ __('Record consent') }}</flux:button></div>
-                            </form>
-                        </div>
-                    </section>
-                @endcan
             </div>
 
             <aside class="space-y-6">
@@ -172,9 +146,15 @@
         {{-- Account, debts, pricing and sales tables use the full page width. --}}
         <div class="space-y-6">
         @can('pricing_lists.view')
+            @php
+                $isArPricing = str_starts_with(app()->getLocale(), 'ar');
+                $directListName = $customer->priceList ? ($isArPricing ? $customer->priceList->name_ar : $customer->priceList->name_en) : null;
+                $groupListName = $effectiveGroupPriceList ? ($isArPricing ? $effectiveGroupPriceList->name_ar : $effectiveGroupPriceList->name_en) : null;
+                $groupLabel = $customer->group ? ($isArPricing ? $customer->group->name_ar : $customer->group->name_en) : '';
+            @endphp
             <section class="rounded-2xl border border-cyan-200 bg-white p-5 shadow-sm dark:border-cyan-900 dark:bg-zinc-900" aria-labelledby="customer-pricing-heading">
-                <div class="flex flex-wrap items-start justify-between gap-3"><div><flux:heading id="customer-pricing-heading" size="lg">{{ __('سياسة التسعير') }}</flux:heading><flux:text class="mt-1 text-sm">{{ __('يحدد النظام السعر تلقائيًا عند اختيار العميل ووحدة البيع في نقطة البيع.') }}</flux:text></div><div class="rounded-xl bg-cyan-50 px-4 py-2 text-sm dark:bg-cyan-950/30"><span class="text-text-muted">{{ __('نوع السعر') }}</span><div class="font-semibold">{{ $customer->priceList ? (str_starts_with(app()->getLocale(), 'ar') ? $customer->priceList->name_ar : $customer->priceList->name_en) : __('القطاعي الافتراضي') }}</div></div></div>
-                @can('pricing_lists.assign')<form method="POST" action="{{ route('customers.pricing.list',$customer) }}" class="mt-4 flex flex-wrap items-end gap-3">@csrf<div class="min-w-64 flex-1"><flux:select name="price_list_id" :label="__('قائمة السعر المخصصة')"><flux:select.option value="">{{ __('القطاعي الافتراضي') }}</flux:select.option>@foreach($priceLists as $list)<flux:select.option value="{{ $list->id }}" :selected="$customer->price_list_id==$list->id">{{ str_starts_with(app()->getLocale(),'ar')?$list->name_ar:$list->name_en }}</flux:select.option>@endforeach</flux:select></div><flux:button type="submit" variant="primary">{{ __('تغيير نوع السعر') }}</flux:button></form>@endcan
+                <div class="flex flex-wrap items-start justify-between gap-3"><div><flux:heading id="customer-pricing-heading" size="lg">{{ __('سياسة التسعير') }}</flux:heading><flux:text class="mt-1 text-sm">{{ __('يحدد النظام السعر تلقائيًا عند اختيار العميل ووحدة البيع في نقطة البيع.') }}</flux:text></div><div class="rounded-xl bg-cyan-50 px-4 py-2 text-sm dark:bg-cyan-950/30"><span class="text-text-muted">{{ __('نوع السعر') }}</span><div class="font-semibold">@if ($directListName){{ $directListName }} <span class="text-xs font-normal text-text-muted">({{ $isArPricing ? 'مخصص للعميل' : 'Customer override' }})</span>@elseif ($groupListName){{ $groupListName }} <span class="text-xs font-normal text-emerald-700 dark:text-emerald-300">({{ $isArPricing ? 'تلقائي من مجموعة '.$groupLabel : 'From group '.$groupLabel }})</span>@else{{ __('القطاعي الافتراضي') }}@endif</div></div></div>
+                @can('pricing_lists.assign')<form method="POST" action="{{ route('customers.pricing.list',$customer) }}" class="mt-4 flex flex-wrap items-end gap-3">@csrf<div class="min-w-64 flex-1"><flux:select name="price_list_id" :label="__('قائمة السعر المخصصة')"><flux:select.option value="">{{ $groupListName ? ($isArPricing ? 'تلقائي حسب المجموعة ('.$groupListName.')' : 'Follow group ('.$groupListName.')') : __('القطاعي الافتراضي') }}</flux:select.option>@foreach($priceLists as $list)<flux:select.option value="{{ $list->id }}" :selected="$customer->price_list_id==$list->id">{{ str_starts_with(app()->getLocale(),'ar')?$list->name_ar:$list->name_en }}</flux:select.option>@endforeach</flux:select></div><flux:button type="submit" variant="primary">{{ __('تغيير نوع السعر') }}</flux:button></form>@endcan
                 <div class="mt-5 overflow-x-auto"><table class="data-table"><thead><tr><th>{{ __('الصنف') }}</th><th>{{ __('وحدة البيع') }}</th><th>{{ __('السعر الخاص') }}</th><th>{{ __('سعر القائمة') }}</th><th>{{ __('الفرق') }}</th><th>{{ __('ساري من') }}</th><th>{{ __('ساري إلى') }}</th><th>{{ __('الحالة') }}</th><th>{{ __('إجراء') }}</th></tr></thead><tbody>@forelse($specialPrices as $special)<tr><td>{{ str_starts_with(app()->getLocale(),'ar')?$special->product?->name_ar:$special->product?->name_en }}</td><td>{{ str_starts_with(app()->getLocale(),'ar')?$special->productUnit?->unit?->name_ar:$special->productUnit?->unit?->name_en }}</td><td dir="ltr"><strong>{{ $special->price }} {{ __('ج.م') }}</strong></td><td dir="ltr">{{ $special->normal_customer_price ?? '—' }}</td><td dir="ltr">{{ $special->normal_customer_price === null ? '—' : bcsub((string) $special->price, (string) $special->normal_customer_price, 4) }}</td><td>{{ $special->effective_from?->format('Y-m-d') }}</td><td>{{ $special->effective_to?->format('Y-m-d')??'—' }}</td><td><x-status.badge :status="$special->status" /></td><td>@if($special->status==='active')@can('pricing_lists.overrides')<form method="POST" action="{{ route('customers.pricing.special.expire',[$customer,$special]) }}" class="flex items-end gap-2">@csrf @method('DELETE')<flux:input name="reason" :label="__('سبب الإنهاء')" required/><flux:button type="submit" variant="danger">{{ __('إنهاء') }}</flux:button></form>@endcan
                 @endif</td></tr>@empty<tr><td colspan="9"><x-state.empty :title="__('لا توجد أسعار خاصة لهذا العميل.')" /></td></tr>@endforelse</tbody></table></div>
                 @can('pricing_lists.overrides')<details class="mt-4 rounded-xl border p-4"><summary class="cursor-pointer font-semibold text-cyan-700">{{ __('إضافة سعر خاص') }}</summary><form method="POST" action="{{ route('customers.pricing.special',$customer) }}" class="mt-4 grid gap-3 md:grid-cols-2">@csrf<flux:select name="product_unit_id" :label="__('الصنف ووحدة البيع')" required><flux:select.option value="">{{ __('اختر') }}</flux:select.option>@foreach($sellingUnits as $unit)<flux:select.option value="{{ $unit->id }}">{{ str_starts_with(app()->getLocale(),'ar')?$unit->product?->name_ar:$unit->product?->name_en }} · {{ str_starts_with(app()->getLocale(),'ar')?$unit->unit?->name_ar:$unit->unit?->name_en }}</flux:select.option>@endforeach</flux:select><flux:input name="price" type="number" step="0.0001" :label="__('السعر الخاص')" required/><flux:input name="effective_from" type="date" :label="__('ساري من')"/><flux:input name="effective_to" type="date" :label="__('ساري إلى')"/><div class="md:col-span-2"><flux:textarea name="reason" :label="__('سبب الاتفاق')" required/></div><div class="md:col-span-2 flex justify-end"><flux:button type="submit" variant="primary">{{ __('حفظ السعر الخاص') }}</flux:button></div></form></details>@endcan

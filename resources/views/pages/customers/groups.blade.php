@@ -29,6 +29,16 @@
                             @endforeach
                         </select>
                     </div>
+                    @can('pricing_lists.assign')
+                        <div>
+                            <flux:select name="price_list_id" :label="str_starts_with(app()->getLocale(), 'ar') ? 'قائمة الأسعار للمجموعة (اختياري)' : 'Group price list (optional)'">
+                                <flux:select.option value="">{{ __('القطاعي الافتراضي') }}</flux:select.option>
+                                @foreach ($priceLists as $priceList)
+                                    <flux:select.option value="{{ $priceList->id }}" :selected="(string) old('price_list_id', $editingGroup?->price_list_id) === (string) $priceList->id">{{ str_starts_with(app()->getLocale(), 'ar') ? $priceList->name_ar : $priceList->name_en }}</flux:select.option>
+                                @endforeach
+                            </flux:select>
+                        </div>
+                    @endcan
                     @if($editingGroup)<flux:select name="status" :label="__('Status')"><flux:select.option value="active" :selected="old('status', $editingGroup->status) === 'active'">{{ __('Active') }}</flux:select.option><flux:select.option value="inactive" :selected="old('status', $editingGroup->status) === 'inactive'">{{ __('Inactive') }}</flux:select.option></flux:select>@endif
                     <div class="flex sm:col-span-2 lg:col-span-4 sm:justify-end"><flux:button type="submit" variant="primary">{{ __('Save') }}</flux:button></div>
                 </form>
@@ -155,12 +165,19 @@
             <x-slot:actions><flux:badge size="sm" color="zinc">{{ $groups->count() }} {{ __('groups') }}</flux:badge></x-slot:actions>
             <div class="overflow-x-auto">
                 <table class="data-table min-w-full text-start text-sm">
-                    <thead><tr><th>{{ __('Group') }}</th><th>{{ __('Parent') }}</th><th>{{ __('Customers') }}</th><th>{{ __('Status') }}</th><th class="text-end">{{ __('Action') }}</th></tr></thead>
+                    <thead><tr><th>{{ __('Group') }}</th><th>{{ __('Parent') }}</th><th>{{ str_starts_with(app()->getLocale(), 'ar') ? 'قائمة الأسعار' : 'Price list' }}</th><th>{{ __('Customers') }}</th><th>{{ __('Status') }}</th><th class="text-end">{{ __('Action') }}</th></tr></thead>
                     <tbody>
                         @forelse ($groups as $group)
                             <tr>
                                 <td style="padding-inline-start: {{ 1.25 + ($group->hierarchy_depth * 1.25) }}rem"><div class="font-semibold">{{ $group->hierarchy_depth ? '↳ ' : '' }}{{ str_starts_with(app()->getLocale(), 'ar') ? $group->name_ar : $group->name_en }}</div><div class="mt-1 text-xs text-text-muted" dir="auto">{{ str_starts_with(app()->getLocale(), 'ar') ? $group->name_en : $group->name_ar }}</div><div class="mt-1 text-xs"><span class="font-mono" dir="ltr">{{ $group->code }}</span> · {{ $group->hierarchy_path }}</div></td>
                                 <td>{{ $group->parent ? (str_starts_with(app()->getLocale(), 'ar') ? $group->parent->name_ar : $group->parent->name_en) : __('Root group') }}</td>
+                                <td>
+                                    @if ($group->priceList)
+                                        <flux:badge color="emerald" size="sm">{{ str_starts_with(app()->getLocale(), 'ar') ? $group->priceList->name_ar : $group->priceList->name_en }}</flux:badge>
+                                    @else
+                                        <span class="text-xs text-text-muted">{{ __('القطاعي الافتراضي') }}</span>
+                                    @endif
+                                </td>
                                 <td class="tabular-nums">{{ $group->active_customers_count }}</td>
                                 <td><x-status.badge :status="$group->status" /></td>
                                 <td class="text-end">
@@ -173,7 +190,7 @@
                                 </td>
                             </tr>
                         @empty
-                            <tr><td colspan="5"><x-state.empty :title="__('No customer groups found.')" :description="__('Create a root group or broaden the search.')"><x-slot:action>@can('customers.edit')<flux:button href="{{ route('customers.groups.index', ['mode' => 'create']) }}" variant="primary" icon="plus">{{ __('Create root group') }}</flux:button>@endcan</x-slot:action></x-state.empty></td></tr>
+                            <tr><td colspan="6"><x-state.empty :title="__('No customer groups found.')" :description="__('Create a root group or broaden the search.')"><x-slot:action>@can('customers.edit')<flux:button href="{{ route('customers.groups.index', ['mode' => 'create']) }}" variant="primary" icon="plus">{{ __('Create root group') }}</flux:button>@endcan</x-slot:action></x-state.empty></td></tr>
                         @endforelse
                     </tbody>
                 </table>
