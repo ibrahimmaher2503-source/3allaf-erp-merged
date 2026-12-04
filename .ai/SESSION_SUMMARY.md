@@ -2433,3 +2433,13 @@ Verification actually run:
 - Worktree: `.claude/worktrees/fix-pricing-product-names` on branch `fix/pricing-product-names` (continuing from `467020aa`).
 - Updated [resources/views/pages/customers/show.blade.php](resources/views/pages/customers/show.blade.php) to remove the `Consent history` (`سجل الموافقات`) panel and form; backend routes, permissions, and database records remain untouched.
 - Verification: `php artisan view:clear && php artisan view:cache` and `git diff --check` passed. No database, browser check, push, or deployment occurred.
+
+
+## 2026-12-04 — Integration merge of `fix/pricing-product-names` into `release/2026-12-03-single-warehouse` (I4)
+
+- Worktree: `.claude/worktrees/release-20261203` on branch `release/2026-12-03-single-warehouse`.
+- Merged `fix/pricing-product-names` (`fa5552fe`, 4 commits: `f450be6b`, `9b77f7d1`, `467020aa`, `fa5552fe`) with `--no-ff` onto `2f62416e` (`535f686c`, `ac1bc4ab`, `0f34271c`, `2f62416e`) in merge commit `f20f1e47`.
+- Resolved the single content conflict in [routes/customers.php](routes/customers.php) by preserving both `priceLists` / `price_list_id` / `effectiveGroupPriceList` from `fix/pricing-product-names` and `managingGroup` / `memberQuery` / `groupMembers` / `availableCustomers` + the bulk member-assignment routes from `0f34271c`.
+- Verified auto-merged [resources/views/pages/customers/groups.blade.php](resources/views/pages/customers/groups.blade.php), [config/navigation.php](config/navigation.php), and [config/navigation_b.php](config/navigation_b.php) retained all features from both branches (`قائمة الأسعار` column/form select + `إدارة العملاء` panel/buttons, `pos.shifts.history` + `تغيير الأسعار`).
+- Verification: `php -l` on all 30 touched PHP/Blade files (`aa3fccc5..f20f1e47`), `git diff --check`, `npm run build` (`3.08s`), `php artisan migrate --pretend` and `php artisan migrate --force` on disposable MariaDB clone `qa_3allaf_release_merge_20261204` (`2026_12_04_140000_add_price_list_id_to_customer_groups_table`), `php artisan view:clear && php artisan view:cache`, and authenticated HTTP kernel smoke checks (locale `ar`) returning HTTP 200 on `/pricing`, `/pricing/lists/manage`, `/customers/groups`, `/customers/groups?mode=members&group=1`, `/customers/2` (without `سجل الموافقات` / `Consent history`), `/treasury`, `/pos`, `/pos/shifts/history`, and `/inventory/counts`. Temporary disposable DB and `.env` edits were cleaned up afterward. No automated PHPUnit/Playwright suites were run.
+- Delivery: pushing `release/2026-12-03-single-warehouse` and `fix/pricing-product-names` to `origin`, and preparing `work/server-deploy-prompt-20261204.md` in the root workspace. No changes to `main`, `CashDrawerFactory.php`, or live production `3allaf.duckdns.org`.
