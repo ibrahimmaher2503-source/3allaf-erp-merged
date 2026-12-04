@@ -105,6 +105,9 @@ final class ProductionSeeder extends Seeder
         }
 
         Permission::query()->firstOrCreate(['code' => 'stock_counts.participate'], ['module' => 'stock_counts', 'action' => 'participate', 'sensitivity' => 'normal', 'status' => 'active']);
+        foreach ([['pricing_lists.view', 'view', 'normal'], ['pricing_lists.manage', 'manage', 'sensitive'], ['pricing_lists.approve', 'approve', 'sensitive'], ['pricing_lists.overrides', 'override', 'sensitive'], ['pricing_lists.assign', 'assign', 'sensitive']] as [$code, $action, $sensitivity]) {
+            Permission::query()->firstOrCreate(['code' => $code], ['module' => 'pricing_lists', 'action' => $action, 'sensitivity' => $sensitivity, 'status' => 'active']);
+        }
         Permission::query()->updateOrCreate(['code' => 'purchase_returns.approve_over_limit'], ['module' => 'purchase_returns', 'action' => 'approve_over_limit', 'sensitivity' => 'sensitive', 'status' => 'active']);
         foreach (['draft', 'distribute', 'approve', 'reverse', 'view_cost', 'change_cost', 'change_list0_price', 'print_labels'] as $action) {
             Permission::query()->updateOrCreate(['code' => 'purchase_invoices.'.$action], ['module' => 'purchase_invoices', 'action' => $action, 'sensitivity' => in_array($action, ['approve', 'reverse', 'change_cost', 'change_list0_price'], true) ? 'sensitive' : 'normal', 'status' => 'active']);

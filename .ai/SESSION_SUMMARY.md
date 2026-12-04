@@ -2465,3 +2465,14 @@ Verification actually run:
   - [OperationalPolishBatchTest.php](tests/Feature/QA/OperationalPolishBatchTest.php) (`test_dashboard_preview_is_bounded_actionable_and_company_scoped`): asserts the retired default (`DashboardApprovalPreview` returns `0` items and `/dashboard` omits `data-dashboard-approval-inbox`), then sets `config(['approvals.enabled' => true])` and preserves all existing bounded/company-scoped preview assertions.
 - Verification: `php -l` on both test files and `git diff --check` passed. Per workspace directive, automated PHPUnit suites were not executed locally (verified via GitHub Actions `qa-fast.yml` on push).
 - Delivery: committing and pushing `release/2026-12-03-single-warehouse` to `origin` and updating `work/server-deploy-prompt-20261204.md`.
+
+
+## 2026-12-04 — Restore missing `pricing_lists.*` permissions (I4)
+
+- Worktree: `.claude/worktrees/release-20261203` on branch `release/2026-12-03-single-warehouse` (continuing from `212c2a3a`).
+- Root cause: `pricing_lists.*` permissions created in `2026_08_31_000098_add_reusable_price_lists.php` were absent from `ProductionSeeder.php` and missing on live production, causing `/pricing/lists/manage` to return `403` even for System Administrator.
+- Changes:
+  - Added additive data-repair migration [2026_12_04_153500_restore_pricing_list_permissions.php](database/migrations/2026_12_04_153500_restore_pricing_list_permissions.php) using `insertOrIgnore` to restore `pricing_lists.view`, `pricing_lists.manage`, `pricing_lists.approve`, `pricing_lists.overrides`, and `pricing_lists.assign` and attach active grants to `system-administrator` and `company-owner` without altering existing statuses or other roles.
+  - Registered the same 5 `pricing_lists.*` permissions in [ProductionSeeder.php](database/seeders/ProductionSeeder.php) via `firstOrCreate`.
+- Verification: `php -l` on both files, `git diff --check`, and disposable MariaDB `qa_3allaf_pricing_perm_repair_20261204` verification (simulating missing `pricing_lists.*` rows -> `/pricing/lists/manage` returned `403`; `migrate --pretend` -> additive `insert ignore` only; `migrate --force` -> `25.88ms`; `/pricing/lists/manage` -> `200`; re-running `up()` kept 5 rows and preserved an `inactive` row). Disposable DB and `.env` backup were cleaned up afterward.
+- Delivery: committing and pushing `release/2026-12-03-single-warehouse` to `origin` and updating `work/server-deploy-prompt-20261204.md`. No live server writes occurred from local.
