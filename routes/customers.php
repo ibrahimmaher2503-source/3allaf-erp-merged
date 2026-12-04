@@ -161,10 +161,155 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
             $editingGroup = CustomerGroup::query()->forCompany((int) $store->company_id)->findOrFail((int) $request->integer('group'));
             $parentOptions = $parentOptions->reject(fn (CustomerGroup $candidate): bool => $candidate->id === $editingGroup->id);
         }
+        $managingGroup = null;
+        $memberQuery = trim((string) $request->string('member_q'));
+        $groupMembers = collect();
+        $availableCustomers = collect();
+        if ($request->string('mode')->value() === 'members') {
+            abort_unless($user->can('customers.edit'), 403);
+            $managingGroup = CustomerGroup::query()->forCompany((int) $store->company_id)->findOrFail((int) $request->integer('group'));
+            $groupMembers = Customer::query()
+                ->visibleTo($user)
+                ->where('status', 'active')
+                ->where('customer_group_id', $managingGroup->id)
+                ->orderBy(app()->getLocale() === 'ar' ? 'name_ar' : 'name_en')
+                ->paginate(25, ['*'], 'members_page')
+                ->withQueryString();
+            $availableCustomers = Customer::query()
+                ->visibleTo($user)
+                ->where('status', 'active')
+                ->with('group:id,name_ar,name_en')
+                ->where(fn ($query) => $query->whereNull('customer_group_id')->orWhere('customer_group_id', '!=', $managingGroup->id))
+                ->when($memberQuery !== '', function ($query) use ($memberQuery): void {
+                    $escaped = addcslashes($memberQuery, '%_\\');
+                    $digits = preg_replace('/[^0-9]+/', '', $memberQuery) ?: '';
+                    $customerId = preg_match('/^CUS-(\d{7,})$/i', $memberQuery, $matches) === 1 ? ltrim($matches[1], '0') : null;
+                    $query->where(function ($nested) use ($escaped, $digits, $customerId): void {
+                        $nested->where('name_ar', 'like', '%'.$escaped.'%')
+                            ->orWhere('name_en', 'like', '%'.$escaped.'%')
+                            ->orWhere('public_id', 'like', $escaped.'%');
+                        if ($customerId !== null && $customerId !== '') {
+                            $nested->orWhere('id', $customerId);
+                        }
+                        if ($digits !== '') {
+                            $nested->orWhere('phone_normalized', 'like', '%'.$digits.'%')
+                                ->orWhere('secondary_phone_normalized', 'like', '%'.$digits.'%');
+                        }
+                    });
+                })
+                ->orderBy(app()->getLocale() === 'ar' ? 'name_ar' : 'name_en')
+                ->paginate(50, ['*'], 'available_page')
+                ->withQueryString();
+        }
         $showGroupForm = $user->can('customers.edit') && (in_array($request->string('mode')->value(), ['create', 'edit'], true) || $request->session()->getOldInput() !== [] || $request->session()->has('errors'));
 
-        return view('pages.customers.groups', compact('groups', 'parentOptions', 'term', 'store', 'editingGroup', 'showGroupForm'));
+        return view('pages.customers.groups', compact('groups', 'parentOptions', 'term', 'store', 'editingGroup', 'showGroupForm', 'managingGroup', 'memberQuery', 'groupMembers', 'availableCustomers'));
     })->middleware('can:customers.view')->name('customers.groups.index');
+
+    Route::post('customers/groups/{groupId}/customers', function (Request $request, int $groupId) use ($sellingStore) {
+        /** @var User $user */
+        $user = $request->user();
+        abort_unless($user->can('customers.edit'), 403);
+        request()->attributes->set('query_budget_log_only', true);
+        $store = $sellingStore($user);
+        $validated = $request->validate([
+            'customer_ids' => ['required', 'array', 'min:1', 'max:200'],
+            'customer_ids.*' => ['integer', 'distinct'],
+        ]);
+        $ids = array_values(array_unique(array_map('intval', $validated['customer_ids'])));
+
+        try {
+            $assignedCount = DB::transaction(function () use ($user, $store, $groupId, $ids): int {
+                $group = CustomerGroup::query()
+                    ->forCompany((int) $store->company_id)
+                    ->active()
+                    ->lockForUpdate()
+                    ->find($groupId);
+                if ($group === null) {
+                    throw new InvalidArgumentException(__('The selected customer group is not available in this company.'));
+                }
+
+                $customers = Customer::query()
+                    ->visibleTo($user)
+                    ->where('status', 'active')
+                    ->whereIn('id', $ids)
+                    ->lockForUpdate()
+                    ->get();
+
+                $count = 0;
+                foreach ($customers as $customer) {
+                    if ((int) $customer->customer_group_id === (int) $group->id) {
+                        continue;
+                    }
+                    $before = ['customer_group_id' => $customer->customer_group_id, 'lock_version' => (int) $customer->lock_version];
+                    $customer->mutateMaster([
+                        'customer_group_id' => $group->id,
+                        'updated_by' => $user->id,
+                        'lock_version' => ((int) $customer->lock_version) + 1,
+                    ]);
+                    app(RecordAuditEvent::class)->execute(
+                        category: 'master_data',
+                        event: 'customer_group_assigned',
+                        source: $customer,
+                        before: $before,
+                        after: ['customer_group_id' => $group->id, 'lock_version' => (int) $customer->fresh()->lock_version],
+                        branchId: (int) $store->branch_id,
+                        storeId: (int) $store->id,
+                        metadata: ['actor_id' => $user->id, 'group_id' => $group->id],
+                    );
+                    $count++;
+                }
+
+                return $count;
+            });
+        } catch (InvalidArgumentException $exception) {
+            return back()->withErrors(['group' => UserSafeError::message($exception)]);
+        }
+
+        $message = str_starts_with(app()->getLocale(), 'ar')
+            ? "تمت إضافة {$assignedCount} عميل إلى المجموعة."
+            : __('Added :count customers to the group.', ['count' => $assignedCount]);
+
+        return to_route('customers.groups.index', ['mode' => 'members', 'group' => $groupId])->with('success', $message);
+    })->whereNumber('groupId')->middleware('can:customers.edit')->name('customers.groups.customers.assign');
+
+    Route::post('customers/groups/{groupId}/customers/{customerId}/remove', function (Request $request, int $groupId, int $customerId) use ($sellingStore) {
+        /** @var User $user */
+        $user = $request->user();
+        abort_unless($user->can('customers.edit'), 403);
+        $store = $sellingStore($user);
+        $group = CustomerGroup::query()->forCompany((int) $store->company_id)->whereKey($groupId)->firstOrFail();
+
+        DB::transaction(function () use ($user, $store, $group, $customerId): void {
+            $customer = Customer::query()
+                ->visibleTo($user)
+                ->where('customer_group_id', $group->id)
+                ->whereKey($customerId)
+                ->lockForUpdate()
+                ->firstOrFail();
+            $before = ['customer_group_id' => $customer->customer_group_id, 'lock_version' => (int) $customer->lock_version];
+            $customer->mutateMaster([
+                'customer_group_id' => null,
+                'updated_by' => $user->id,
+                'lock_version' => ((int) $customer->lock_version) + 1,
+            ]);
+            app(RecordAuditEvent::class)->execute(
+                category: 'master_data',
+                event: 'customer_group_unassigned',
+                source: $customer,
+                before: $before,
+                after: ['customer_group_id' => null, 'lock_version' => (int) $customer->fresh()->lock_version],
+                branchId: (int) $store->branch_id,
+                storeId: (int) $store->id,
+                metadata: ['actor_id' => $user->id, 'group_id' => $group->id],
+            );
+        });
+
+        return to_route('customers.groups.index', ['mode' => 'members', 'group' => $groupId])->with(
+            'success',
+            str_starts_with(app()->getLocale(), 'ar') ? 'تمت إزالة العميل من المجموعة.' : __('Customer removed from the group.')
+        );
+    })->whereNumber(['groupId', 'customerId'])->middleware('can:customers.edit')->name('customers.groups.customers.remove');
     Route::get('customers/groups/export/{format}', function (Request $request, string $format, MasterDataDocument $documents) use ($sellingStore) {
         abort_unless($request->user()->can('customers.export') && in_array($format, ['xlsx', 'pdf'], true), 403);
         $store = $sellingStore($request->user());
