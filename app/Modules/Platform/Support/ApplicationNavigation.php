@@ -37,6 +37,8 @@ final class ApplicationNavigation
         'parties.invoices.index' => ['parties.invoices*'],
         'parties.orders.index' => ['parties.orders*'],
         'reports.index' => ['reports.index', 'reports.sales', 'reports.customers', 'reports.cash', 'reports.purchasing', 'reports.inventory', 'reports.parties', 'reports.assets', 'exports.*'],
+        'reports.debts' => ['reports.debts*'],
+        'reports.expenses' => ['reports.expenses*'],
         'feed-store.operations' => ['feed-store.*'],
         'admin.branches' => ['admin.branches*'],
         'admin.stores' => ['admin.stores*'],

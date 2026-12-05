@@ -89,5 +89,8 @@ return [
         $additional('reports.phase-one.daily', 'dashboard_reports.view', 'calendar-days', 'ملخص المبيعات اليومية حسب الفرع', 'Daily sales by branch', [], ['pos_sales.view', 'pos_sales.payment_view']),
         $heading('تقارير العملاء', 'Customer reports'),
         $additional('reports.customers', 'dashboard_reports.view', 'users', 'لوحة تقارير العملاء', 'Customer reports overview'),
+        $heading('تقارير المديونيات والمصروفات', 'Debt & Expense reports'),
+        $additional('reports.debts', 'dashboard_reports.view', 'scale', 'تقرير مديونيات العملاء والموردين', 'Customer & Supplier Debts'),
+        $additional('reports.expenses', 'dashboard_reports.view', 'receipt-percent', 'تقرير المصروفات بالتفصيل', 'Detailed Expenses Report', [], ['shifts_cash_movements.view']),
     ]),
 ];
