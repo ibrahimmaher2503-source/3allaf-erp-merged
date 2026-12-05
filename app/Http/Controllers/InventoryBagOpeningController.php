@@ -59,8 +59,18 @@ final class InventoryBagOpeningController extends Controller
 
                 $kilograms = $rule->kilogramsFor($store, $bagCount);
                 $this->assertBagsAvailable($store, $rule, $bagCount);
+                $balances = StockBalance::query()
+                    ->where('store_id', $store->id)
+                    ->whereIn('product_id', [$rule->bag_product_id, $rule->loose_product_id])
+                    ->pluck('on_hand', 'product_id');
+                $bagBefore = (string) ($balances->get($rule->bag_product_id) ?? '0');
+                $looseBefore = (string) ($balances->get($rule->loose_product_id) ?? '0');
                 $preview = [
                     'kilograms' => ProductQuantity::format($kilograms),
+                    'bag_before' => ProductQuantity::format($bagBefore),
+                    'bag_after' => ProductQuantity::format(bcsub($bagBefore, (string) $bagCount, 6)),
+                    'loose_before' => ProductQuantity::format($looseBefore),
+                    'loose_after' => ProductQuantity::format(bcadd($looseBefore, $kilograms, 6)),
                     'token' => Crypt::encryptString(json_encode([
                         'user_id' => $request->user()->id,
                         'store_id' => $store->id,

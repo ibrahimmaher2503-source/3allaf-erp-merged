@@ -1,4 +1,6 @@
 @php
+    $isArabic = str_starts_with(app()->getLocale(), 'ar');
+    $tr = fn (string $ar, string $en): string => $isArabic ? $ar : $en;
     $title = $document->reversal_of_id ? __('Bag opening reversal') : __('Bag opening document');
     $status = match (true) {
         $document->reversed_at !== null => __('Reversed'),
@@ -19,6 +21,8 @@
                 @endif
             </div>
             <div class="flex flex-wrap gap-2">
+                <flux:button :href="route('inventory.balances')" variant="subtle" size="sm">{{ $tr('أرصدة المخزون', 'Stock balances') }}</flux:button>
+                <flux:button :href="route('inventory.movements')" variant="subtle" size="sm">{{ $tr('حركات المخزون', 'Stock movements') }}</flux:button>
                 <flux:button :href="route('inventory.adjustments')" variant="subtle" size="sm">{{ __('Adjustments') }}</flux:button>
                 @if(auth()->user()->can('inventory_stock_card.open_bag'))
                     <flux:button :href="route('inventory.bag-opening', ['store_id' => $document->store_id])" size="sm">{{ __('Open another bag') }}</flux:button>
@@ -42,6 +46,12 @@
                 <div class="rounded-xl border border-zinc-200 p-4 dark:border-zinc-700">
                     <dt class="text-sm">{{ str_starts_with($line->quantity_delta, '-') ? __('Deduct') : __('Add') }}</dt>
                     <dd><bdi class="font-semibold">{{ \App\Support\ProductQuantity::format($line->quantity_delta) }}</bdi> · {{ \App\Support\HumanName::name($line->product) }} · <bdi>{{ $line->product->item_code }}</bdi></dd>
+                    @if($line->before_on_hand !== null && $line->after_on_hand !== null)
+                        <dd class="mt-1 text-xs text-zinc-600 dark:text-zinc-300">
+                            {{ $tr('الرصيد قبل:', 'Before:') }} <span class="font-mono font-semibold" dir="ltr">{{ \App\Support\ProductQuantity::format($line->before_on_hand) }}</span>
+                            → {{ $tr('الرصيد بعد:', 'After:') }} <span class="font-mono font-semibold" dir="ltr">{{ \App\Support\ProductQuantity::format($line->after_on_hand) }}</span>
+                        </dd>
+                    @endif
                 </div>
             @endforeach
         </dl>

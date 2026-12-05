@@ -1,4 +1,6 @@
 @php
+    $isArabic = str_starts_with(app()->getLocale(), 'ar');
+    $tr = fn (string $ar, string $en): string => $isArabic ? $ar : $en;
     $name = fn ($product) => $product ? \App\Support\HumanName::name($product) : '';
     $quantity = fn ($value) => \App\Support\ProductQuantity::format($value);
     $title = $settings ? __('Bag opening rules') : __('Open a bag');
@@ -23,7 +25,12 @@
         </header>
 
         @if(session('success'))
-            <p role="status" class="rounded-xl bg-emerald-50 p-3 text-emerald-800">{{ session('success') }}</p>
+            <div role="status" class="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-emerald-50 p-3 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">
+                <span>{{ session('success') }}</span>
+                @if($settings && $bag && auth()->user()->can('inventory_stock_card.open_bag'))
+                    <flux:button :href="route('inventory.bag-opening', ['bag_product_id' => $bag->id, 'bag_count' => 1])" size="sm" variant="primary" wire:navigate>{{ $tr('فتح شكارة من هذا الصنف الآن', 'Open a bag of this product now') }}</flux:button>
+                @endif
+            </div>
         @endif
         @if($errors->any() || $previewError)
             <p role="alert" class="rounded-xl bg-rose-50 p-3 text-rose-800">{{ $errors->first() ?: $previewError }}</p>
@@ -52,6 +59,7 @@
                 <div>
                     <flux:heading>{{ $name($bag) }} · {{ $bag->item_code }}</flux:heading>
                     <flux:text>{{ __('This rule applies to the company of the selected store.') }}</flux:text>
+                    <flux:text class="mt-1 text-xs">{{ $tr('حفظ القاعدة يضبط نسبة التحويل فقط ولا يخصم أو يضيف رصيداً حتى تقوم بعملية «فتح شكارة».', 'Saving the rule only configures the conversion ratio and does not deduct or add stock until you perform a bag opening.') }}</flux:text>
                 </div>
                 <div class="grid gap-4 sm:grid-cols-2">
                     <x-product-line-lookup name="loose_product_id" :label="__('Product stocked in kilograms')" :value="$rule?->loose_product_id" :display="$name($rule?->looseProduct)" bag-lookup="bag_rule" source-store-selector="#bag-rule-store" required />
@@ -66,20 +74,25 @@
         @if($preview)
             <section aria-labelledby="bag-preview-heading" class="space-y-4 rounded-xl border border-zinc-200 p-4 dark:border-zinc-700">
                 <flux:heading id="bag-preview-heading">{{ __('Stock movement preview') }} · {{ $name($store) }}</flux:heading>
+                <div role="status" class="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm font-medium text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200">
+                    {{ $tr('هذه معاينة فقط — لم يتأثر المخزون بعد؛ اضغط «تأكيد وترحيل فتح الشكارة» لتنفيذ الخصم والإضافة فعلياً.', 'Preview only — stock has not changed yet. Click "Confirm and post bag opening" to update warehouse stock.') }}
+                </div>
                 <dl class="grid gap-3 sm:grid-cols-2">
                     <div class="rounded-lg bg-zinc-100 p-3 dark:bg-zinc-800">
                         <dt class="text-sm">{{ __('Deduct') }}</dt>
                         <dd><bdi class="font-semibold">−{{ $bagCount }}</bdi> {{ $name($bag) }} · <bdi>{{ $bag->item_code }}</bdi></dd>
+                        <dd class="mt-1 text-xs text-zinc-600 dark:text-zinc-300">{{ $tr('الرصيد في المخزن:', 'Warehouse balance:') }} <span class="font-mono font-semibold" dir="ltr">{{ $preview['bag_before'] }} → {{ $preview['bag_after'] }}</span></dd>
                     </div>
                     <div class="rounded-lg bg-zinc-100 p-3 dark:bg-zinc-800">
                         <dt class="text-sm">{{ __('Add') }}</dt>
                         <dd><bdi class="font-semibold">+{{ $preview['kilograms'] }}</bdi> {{ __('kg') }} · {{ $name($rule->looseProduct) }} · <bdi>{{ $rule->looseProduct->item_code }}</bdi></dd>
+                        <dd class="mt-1 text-xs text-zinc-600 dark:text-zinc-300">{{ $tr('الرصيد في المخزن:', 'Warehouse balance:') }} <span class="font-mono font-semibold" dir="ltr">{{ $preview['loose_before'] }} → {{ $preview['loose_after'] }}</span></dd>
                     </div>
                 </dl>
                 <form method="POST" action="{{ route('inventory.bag-opening.submit') }}">
                     @csrf
                     <input type="hidden" name="preview_token" value="{{ $preview['token'] }}">
-                    <flux:button type="submit" variant="primary">{{ auth()->user()->canBypassApproval() ? __('Confirm and post bag opening') : __('Confirm and send for approval') }}</flux:button>
+                    <flux:button type="submit" variant="primary">{{ __('Confirm and post bag opening') }}</flux:button>
                 </form>
             </section>
         @endif
