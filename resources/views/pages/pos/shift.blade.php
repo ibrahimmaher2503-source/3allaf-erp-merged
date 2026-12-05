@@ -20,6 +20,9 @@
         @if (session('success'))
             <flux:callout class="mt-4" variant="success" icon="check-circle">{{ session('success') }}</flux:callout>
         @endif
+        @if (session('error') || $errors->any())
+            <flux:callout class="mt-4" variant="danger" icon="exclamation-triangle">{{ session('error') ?: $errors->first() }}</flux:callout>
+        @endif
 
         @foreach ($blockingShifts as $blockingShift)
             <section class="mt-6 rounded-xl border border-amber-300 bg-amber-50 p-5 dark:border-amber-700 dark:bg-amber-950/30" aria-label="{{ __('Blocking active shift') }}">
@@ -69,7 +72,9 @@
                 </div>
                 <div class="mt-4 grid gap-3">
                     @foreach ($pendingShifts as $pendingShift)
-                        @php($pendingSubmission = $pendingShift->closingSubmissions->sortByDesc('attempt')->first())
+                        @php
+                            $pendingSubmission = $pendingShift->closingSubmissions->sortByDesc('attempt')->first();
+                        @endphp
                         <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-white p-3 dark:border-amber-800 dark:bg-zinc-900">
                             <div>
                                 <div class="font-semibold">#{{ $pendingShift->id }} · {{ $pendingShift->cashDrawer?->code ?: $pendingShift->cash_drawer_code_snapshot }}</div>
@@ -181,19 +186,40 @@
             @if (! $canManageOwnShift)
                 <flux:callout class="mt-6" variant="warning" icon="exclamation-triangle">{{ __('Your active shift is outside your current location access. Ask a System Administrator to resolve it.') }}</flux:callout>
             @elseif ($shift->status->acceptsActivity())
+                @php
+                    $isArabic = str_starts_with(app()->getLocale(), 'ar');
+                    $drawerTreasury = $shift->cashDrawer?->treasuryCashAccount;
+                    $treasuryReady = $drawerTreasury !== null
+                        && $drawerTreasury->status === 'active'
+                        && $drawerTreasury->type === 'cash'
+                        && (int) $drawerTreasury->company_id === (int) $shift->cashDrawer?->company_id
+                        && strtoupper((string) $drawerTreasury->currency_code) === strtoupper((string) $shift->currency_code);
+                @endphp
                 <div id="shift-close-{{ $shift->id }}" class="mt-6 scroll-mt-24 rounded-xl border border-zinc-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
                     <flux:heading size="lg">{{ __('Close shift') }}</flux:heading>
                     <flux:text class="mt-1">{{ __('Count the physical cash in the drawer before submitting your blind close.') }}</flux:text>
+                    @if (! $treasuryReady)
+                        <flux:callout class="mt-4" variant="warning" icon="exclamation-triangle">
+                            <p>{{ $isArabic ? 'لإغلاق هذه الوردية، يجب أولاً ربط درج النقدية بحساب خزينة نقدي نشط بنفس الشركة والعملة.' : __('Shift closing requires linking this cash drawer to an active cash treasury account for the same company and currency.') }}</p>
+                            @can('drawers_payments_tax_numbering_printers.view')
+                                <div class="mt-2">
+                                    <flux:button size="sm" variant="subtle" icon="cog-6-tooth" :href="route('admin.cash-drawers')" wire:navigate>{{ $isArabic ? 'إعدادات أدراج النقدية' : __('Cash drawer settings') }}</flux:button>
+                                </div>
+                            @endcan
+                        </flux:callout>
+                    @endif
                     <flux:button type="button" class="mt-4" variant="primary" icon="lock-closed" onclick="document.getElementById('blind-close-dialog-{{ $shift->id }}').showModal()">{{ __('Close shift') }}</flux:button>
                 </div>
-                <dialog id="blind-close-dialog-{{ $shift->id }}" class="m-auto w-[min(94vw,34rem)] rounded-xl border border-zinc-200 bg-white p-0 shadow-2xl backdrop:bg-zinc-950/70 dark:border-zinc-700 dark:bg-zinc-900">
-                    <div class="border-b border-zinc-200 p-5 dark:border-zinc-700"><flux:heading size="lg">{{ __('Count physical cash') }}</flux:heading><flux:text class="mt-1">{{ __('Enter only the cash physically counted. Authorized staff review the close after submission.') }}</flux:text></div>
-                    <form method="POST" action="{{ route('pos.shift.blind-close', $shift) }}" class="grid gap-4 p-5" onsubmit="return window.confirm({{ \Illuminate\Support\Js::from(__('Submit this physical cash count and close the shift?')) }})">
+                <dialog id="blind-close-dialog-{{ $shift->id }}" @if ($errors->hasAny(['actual_cash', 'notes', 'idempotency_key'])) x-data x-init="$nextTick(() => $el.showModal())" @endif class="m-auto w-[min(94vw,34rem)] rounded-xl border border-zinc-200 bg-white p-0 shadow-2xl backdrop:bg-zinc-950/70 dark:border-zinc-700 dark:bg-zinc-900">
+                    <div class="border-b border-zinc-200 p-5 dark:border-zinc-700"><flux:heading size="lg">{{ __('Count physical cash') }}</flux:heading><flux:text class="mt-1">{{ $isArabic ? 'أدخل النقدية التي عُدت فعلياً فقط؛ يتم تسجيل أي فرق وإغلاق الوردية مباشرة.' : __('Enter only the cash physically counted. Any variance is recorded and the shift closes directly.') }}</flux:text></div>
+                    <form method="POST" action="{{ route('pos.shift.blind-close', $shift) }}" class="grid gap-4 p-5">
                         @csrf
                         <input type="hidden" name="idempotency_key" value="{{ $closeToken }}">
-                        <flux:input type="number" step="0.01" min="0" name="actual_cash" :label="__('Counted cash')" required autofocus />
-                        <flux:textarea name="notes" :label="__('Notes (optional)')" rows="2" />
+                        <flux:input type="number" step="0.01" min="0" name="actual_cash" :value="old('actual_cash')" :label="__('Counted cash')" required autofocus />
+                        <flux:textarea name="notes" :label="__('Notes (optional)')" rows="2">{{ old('notes') }}</flux:textarea>
                         @error('actual_cash')<flux:callout variant="danger" icon="exclamation-triangle">{{ $message }}</flux:callout>@enderror
+                        @error('notes')<flux:callout variant="danger" icon="exclamation-triangle">{{ $message }}</flux:callout>@enderror
+                        @error('idempotency_key')<flux:callout variant="danger" icon="exclamation-triangle">{{ $message }}</flux:callout>@enderror
                         <div class="flex justify-end gap-2"><flux:button type="button" variant="ghost" onclick="this.closest('dialog').close()">{{ __('Cancel') }}</flux:button><flux:button type="submit" variant="primary" icon="lock-closed">{{ __('Confirm cash count') }}</flux:button></div>
                     </form>
                 </dialog>

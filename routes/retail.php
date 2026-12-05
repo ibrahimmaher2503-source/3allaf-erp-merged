@@ -649,7 +649,7 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
 
         $shift = PosShift::query()->open()
             ->where('cashier_id', $user->id)
-            ->with(['branch', 'store', 'cashDrawer', 'cashier'])
+            ->with(['branch', 'store', 'cashDrawer.treasuryCashAccount', 'cashier'])
             ->latest('opened_at')
             ->first();
 
@@ -663,7 +663,7 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         $blockingShifts = PosShift::query()->open()
             ->where('cashier_id', '!=', $user->id)
             ->whereIn('cash_drawer_id', $drawers->pluck('id'))
-            ->with(['branch', 'store', 'cashDrawer', 'cashier'])
+            ->with(['branch', 'store', 'cashDrawer.treasuryCashAccount', 'cashier'])
             ->latest('opened_at')->paginate(20);
         $occupiedDrawerIds = PosShift::query()->open()->whereIn('cash_drawer_id', $drawers->pluck('id'))
             ->pluck('cash_drawer_id');
