@@ -11,8 +11,8 @@ use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 
 /**
- * Reads the weight/price label a scale prints (e.g. EAN-13 "20 00001 01647 3": prefix 20,
- * PLU 1, 1.647 kg) using the barcode format saved in scale settings, and resolves it to a
+ * Reads the weight/price label a scale prints (e.g. EAN-13 "20 00004 07074 8": prefix 20,
+ * PLU 4, 70.74 total price) using the barcode format saved in scale settings, and resolves it to a
  * product unit and quantity for the POS cart.
  */
 final class ScaleLabelBarcode
@@ -20,7 +20,7 @@ final class ScaleLabelBarcode
     /** Same defaults as the scale barcode settings form. */
     public const DEFAULTS = [
         'symbology' => 'EAN13', 'prefix' => '20', 'item_source' => 'plu', 'item_digits' => 5,
-        'value_type' => 'weight', 'value_digits' => 5, 'value_decimals' => 3,
+        'value_type' => 'price', 'value_digits' => 5, 'value_decimals' => 2,
     ];
 
     /**
@@ -96,7 +96,10 @@ final class ScaleLabelBarcode
             if ($unitPrice === null || bccomp((string) $unitPrice, '0', 4) <= 0) {
                 throw new InvalidArgumentException(__('The selected SKU unit has no positive selling price for this customer and store.'));
             }
-            $quantity = bcdiv($parsed['value'], (string) $unitPrice, 3);
+            $quantity = DecimalMoney::round(bcdiv($parsed['value'], (string) $unitPrice, 6), 3);
+            if (bccomp($quantity, '0', 3) <= 0) {
+                throw new InvalidArgumentException(__('The scale label has no weight or price.'));
+            }
         }
 
         return ['product_id' => $productId, 'product_unit_id' => $unitId, 'quantity' => $quantity];

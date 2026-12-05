@@ -136,8 +136,10 @@ new #[Title('System Settings')] class extends Component
     /** Weight/price barcode printed on scale labels: saved ERP definition, device upload not verified. */
     public array $scaleBarcodeForm = [
         'symbology' => 'EAN13', 'prefix' => '20', 'item_source' => 'plu', 'item_digits' => 5,
-        'value_type' => 'weight', 'value_digits' => 5, 'value_decimals' => 3, 'print_human_readable' => true,
+        'value_type' => 'price', 'value_digits' => 5, 'value_decimals' => 2, 'print_human_readable' => true,
     ];
+
+    public string $scaleBarcodeTestCode = '';
 
     /** @var list<string> */
     public array $scaleDeviceBarcodeFormats = [];
@@ -1166,6 +1168,11 @@ new #[Title('System Settings')] class extends Component
         }
     }
 
+    public function updatedScaleBarcodeFormValueType(string $value): void
+    {
+        $this->scaleBarcodeForm['value_decimals'] = $value === 'price' ? 2 : 3;
+    }
+
     public function saveScaleBarcodeSettings(): void
     {
         Gate::authorize('company_settings.edit');
@@ -1263,6 +1270,28 @@ new #[Title('System Settings')] class extends Component
             'length' => strlen($body) + ($form['symbology'] === 'EAN13' ? 1 : 0),
             'sample_value' => $sampleValue.' '.($isWeight ? 'kg' : ''), 'sample_item' => $itemValue,
             'item_overflow' => $itemOverflow, 'value_overflow' => $valueOverflow,
+        ];
+    }
+
+    /** @return array{matched: bool, item?: string, plu?: int, value?: string, value_type?: string}|null */
+    public function scaleBarcodeTestResult(): ?array
+    {
+        $code = trim($this->scaleBarcodeTestCode);
+        if ($code === '') {
+            return null;
+        }
+
+        $parsed = \App\Modules\Retail\Support\ScaleLabelBarcode::parse($code, $this->scaleBarcodeForm);
+        if ($parsed === null) {
+            return ['matched' => false];
+        }
+
+        return [
+            'matched' => true,
+            'item' => $parsed['item'],
+            'plu' => (int) $parsed['item'],
+            'value' => $parsed['value'],
+            'value_type' => (string) ($this->scaleBarcodeForm['value_type'] ?? 'price'),
         ];
     }
 
@@ -2906,6 +2935,31 @@ $sectionMeta = [
                                                 @endif
                                                 @if ($barcodePreview['value_overflow'])
                                                     <p class="text-amber-700 dark:text-amber-300">{{ __('The sample value does not fit the value digits and would be cut.') }}</p>
+                                                @endif
+                                            </div>
+                                            @php
+                                                $barcodeTest = $this->scaleBarcodeTestResult();
+                                                $isArabicLocale = str_starts_with(app()->getLocale(), 'ar');
+                                            @endphp
+                                            <div class="space-y-2 border-t border-border-subtle pt-3">
+                                                <flux:input wire:model.live.debounce.300ms="scaleBarcodeTestCode" :label="$isArabicLocale ? 'اختبار قراءة باركود ملصق فعلي' : __('Test a real label barcode')" placeholder="2000004070748" dir="ltr" size="sm" />
+                                                @if ($barcodeTest !== null)
+                                                    @if ($barcodeTest['matched'])
+                                                        <p role="status" class="rounded-md bg-emerald-50 px-2.5 py-1.5 text-xs font-medium text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">
+                                                            @if (($scaleBarcodeForm['item_source'] ?? 'plu') === 'plu')
+                                                                PLU: <span class="font-mono font-bold" dir="ltr">{{ $barcodeTest['plu'] }}</span>
+                                                            @else
+                                                                {{ $isArabicLocale ? 'كود الصنف:' : __('Item code:') }} <span class="font-mono font-bold" dir="ltr">{{ $barcodeTest['item'] }}</span>
+                                                            @endif
+                                                            ·
+                                                            {{ $barcodeTest['value_type'] === 'price' ? ($isArabicLocale ? 'السعر الإجمالي:' : __('Total price:')) : ($isArabicLocale ? 'الوزن:' : __('Weight:')) }}
+                                                            <span class="font-mono font-bold" dir="ltr">{{ $barcodeTest['value'] }}{{ $barcodeTest['value_type'] === 'weight' ? ' kg' : '' }}</span>
+                                                        </p>
+                                                    @else
+                                                        <p role="status" class="rounded-md bg-rose-50 px-2.5 py-1.5 text-xs font-medium text-rose-800 dark:bg-rose-950/40 dark:text-rose-200">
+                                                            {{ $isArabicLocale ? 'لم يتطابق هذا الباركود مع التنسيق أعلاه.' : __('This barcode does not match the layout above.') }}
+                                                        </p>
+                                                    @endif
                                                 @endif
                                             </div>
                                         </div>
