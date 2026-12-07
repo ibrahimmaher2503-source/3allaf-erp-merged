@@ -12,6 +12,7 @@ use App\Modules\Platform\Models\Company;
 use App\Modules\Platform\Models\Store;
 use App\Support\UserSafeError;
 use Flux\Flux;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
@@ -293,7 +294,13 @@ new #[Title('Treasury accounts')] class extends Component
 
     public function openStatement(int $id): void
     {
-        $this->statementAccountId = $this->visibleAccounts()->findOrFail($id)->id;
+        $account = $this->visibleAccounts()->find($id);
+        if ($account === null) {
+            $this->statementAccountId = null;
+
+            return;
+        }
+        $this->statementAccountId = $account->id;
         $this->statementFrom = now()->startOfMonth()->toDateString();
         $this->statementTo = now()->toDateString();
         $this->resetPage('statementPage');
@@ -329,6 +336,27 @@ new #[Title('Treasury accounts')] class extends Component
     private function visibleAccounts()
     {
         return CashAccount::query()->whereIn('company_id', Store::query()->visibleTo(Auth::user())->select('company_id'));
+    }
+
+    /** @return numeric-string */
+    private function decimal(mixed $value, int $scale = 4): string
+    {
+        $raw = trim((string) ($value ?? ''));
+        if ($raw === '' || ! is_numeric($raw)) {
+            return bcadd('0', '0', $scale);
+        }
+
+        return bcadd($raw, '0', $scale);
+    }
+
+    private function validDate(string $value): ?string
+    {
+        $trimmed = trim($value);
+        if ($trimmed === '' || preg_match('/^\d{4}-\d{2}-\d{2}$/', $trimmed) !== 1) {
+            return null;
+        }
+
+        return Carbon::hasFormat($trimmed, 'Y-m-d') ? $trimmed : null;
     }
 
     private function resetAccountForm(): void
@@ -441,7 +469,7 @@ new #[Title('Treasury accounts')] class extends Component
             $balance = '0.0000';
             $accountsCount = 0;
             foreach ($rows as $row) {
-                $balance = bcadd($balance, (string) $row->balance, 4);
+                $balance = bcadd($balance, $this->decimal($row->balance ?? '0', 4), 4);
                 $accountsCount += (int) $row->accounts;
             }
 
@@ -468,28 +496,35 @@ new #[Title('Treasury accounts')] class extends Component
         if ($this->statementAccountId !== null) {
             $account = (clone $visible)->with('company')->find($this->statementAccountId);
             if ($account !== null) {
-                $from = $this->statementFrom !== '' ? $this->statementFrom : null;
-                $to = $this->statementTo !== '' ? $this->statementTo : null;
+                $from = $this->validDate($this->statementFrom);
+                $to = $this->validDate($this->statementTo);
                 $base = CashTransaction::query()->where('cash_account_id', $account->id)
-                    ->when($from, fn ($query) => $query->whereDate('transaction_date', '>=', $from))
-                    ->when($to, fn ($query) => $query->whereDate('transaction_date', '<=', $to));
-                $opening = $from === null ? '0' : (string) CashTransaction::query()->where('cash_account_id', $account->id)->whereDate('transaction_date', '<', $from)->sum('amount');
+                    ->when($from !== null, fn ($query) => $query->whereDate('transaction_date', '>=', $from))
+                    ->when($to !== null, fn ($query) => $query->whereDate('transaction_date', '<=', $to));
+                $opening = $from === null
+                    ? '0.0000'
+                    : $this->decimal(CashTransaction::query()->where('cash_account_id', $account->id)->whereDate('transaction_date', '<', $from)->sum('amount'), 4);
                 $rows = (clone $base)->with('creator')->orderBy('transaction_date')->orderBy('id')->paginate(25, pageName: 'statementPage');
                 // Running balance: opening + every in-range movement before the first row of this page.
                 $offset = ($rows->currentPage() - 1) * $rows->perPage();
-                $beforePage = $offset === 0 ? '0' : (string) DB::query()->fromSub((clone $base)->orderBy('transaction_date')->orderBy('id')->limit($offset)->select('amount'), 'earlier')->sum('amount');
-                $running = bcadd(bcadd($opening, $beforePage, 4), '0', 4);
+                $beforePage = $offset === 0
+                    ? '0.0000'
+                    : $this->decimal(DB::query()->fromSub((clone $base)->orderBy('transaction_date')->orderBy('id')->limit($offset)->select('amount'), 'earlier')->sum('amount'), 4);
+                $running = bcadd($opening, $beforePage, 4);
                 $lines = $rows->getCollection()->map(function (CashTransaction $row) use (&$running): array {
-                    $running = bcadd($running, (string) $row->amount, 4);
+                    $running = bcadd($running, $this->decimal($row->amount ?? '0', 4), 4);
 
                     return ['row' => $row, 'balance' => $running];
                 });
+                $inTotal = $this->decimal((clone $base)->where('amount', '>', 0)->sum('amount'), 4);
+                $outTotal = $this->decimal((clone $base)->where('amount', '<', 0)->sum('amount'), 4);
+                $periodNet = $this->decimal((clone $base)->sum('amount'), 4);
                 $statement = [
                     'account' => $account,
-                    'opening' => bcadd($opening, '0', 4),
-                    'in' => bcadd((string) (clone $base)->where('amount', '>', 0)->sum('amount'), '0', 4),
-                    'out' => bcadd((string) (clone $base)->where('amount', '<', 0)->sum('amount'), '0', 4),
-                    'closing' => bcadd(bcadd($opening, (string) (clone $base)->sum('amount'), 4), '0', 4),
+                    'opening' => $opening,
+                    'in' => $inTotal,
+                    'out' => $outTotal,
+                    'closing' => bcadd($opening, $periodNet, 4),
                     'rows' => $rows,
                     'lines' => $lines,
                 ];
@@ -515,6 +550,7 @@ new #[Title('Treasury accounts')] class extends Component
 
 @php
     $money = fn ($value): string => number_format((float) $value, 2);
+    $safeDec = fn (mixed $value): string => is_numeric(trim((string) ($value ?? ''))) ? trim((string) $value) : '0';
     $name = fn ($account): string => $isArabic ? $account->name_ar : ($account->name_en ?: $account->name_ar);
     $tr = fn (string $ar, string $en): string => $isArabic ? $ar : $en;
     $typeLabels = $this->typeLabels();
@@ -553,7 +589,7 @@ new #[Title('Treasury accounts')] class extends Component
             <div class="flex items-center justify-between gap-3">
                 <div>
                     <div class="text-xs font-medium text-text-muted">{{ $tr('إجمالي كل الفلوس الآن', 'Total cash across accounts') }}</div>
-                    <div class="mt-1 text-2xl font-extrabold tabular-nums {{ bccomp((string) $primaryGrand['balance'], '0', 4) < 0 ? 'text-rose-700 dark:text-rose-300' : 'text-text-primary' }}" dir="ltr">
+                    <div class="mt-1 text-2xl font-extrabold tabular-nums {{ bccomp($safeDec($primaryGrand['balance'] ?? '0'), '0', 4) < 0 ? 'text-rose-700 dark:text-rose-300' : 'text-text-primary' }}" dir="ltr">
                         {{ $money($primaryGrand['balance']) }}
                         <span class="text-sm font-semibold text-text-muted">{{ $primaryGrand['currency_code'] }}</span>
                     </div>
@@ -607,7 +643,7 @@ new #[Title('Treasury accounts')] class extends Component
                 </div>
                 <div class="min-w-0">
                     <div class="text-sm text-text-muted">{{ $typeLabels[$total->type] ?? $total->type }} · {{ trans_choice(':count account|:count accounts', $total->accounts, ['count' => $total->accounts]) }}</div>
-                    <div class="text-xl font-bold tabular-nums {{ bccomp((string) $total->balance, '0', 4) < 0 ? 'text-rose-700 dark:text-rose-300' : '' }}" dir="ltr">{{ $money($total->balance) }} <span class="text-sm font-medium text-text-muted">{{ $total->currency_code }}</span></div>
+                    <div class="text-xl font-bold tabular-nums {{ bccomp($safeDec($total->balance ?? '0'), '0', 4) < 0 ? 'text-rose-700 dark:text-rose-300' : '' }}" dir="ltr">{{ $money($total->balance) }} <span class="text-sm font-medium text-text-muted">{{ $total->currency_code }}</span></div>
                 </div>
             </flux:card>
         @empty
@@ -664,7 +700,7 @@ new #[Title('Treasury accounts')] class extends Component
                                 <td class="px-4 py-3 whitespace-nowrap">
                                     <span class="inline-flex items-center gap-1.5"><flux:icon :name="$typeIcons[$account->type] ?? 'wallet'" class="size-4 text-zinc-400" />{{ $typeLabels[$account->type] ?? $account->type }}</span>
                                 </td>
-                                <td class="px-4 py-3 text-end font-mono font-semibold tabular-nums whitespace-nowrap {{ bccomp($balance, '0', 4) < 0 ? 'text-rose-700 dark:text-rose-300' : 'text-zinc-900 dark:text-zinc-100' }}" dir="ltr">{{ $money($balance) }} <span class="text-xs font-normal text-text-muted">{{ $account->currency_code }}</span></td>
+                                <td class="px-4 py-3 text-end font-mono font-semibold tabular-nums whitespace-nowrap {{ bccomp($safeDec($balance), '0', 4) < 0 ? 'text-rose-700 dark:text-rose-300' : 'text-zinc-900 dark:text-zinc-100' }}" dir="ltr">{{ $money($balance) }} <span class="text-xs font-normal text-text-muted">{{ $account->currency_code }}</span></td>
                                 <td class="px-4 py-3 text-xs text-text-muted whitespace-nowrap">
                                     @if ($stats)
                                         {{ \Illuminate\Support\Carbon::parse($stats->last_date)->format('Y-m-d') }} · {{ trans_choice(':count movement|:count movements', $stats->movements, ['count' => $stats->movements]) }}
@@ -770,13 +806,13 @@ new #[Title('Treasury accounts')] class extends Component
                             @php($row = $line['row'])
                             <tr wire:key="movement-{{ $row->id }}">
                                 <td class="px-4 py-2 whitespace-nowrap tabular-nums">{{ $row->transaction_date?->format('Y-m-d') }}</td>
-                                <td class="px-4 py-2 whitespace-nowrap">{{ $this->movementLabel($row->transaction_type) }}</td>
+                                <td class="px-4 py-2 whitespace-nowrap">{{ $this->movementLabel((string) $row->transaction_type) }}</td>
                                 <td class="px-4 py-2">
                                     {{ $row->description }}
                                     <div class="text-xs text-text-muted">@if ($row->reference)<span class="font-mono" dir="ltr">{{ $row->reference }}</span> · @endif{{ $row->creator?->name }}</div>
                                 </td>
-                                <td class="px-4 py-2 text-end font-mono tabular-nums text-emerald-700 dark:text-emerald-300" dir="ltr">{{ bccomp((string) $row->amount, '0', 4) > 0 ? $money($row->amount) : '' }}</td>
-                                <td class="px-4 py-2 text-end font-mono tabular-nums text-rose-700 dark:text-rose-300" dir="ltr">{{ bccomp((string) $row->amount, '0', 4) < 0 ? $money(bcmul((string) $row->amount, '-1', 4)) : '' }}</td>
+                                <td class="px-4 py-2 text-end font-mono tabular-nums text-emerald-700 dark:text-emerald-300" dir="ltr">{{ bccomp($safeDec($row->amount), '0', 4) > 0 ? $money($row->amount) : '' }}</td>
+                                <td class="px-4 py-2 text-end font-mono tabular-nums text-rose-700 dark:text-rose-300" dir="ltr">{{ bccomp($safeDec($row->amount), '0', 4) < 0 ? $money(bcmul($safeDec($row->amount), '-1', 4)) : '' }}</td>
                                 <td class="px-4 py-2 text-end font-mono font-semibold tabular-nums" dir="ltr">{{ $money($line['balance']) }}</td>
                             </tr>
                         @empty

@@ -11,6 +11,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Livewire\Attributes\Url;
 use Livewire\Component;
 use Livewire\WithPagination;
@@ -91,13 +92,45 @@ new class extends Component
 
     public function selectShift(int $id): void
     {
-        $shift = $this->visibleShifts()->findOrFail($id);
+        $shift = $this->visibleShifts()->find($id);
+        if ($shift === null) {
+            $this->selectedShiftId = null;
+
+            return;
+        }
         $this->selectedShiftId = $this->selectedShiftId === $shift->id ? null : $shift->id;
     }
 
     public function closeShiftDetail(): void
     {
         $this->selectedShiftId = null;
+    }
+
+    /** @return numeric-string */
+    private function decimal(mixed $value, int $scale = 2): string
+    {
+        $raw = trim((string) ($value ?? ''));
+        if ($raw === '' || ! is_numeric($raw)) {
+            return bcadd('0', '0', $scale);
+        }
+
+        return bcadd($raw, '0', $scale);
+    }
+
+    private function parseDateBoundary(string $value, bool $endOfDay): ?Carbon
+    {
+        $trimmed = trim($value);
+        if ($trimmed === '' || preg_match('/^\d{4}-\d{2}-\d{2}$/', $trimmed) !== 1) {
+            return null;
+        }
+
+        try {
+            $date = Carbon::createFromFormat('!Y-m-d', $trimmed);
+        } catch (Throwable) {
+            return null;
+        }
+
+        return $date instanceof Carbon ? ($endOfDay ? $date->endOfDay() : $date->startOfDay()) : null;
     }
 
     /** @return array{0: string, 1: string} */
@@ -123,13 +156,13 @@ new class extends Component
     /** @return Builder<PosShift> */
     private function filteredQuery(): Builder
     {
-        $from = trim($this->fromDate);
-        $to = trim($this->toDate);
+        $from = $this->parseDateBoundary($this->fromDate, false);
+        $to = $this->parseDateBoundary($this->toDate, true);
         $search = trim($this->search);
 
         return $this->visibleShifts()
-            ->when($from !== '', fn (Builder $query) => $query->where('opened_at', '>=', Carbon::parse($from)->startOfDay()))
-            ->when($to !== '', fn (Builder $query) => $query->where('opened_at', '<=', Carbon::parse($to)->endOfDay()))
+            ->when($from !== null, fn (Builder $query) => $query->where('opened_at', '>=', $from))
+            ->when($to !== null, fn (Builder $query) => $query->where('opened_at', '<=', $to))
             ->when($this->status !== 'all', fn (Builder $query) => $query->where('status', $this->status))
             ->when($this->cashierId !== '', fn (Builder $query) => $query->where('cashier_id', (int) $this->cashierId))
             ->when($search !== '', function (Builder $query) use ($search): void {
@@ -138,7 +171,8 @@ new class extends Component
                     if (ctype_digit($numeric) && $numeric !== '') {
                         $inner->orWhere('pos_shifts.id', (int) $numeric);
                     }
-                    $inner->orWhere('notes', 'like', "%{$search}%")
+                    $inner->orWhere('policy_notes', 'like', "%{$search}%")
+                        ->orWhere('variance_approval_note', 'like', "%{$search}%")
                         ->orWhereHas('cashier', fn (Builder $cashier) => $cashier->where('name', 'like', "%{$search}%"))
                         ->orWhereHas('cashDrawer', fn (Builder $drawer) => $drawer
                             ->where('name_ar', 'like', "%{$search}%")
@@ -210,7 +244,7 @@ new class extends Component
                 ->selectRaw('COALESCE(SUM(s.cash_variance), 0) as net_cash_variance')
                 ->first();
 
-            $netVariance = bcadd((string) ($varianceRow->net_cash_variance ?? '0'), '0', 2);
+            $netVariance = $this->decimal($varianceRow->net_cash_variance ?? '0', 2);
         }
 
         $cashierOptions = DB::table('pos_shifts')
@@ -221,6 +255,7 @@ new class extends Component
             ->select('users.id', 'users.name')
             ->get();
 
+        $isArabic = str_starts_with(app()->getLocale(), 'ar');
         $selectedDetail = null;
         if ($this->selectedShiftId !== null) {
             $selected = $this->visibleShifts()
@@ -229,7 +264,23 @@ new class extends Component
 
             if ($selected !== null) {
                 $submission = $selected->closingSubmissions->sortByDesc('attempt')->first();
-                $expectedTotals = $canSeeExpected ? app(ShiftExpectedTotalsService::class)->derive($selected) : null;
+                $expectedTotals = null;
+                $expectedError = null;
+                if ($canSeeExpected) {
+                    try {
+                        $expectedTotals = app(ShiftExpectedTotalsService::class)->derive($selected);
+                    } catch (Throwable $exception) {
+                        Log::warning('Shift breakdown expected totals derivation failed.', [
+                            'shift_id' => $selected->id,
+                            'error' => $exception->getMessage(),
+                        ]);
+                        $expectedError = $exception instanceof InvalidArgumentException
+                            ? $exception->getMessage()
+                            : ($isArabic
+                                ? 'تعذر حساب الإجمالي المتوقع تلقائياً لهذه الوردية بسبب تضارب في بيانات الوردية.'
+                                : __('Unable to derive expected totals automatically for this shift.'));
+                    }
+                }
                 $salesSummary = DB::table('sales')
                     ->where('shift_id', $selected->id)
                     ->whereIn('status', ['approved', 'gift_card_sold'])
@@ -240,8 +291,9 @@ new class extends Component
                     'shift' => $selected,
                     'submission' => $submission,
                     'expected' => $expectedTotals,
+                    'expected_error' => $expectedError,
                     'sales_count' => (int) ($salesSummary->sales_count ?? 0),
-                    'sales_total' => bcadd((string) ($salesSummary->sales_total ?? '0'), '0', 2),
+                    'sales_total' => $this->decimal($salesSummary->sales_total ?? '0', 2),
                 ];
             }
         }
@@ -254,16 +306,16 @@ new class extends Component
                 'total_shifts' => (int) ($periodRow->total_shifts ?? 0),
                 'open_shifts' => (int) ($periodRow->open_shifts ?? 0),
                 'closed_shifts' => (int) ($periodRow->closed_shifts ?? 0),
-                'opening_total' => bcadd((string) ($periodRow->opening_total ?? '0'), '0', 2),
-                'closing_total' => bcadd((string) ($periodRow->closing_total ?? '0'), '0', 2),
+                'opening_total' => $this->decimal($periodRow->opening_total ?? '0', 2),
+                'closing_total' => $this->decimal($periodRow->closing_total ?? '0', 2),
                 'sales_count' => (int) ($periodSalesRow->sales_count ?? 0),
-                'sales_total' => bcadd((string) ($periodSalesRow->sales_total ?? '0'), '0', 2),
+                'sales_total' => $this->decimal($periodSalesRow->sales_total ?? '0', 2),
                 'net_variance' => $netVariance,
             ],
             'cashierOptions' => $cashierOptions,
             'selectedDetail' => $selectedDetail,
             'canSeeExpected' => $canSeeExpected,
-            'isArabic' => str_starts_with(app()->getLocale(), 'ar'),
+            'isArabic' => $isArabic,
         ];
     }
 }; ?>
@@ -271,6 +323,7 @@ new class extends Component
 @php
     $tr = fn (string $ar, string $en): string => $isArabic ? $ar : $en;
     $money = fn ($value): string => number_format((float) $value, 2);
+    $safeDec = fn (mixed $value): string => is_numeric(trim((string) ($value ?? ''))) ? trim((string) $value) : '0';
 
     $statusBadge = fn (ShiftState $state): array => match ($state) {
         ShiftState::Open => [$tr('مفتوحة الآن', 'Open'), 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'],
@@ -290,18 +343,19 @@ new class extends Component
     };
 
     $varianceInfo = function (?string $variance) use ($tr, $money): array {
-        if ($variance === null) {
+        if ($variance === null || ! is_numeric(trim($variance))) {
             return ['—', 'bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300'];
         }
-        $cmp = bccomp($variance, '0', 2);
+        $normalizedVariance = trim($variance);
+        $cmp = bccomp($normalizedVariance, '0', 2);
         if ($cmp === 0) {
             return [$tr('مطابق 0.00', 'Exact 0.00'), 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'];
         }
         if ($cmp < 0) {
-            return [$tr('عجز ', 'Shortage ').$money($variance), 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'];
+            return [$tr('عجز ', 'Shortage ').$money($normalizedVariance), 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'];
         }
 
-        return [$tr('زيادة +', 'Overage +').$money($variance), 'bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300'];
+        return [$tr('زيادة +', 'Overage +').$money($normalizedVariance), 'bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300'];
     };
 @endphp
 
@@ -409,9 +463,10 @@ new class extends Component
             $selShift = $selectedDetail['shift'];
             $selSub = $selectedDetail['submission'];
             $selExp = $selectedDetail['expected'];
+            $selExpError = $selectedDetail['expected_error'] ?? null;
             $selDrawerName = $isArabic ? ($selShift->cashDrawer?->name_ar ?: $selShift->cashDrawer?->name_en) : ($selShift->cashDrawer?->name_en ?: $selShift->cashDrawer?->name_ar);
             $selActual = $selSub?->actual_cash ?? $selShift->closing_cash;
-            $selVariance = $selSub?->cash_variance ?? ($selActual !== null && $selExp !== null ? bcsub((string) $selActual, (string) $selExp['expected_cash'], 2) : null);
+            $selVariance = $selSub?->cash_variance ?? ($selActual !== null && $selExp !== null ? bcsub($safeDec($selActual), $safeDec($selExp['expected_cash'] ?? '0'), 2) : null);
             [$selVarLabel, $selVarTone] = $varianceInfo($selVariance !== null ? (string) $selVariance : null);
         @endphp
         <flux:card id="shift-detail-panel" class="scroll-mt-24 space-y-5 border-primary/30 p-5" x-data x-init="$el.scrollIntoView({ behavior: 'smooth', block: 'start' })">
@@ -459,13 +514,13 @@ new class extends Component
                         <div class="rounded-xl border border-emerald-200/70 bg-emerald-50/50 p-3 dark:border-emerald-900/50 dark:bg-emerald-950/20">
                             <div class="text-xs text-emerald-800 dark:text-emerald-300">{{ $tr('2) + صافي مبيعات الكاش', '2) + Net cash sales') }}</div>
                             <div class="mt-1 text-lg font-bold tabular-nums text-emerald-700 dark:text-emerald-300" dir="ltr">+{{ $money($selExp['cash_sales']) }}</div>
-                            @if (bccomp((string) $selExp['cash_refunds'], '0', 2) > 0)
+                            @if (bccomp($safeDec($selExp['cash_refunds'] ?? '0'), '0', 2) > 0)
                                 <div class="text-[11px] text-rose-700 dark:text-rose-300">{{ $tr('بعد خصم مرتجعات', 'After refunds') }}: -{{ $money($selExp['cash_refunds']) }}</div>
                             @endif
                         </div>
                         <div class="rounded-xl border border-border bg-surface-muted/30 p-3">
                             <div class="text-xs text-text-muted">{{ $tr('3) +/− حركات الدرج', '3) +/- Drawer movements') }}</div>
-                            <div class="mt-1 text-lg font-bold tabular-nums" dir="ltr">{{ bccomp((string) $selExp['cash_movements'], '0', 2) >= 0 ? '+'.$money($selExp['cash_movements']) : $money($selExp['cash_movements']) }}</div>
+                            <div class="mt-1 text-lg font-bold tabular-nums" dir="ltr">{{ bccomp($safeDec($selExp['cash_movements'] ?? '0'), '0', 2) >= 0 ? '+'.$money($selExp['cash_movements']) : $money($selExp['cash_movements']) }}</div>
                             <div class="text-[11px] text-text-muted">+{{ $money($selExp['cash_in']) }} / -{{ $money($selExp['cash_out']) }}</div>
                         </div>
                         <div class="rounded-xl border border-primary/30 bg-primary/5 p-3">
@@ -485,16 +540,21 @@ new class extends Component
                     </div>
                 </div>
 
-                @if (bccomp((string) $selExp['card_sales'], '0', 2) > 0 || count($selExp['expected_by_method']) > 0)
+                @if (bccomp($safeDec($selExp['card_sales'] ?? '0'), '0', 2) > 0 || count($selExp['expected_by_method'] ?? []) > 0)
                     <div class="rounded-lg border border-border bg-surface-muted/20 p-3 text-xs">
                         <span class="font-semibold">{{ $tr('طرق الدفع غير النقدية (فيزا / تحويل / غيره):', 'Non-cash collections:') }}</span>
                         <span class="mx-2 font-mono font-bold tabular-nums" dir="ltr">{{ $money($selExp['card_sales']) }}</span>
-                        @foreach ($selExp['expected_by_method'] as $methodCode => $methodAmount)
+                        @foreach (($selExp['expected_by_method'] ?? []) as $methodCode => $methodAmount)
                             <span class="ms-2 inline-flex rounded bg-zinc-100 px-2 py-0.5 font-mono dark:bg-zinc-800" dir="ltr">{{ $methodCode }}: {{ $money($methodAmount) }}</span>
                         @endforeach
                     </div>
                 @endif
             @else
+                @if ($canSeeExpected && filled($selExpError))
+                    <flux:callout variant="warning" icon="exclamation-triangle" :heading="$tr('تعذر احتساب المتوقع التلقائي للوردية', 'Could not derive expected shift totals')">
+                        {{ $selExpError }}
+                    </flux:callout>
+                @endif
                 <div class="grid gap-3 sm:grid-cols-3">
                     <div class="rounded-xl border border-border bg-surface-muted/30 p-3">
                         <div class="text-xs text-text-muted">{{ $tr('بدأت بكام (عهدة البداية)', 'Opening cash') }}</div>
@@ -528,7 +588,7 @@ new class extends Component
                         <tbody class="divide-y divide-border">
                             @forelse ($selShift->cashMovements as $movement)
                                 @php
-                                    $isNeg = bccomp((string) $movement->amount, '0', 2) < 0;
+                                    $isNeg = bccomp($safeDec($movement->amount), '0', 2) < 0;
                                 @endphp
                                 <tr>
                                     <td class="px-3 py-2 whitespace-nowrap font-mono tabular-nums" dir="ltr">{{ $movement->created_at?->format('Y-m-d H:i') }}</td>
@@ -626,7 +686,7 @@ new class extends Component
                                     <td class="px-4 py-3 text-end">
                                         @if ($submission !== null)
                                             @php
-                                                [$vLabel, $vTone] = $varianceInfo((string) $submission->cash_variance);
+                                                [$vLabel, $vTone] = $varianceInfo($submission->cash_variance !== null ? (string) $submission->cash_variance : null);
                                             @endphp
                                             <div class="font-mono text-xs text-text-muted" dir="ltr">{{ $tr('متوقع:', 'Exp:') }} {{ $money($submission->expected_cash) }}</div>
                                             <div class="mt-1">

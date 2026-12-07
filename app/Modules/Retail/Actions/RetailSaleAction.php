@@ -178,7 +178,7 @@ final class RetailSaleAction
                 $tenders = $this->validatedTenderAllocation($tenders, $payable, $customer !== null && in_array($customer->customer_type, ['credit', 'both'], true));
             }
 
-            $currencyCode = trim((string) $store->company?->currency_code);
+            $currencyCode = strtoupper(trim((string) $store->company?->currency_code));
             if ($currencyCode === '' || strtoupper($currencyCode) === 'TBD') {
                 throw new InvalidArgumentException(__('The company currency must be configured before a sale can be posted.'));
             }

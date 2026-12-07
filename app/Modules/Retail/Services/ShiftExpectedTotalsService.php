@@ -57,7 +57,7 @@ final class ShiftExpectedTotalsService
             /** @var string $methodCode */
             $methodCode = $row->getAttribute('method_code');
             $methodType = (string) $row->getAttribute('method_type');
-            if ((string) $row->getAttribute('currency_code') !== (string) $shift->getAttribute('currency_code')) {
+            if (strtoupper(trim((string) $row->getAttribute('currency_code'))) !== strtoupper(trim((string) $shift->getAttribute('currency_code')))) {
                 throw new \InvalidArgumentException(__('A sale payment currency does not match the shift currency.'));
             }
             $applied = $this->money((string) $row->getAttribute('applied'));
