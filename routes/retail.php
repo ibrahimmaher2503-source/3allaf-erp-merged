@@ -14,6 +14,7 @@ use App\Modules\Customer\Models\Customer;
 use App\Modules\Customer\Models\CustomerPolicySettingVersion;
 use App\Modules\Customer\Models\PartyWalletLedger;
 use App\Modules\Customer\Models\ProductWalletLedger;
+use App\Modules\Customer\Support\CustomerBalance;
 use App\Modules\Customer\Support\WalletPolicy;
 use App\Modules\Platform\Actions\DeliverAttachment;
 use App\Modules\Platform\Actions\RecordAuditEvent;
@@ -37,9 +38,11 @@ use App\Modules\Retail\Actions\EnrollOfflineDeviceAction;
 use App\Modules\Retail\Actions\OpenShiftAction;
 use App\Modules\Retail\Actions\PosCartAction;
 use App\Modules\Retail\Actions\QueueOfflineTransactionAction;
+use App\Modules\Retail\Actions\ReassignSaleCustomerAction;
 use App\Modules\Retail\Actions\RecordCashMovementAction;
 use App\Modules\Retail\Actions\ResolveOfflineConflictAction;
 use App\Modules\Retail\Actions\RetailSaleAction;
+use App\Modules\Retail\Actions\ReverseSaleAction;
 use App\Modules\Retail\Actions\SavePosFinancialSettingAction;
 use App\Modules\Retail\Actions\SaveSalesInvoiceDraftAction;
 use App\Modules\Retail\Actions\SubmitBlindShiftCloseAction;
@@ -64,6 +67,7 @@ use App\Modules\Retail\Support\DecimalMoney;
 use App\Modules\Retail\Support\PosContextResolver;
 use App\Modules\Retail\Support\PosFinancialSettingRegistry;
 use App\Modules\Retail\Support\PosOpenOrderManager;
+use App\Modules\Retail\Support\SaleCorrectionGuard;
 use App\Support\UserSafeError;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
@@ -71,6 +75,7 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 Route::middleware(['auth', 'verified'])->group(function (): void {
     require __DIR__.'/pos-hotfix16.php';
@@ -2024,13 +2029,124 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         $user = $request->user();
         abort_unless($user->can('pos_sales.view'), 403);
         abort_unless(Sale::query()->visibleTo($user)->whereKey($sale->id)->exists(), 404);
-        $sale->load(['store', 'cashier', 'lines.product', 'shift.cashDrawer', 'payments.paymentMethod', 'payments.evidenceAttachment']);
+        $sale->load(['store', 'cashier', 'customer', 'lines.product', 'shift.cashDrawer', 'payments.paymentMethod', 'payments.evidenceAttachment']);
         $giftCardSale = $sale->status === 'gift_card_sold'
             ? GiftCardPosSale::query()->with('giftCard')->where('sale_id', $sale->id)->first()
             : null;
 
-        return view('pages.sales.show', compact('sale', 'giftCardSale'));
+        $canManageSaleCorrection = SaleCorrectionGuard::canManage($user);
+        $saleCorrectionContext = [
+            'linked_blocker' => null,
+            'closed_shift_blocker' => null,
+            'has_outstanding' => false,
+            'can_reassign' => false,
+            'can_reverse' => false,
+        ];
+        $eligibleCustomers = collect();
+
+        if ($canManageSaleCorrection && $sale->status === 'approved') {
+            $linkedBlocker = SaleCorrectionGuard::linkedActivityBlocker($sale);
+            $closedShiftBlocker = $linkedBlocker === null
+                ? SaleCorrectionGuard::closedShiftPaidBlocker($sale, $sale->shift)
+                : null;
+            $hasOutstanding = bccomp(app(CustomerBalance::class)->outstandingForSale($sale), '0', 4) > 0;
+
+            $saleCorrectionContext = [
+                'linked_blocker' => $linkedBlocker,
+                'closed_shift_blocker' => $closedShiftBlocker,
+                'has_outstanding' => $hasOutstanding,
+                'can_reassign' => $linkedBlocker === null,
+                'can_reverse' => $linkedBlocker === null && $closedShiftBlocker === null,
+            ];
+
+            if ($linkedBlocker === null) {
+                $eligibleCustomers = Customer::query()
+                    ->visibleTo($user)
+                    ->where('status', 'active')
+                    ->when($hasOutstanding, fn ($query) => $query->whereIn('customer_type', ['credit', 'both']))
+                    ->orderBy('name_ar')
+                    ->limit(500)
+                    ->get(['id', 'name_ar', 'name_en', 'phone_display', 'customer_type']);
+            }
+        }
+
+        return view('pages.sales.show', compact('sale', 'giftCardSale', 'canManageSaleCorrection', 'saleCorrectionContext', 'eligibleCustomers'));
     })->middleware('can:pos_sales.view')->name('sales.show');
+
+    Route::post('sales/{sale}/reverse', function (Request $request, Sale $sale, ReverseSaleAction $action) {
+        /** @var User $user */
+        $user = $request->user();
+        SaleCorrectionGuard::authorize($user);
+
+        $validated = $request->validate([
+            'reason' => ['required', 'string', 'min:3', 'max:500'],
+            'lock_version' => ['nullable', 'integer'],
+        ]);
+
+        try {
+            $action->execute(
+                $user,
+                (int) $sale->id,
+                (string) $validated['reason'],
+                isset($validated['lock_version']) ? (int) $validated['lock_version'] : null,
+            );
+        } catch (\InvalidArgumentException|ValidationException $exception) {
+            $message = $exception instanceof ValidationException
+                ? ($exception->validator->errors()->first() ?: $exception->getMessage())
+                : $exception->getMessage();
+
+            return back()->withInput()->withErrors(['sale_correction' => $message]);
+        }
+
+        $isArabic = str_starts_with(app()->getLocale(), 'ar');
+
+        return redirect()->route('sales.show', $sale)->with(
+            'success',
+            $isArabic
+                ? 'تم إلغاء وعكس الفاتورة وإرجاع كمياتها إلى المخزن وتصفير أثرها على حساب العميل.'
+                : __('Sale reversed, stock restored, and customer balance updated.'),
+        );
+    })->name('sales.reverse');
+
+    Route::post('sales/{sale}/reassign-customer', function (Request $request, Sale $sale, ReassignSaleCustomerAction $action) {
+        /** @var User $user */
+        $user = $request->user();
+        SaleCorrectionGuard::authorize($user);
+
+        $validated = $request->validate([
+            'customer_id' => ['nullable', 'integer', 'min:1'],
+            'reason' => ['required', 'string', 'min:3', 'max:500'],
+            'lock_version' => ['nullable', 'integer'],
+        ]);
+
+        try {
+            $newCustomerId = isset($validated['customer_id']) && $validated['customer_id'] !== ''
+                ? (int) $validated['customer_id']
+                : null;
+            $action->execute(
+                $user,
+                (int) $sale->id,
+                $newCustomerId,
+                (string) $validated['reason'],
+                isset($validated['lock_version']) ? (int) $validated['lock_version'] : null,
+            );
+        } catch (\InvalidArgumentException|ValidationException $exception) {
+            $message = $exception instanceof ValidationException
+                ? ($exception->validator->errors()->first() ?: $exception->getMessage())
+                : $exception->getMessage();
+
+            return back()->withInput()->withErrors(['sale_correction' => $message]);
+        }
+
+        $isArabic = str_starts_with(app()->getLocale(), 'ar');
+
+        return redirect()->route('sales.show', $sale)->with(
+            'success',
+            $isArabic
+                ? 'تم نقل الفاتورة إلى العميل المحدد بنجاح وتحديث كشوف الحساب.'
+                : __('Sale customer updated and account balances recalculated.'),
+        );
+    })->name('sales.reassign-customer');
 
     Route::get('sales/{sale}/print', function (Request $request, Sale $sale) {
         /** @var User $user */

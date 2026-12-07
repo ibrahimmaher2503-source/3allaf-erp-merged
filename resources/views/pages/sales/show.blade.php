@@ -1,3 +1,11 @@
+@php
+    $isArabic = str_starts_with(app()->getLocale(), 'ar');
+    $tr = static fn (string $ar, string $en): string => $isArabic ? $ar : __($en);
+    $customerDisplay = $sale->customer
+        ? ($isArabic ? ($sale->customer->name_ar ?: $sale->customer->name_en) : ($sale->customer->name_en ?: $sale->customer->name_ar))
+        : $tr('عميل نقدي (بدون اسم)', 'Walk-in customer');
+@endphp
+
 <x-layouts::app :title="__('Sale :number', ['number' => $sale->document_number ?: $sale->id])">
     <div class="mx-auto w-full max-w-6xl space-y-4 p-4 sm:p-6">
         <div class="flex flex-wrap items-start justify-between gap-3">
@@ -23,9 +31,26 @@
         </div>
 
         @if (session('success'))<flux:callout variant="success" icon="check-circle">{{ session('success') }}</flux:callout>@endif
+        @if ($errors->any())<flux:callout variant="danger" icon="exclamation-triangle">{{ $errors->first() }}</flux:callout>@endif
 
-        <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <div class="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900"><div class="text-xs text-zinc-500">{{ __('Store') }}</div><div class="mt-1 font-semibold">{{ str_starts_with(app()->getLocale(), 'ar') ? $sale->store->name_ar : $sale->store->name_en }}</div></div>
+        @if ($sale->status === 'reversed')
+            <flux:callout variant="warning" icon="arrow-uturn-left">
+                {{ $tr('تم إلغاء وعكس هذه الفاتورة؛ تم إرجاع كمياتها إلى المخزن وإلغاء أثرها من حساب العميل.', 'This sale has been reversed; its inventory movements and customer balance impact were reversed.') }}
+            </flux:callout>
+        @endif
+
+        <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+            <div class="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+                <div class="text-xs text-zinc-500">{{ __('Customer') }}</div>
+                <div class="mt-1 font-semibold">
+                    @if ($sale->customer && auth()->user()->can('customers.view'))
+                        <a href="{{ route('customers.show', $sale->customer) }}" class="text-cyan-700 hover:underline dark:text-cyan-400" wire:navigate>{{ $customerDisplay }}</a>
+                    @else
+                        {{ $customerDisplay }}
+                    @endif
+                </div>
+            </div>
+            <div class="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900"><div class="text-xs text-zinc-500">{{ __('Store') }}</div><div class="mt-1 font-semibold">{{ $isArabic ? $sale->store->name_ar : $sale->store->name_en }}</div></div>
             <div class="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900"><div class="text-xs text-zinc-500">{{ __('Cashier') }}</div><div class="mt-1 font-semibold">{{ $sale->cashier->name }}</div></div>
             <div class="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900"><div class="text-xs text-zinc-500">{{ __('Status') }}</div><div class="mt-1"><x-status.badge :status="$sale->status" /></div></div>
             <div class="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900"><div class="text-xs text-zinc-500">{{ __('Approved') }}</div><div class="mt-1 font-semibold">{{ $sale->approved_at?->format('Y-m-d H:i') ?? '—' }}</div></div>
@@ -82,5 +107,72 @@
                 </div>
             </section>
         </div>
+        @if ($sale->status === 'approved' && ($canManageSaleCorrection ?? false))
+            <section class="space-y-4 rounded-xl border border-amber-300/70 bg-amber-50/40 p-4 dark:border-amber-800/60 dark:bg-amber-950/20">
+                <div>
+                    <flux:heading size="lg">{{ $tr('تصحيح أو إلغاء الفاتورة', 'Sale correction & cancellation') }}</flux:heading>
+                    <flux:text class="mt-1 text-xs">
+                        {{ $tr('كل تعديل يُحفظ مع السبب في سجل المراجعة دون تغيير الأصناف أو أرقام الفاتورة المعتمدة.', 'Every correction requires a reason and is recorded in the audit log.') }}
+                    </flux:text>
+                </div>
+
+                <div class="grid gap-4 lg:grid-cols-2">
+                    {{-- Reassign customer --}}
+                    <div class="space-y-3 rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+                        <flux:heading size="md">{{ $tr('تغيير العميل على الفاتورة', 'Reassign customer') }}</flux:heading>
+                        @if (! ($saleCorrectionContext['can_reassign'] ?? false))
+                            <flux:callout variant="warning" icon="exclamation-triangle">{{ $saleCorrectionContext['linked_blocker'] }}</flux:callout>
+                        @else
+                            <form method="POST" action="{{ route('sales.reassign-customer', $sale) }}" class="space-y-3">
+                                @csrf
+                                <input type="hidden" name="lock_version" value="{{ $sale->lock_version }}">
+                                <div>
+                                    <label for="reassign-customer-id" class="mb-1 block text-xs font-semibold text-zinc-700 dark:text-zinc-300">{{ $tr('العميل الصحيح', 'Correct customer') }}</label>
+                                    <select id="reassign-customer-id" name="customer_id" class="block h-10 w-full rounded-lg border border-zinc-300 bg-white px-3 text-sm dark:border-zinc-700 dark:bg-zinc-900">
+                                        @if (! ($saleCorrectionContext['has_outstanding'] ?? false))
+                                            <option value="" @selected($sale->customer_id === null)>{{ $tr('عميل نقدي (بدون اسم)', 'Walk-in customer (no account)') }}</option>
+                                        @endif
+                                        @foreach ($eligibleCustomers as $candidateCustomer)
+                                            @php($candName = $isArabic ? ($candidateCustomer->name_ar ?: $candidateCustomer->name_en) : ($candidateCustomer->name_en ?: $candidateCustomer->name_ar))
+                                            <option value="{{ $candidateCustomer->id }}" @selected((int) old('customer_id', $sale->customer_id) === (int) $candidateCustomer->id)>
+                                                {{ $candName }}{{ $candidateCustomer->phone_display ? ' · '.$candidateCustomer->phone_display : '' }}
+                                            </option>
+                                        @endforeach
+                                    </select>
+                                    @if ($saleCorrectionContext['has_outstanding'] ?? false)
+                                        <p class="mt-1 text-xs text-zinc-500">{{ $tr('تظهر هنا حسابات العملاء المفعّل لهم الآجل فقط لأن على الفاتورة رصيداً متبقياً.', 'Only credit-enabled customers are listed because this invoice has an unpaid balance.') }}</p>
+                                    @endif
+                                </div>
+                                <flux:input name="reason" :label="$tr('سبب تغيير العميل (إلزامي)', 'Reason (required)')" :value="old('reason')" minlength="3" maxlength="500" required />
+                                <flux:button type="submit" variant="primary" icon="user">{{ $tr('حفظ العميل الجديد', 'Save customer') }}</flux:button>
+                            </form>
+                        @endif
+                    </div>
+
+                    {{-- Reverse / cancel sale --}}
+                    <div class="space-y-3 rounded-xl border border-rose-200 bg-white p-4 dark:border-rose-900/60 dark:bg-zinc-900">
+                        <flux:heading size="md">{{ $tr('إلغاء / عكس الفاتورة بالكامل', 'Reverse / cancel entire sale') }}</flux:heading>
+                        @if (! ($saleCorrectionContext['can_reverse'] ?? false))
+                            <flux:callout variant="warning" icon="exclamation-triangle">
+                                {{ $saleCorrectionContext['linked_blocker'] ?: $saleCorrectionContext['closed_shift_blocker'] }}
+                            </flux:callout>
+                            @if (! empty($saleCorrectionContext['closed_shift_blocker']) && (auth()->user()->can('returns.view') || auth()->user()->can('returns_exchanges_gift_instruments.view')))
+                                <flux:button href="{{ route('returns.index', ['source_sale_id' => $sale->id]) }}" variant="subtle" icon="arrow-uturn-left" wire:navigate>{{ $tr('الانتقال إلى شاشة المرتجع لهذه الفاتورة', 'Open return for this sale') }}</flux:button>
+                            @endif
+                        @else
+                            <p class="text-xs text-zinc-600 dark:text-zinc-300">
+                                {{ $tr('سيؤدي الإلغاء إلى إرجاع كميات الأصناف إلى المخزن، وتصفير مديونية الفاتورة على العميل، ووسم الفاتورة كـ«ملغاة / معكوسة».', 'Reversing returns all sold quantities to stock, removes invoice debt from the customer account, and marks this sale as reversed.') }}
+                            </p>
+                            <form method="POST" action="{{ route('sales.reverse', $sale) }}" class="space-y-3" onsubmit="return confirm('{{ $tr('هل أنت متأكد من إلغاء وعكس هذه الفاتورة بالكامل وإرجاع مخزونها؟', 'Are you sure you want to reverse this sale and restore stock?') }}');">
+                                @csrf
+                                <input type="hidden" name="lock_version" value="{{ $sale->lock_version }}">
+                                <flux:input name="reason" :label="$tr('سبب الإلغاء (إلزامي)', 'Cancellation reason (required)')" :value="old('reason')" minlength="3" maxlength="500" required />
+                                <flux:button type="submit" variant="danger" icon="x-circle">{{ $tr('إلغاء وعكس الفاتورة', 'Reverse / cancel sale') }}</flux:button>
+                            </form>
+                        @endif
+                    </div>
+                </div>
+            </section>
+        @endif
     </div>
 </x-layouts::app>
