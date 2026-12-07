@@ -194,13 +194,41 @@
                         && $drawerTreasury->type === 'cash'
                         && (int) $drawerTreasury->company_id === (int) $shift->cashDrawer?->company_id
                         && strtoupper((string) $drawerTreasury->currency_code) === strtoupper((string) $shift->currency_code);
+                    $treasuryIssueReason = match (true) {
+                        $drawerTreasury === null => $isArabic ? 'درج النقدية غير مربوط بحساب خزينة بعد.' : __('The cash drawer is not linked to a treasury account yet.'),
+                        $drawerTreasury->status !== 'active' => $isArabic ? 'حساب الخزينة المربوط بالدرج غير نشط.' : __('The linked treasury account is inactive.'),
+                        $drawerTreasury->type !== 'cash' => $isArabic ? 'الحساب المربوط بالدرج ليس خزينة نقدية.' : __('The linked treasury account is not a cash account.'),
+                        (int) $drawerTreasury->company_id !== (int) $shift->cashDrawer?->company_id => $isArabic ? 'حساب الخزينة المربوط ينتمي لشركة أخرى.' : __('The linked treasury account belongs to another company.'),
+                        strtoupper((string) $drawerTreasury->currency_code) !== strtoupper((string) $shift->currency_code) => $isArabic
+                            ? 'عملة الخزينة المربوطة ('.$drawerTreasury->currency_code.') تختلف عن عملة الوردية ('.$shift->currency_code.').'
+                            : __('Linked treasury currency (:account) differs from shift currency (:shift).', ['account' => $drawerTreasury->currency_code, 'shift' => $shift->currency_code]),
+                        default => '',
+                    };
+                    $canLinkTreasury = auth()->user()?->can('drawers_payments_tax_numbering_printers.edit') || auth()->user()?->can('shifts_cash_movements.approve');
                 @endphp
                 <div id="shift-close-{{ $shift->id }}" class="mt-6 scroll-mt-24 rounded-xl border border-zinc-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
                     <flux:heading size="lg">{{ __('Close shift') }}</flux:heading>
                     <flux:text class="mt-1">{{ __('Count the physical cash in the drawer before submitting your blind close.') }}</flux:text>
                     @if (! $treasuryReady)
                         <flux:callout class="mt-4" variant="warning" icon="exclamation-triangle">
-                            <p>{{ $isArabic ? 'لإغلاق هذه الوردية، يجب أولاً ربط درج النقدية بحساب خزينة نقدي نشط بنفس الشركة والعملة.' : __('Shift closing requires linking this cash drawer to an active cash treasury account for the same company and currency.') }}</p>
+                            <p class="font-semibold">{{ $treasuryIssueReason }}</p>
+                            <p class="mt-1 text-xs">{{ $isArabic ? 'لإغلاق الوردية، يجب ربط الدرج بحساب خزينة نقدي نشط بنفس الشركة والعملة' : __('Shift closing requires linking this cash drawer to an active cash treasury account for the same company and currency.') }} (<span class="font-mono" dir="ltr">{{ $shift->currency_code }}</span>).</p>
+                            @if ($canLinkTreasury)
+                                <form method="POST" action="{{ route('pos.shift.link-treasury', $shift) }}" class="mt-3 flex flex-wrap items-end gap-2">
+                                    @csrf
+                                    @if ($eligibleTreasuryAccounts->isNotEmpty())
+                                        <select name="treasury_cash_account_id" required class="h-10 rounded-lg border border-amber-300 bg-white px-3 text-sm text-zinc-900 dark:border-amber-700 dark:bg-zinc-900 dark:text-zinc-100">
+                                            @foreach ($eligibleTreasuryAccounts as $account)
+                                                <option value="{{ $account->id }}">{{ $account->code }} — {{ $isArabic ? $account->name_ar : ($account->name_en ?: $account->name_ar) }} ({{ $account->currency_code }})</option>
+                                            @endforeach
+                                        </select>
+                                        <flux:button type="submit" size="sm" variant="primary" icon="link">{{ $isArabic ? 'ربط الخزينة بالدرج الآن' : __('Link treasury account now') }}</flux:button>
+                                    @else
+                                        <input type="hidden" name="create_default" value="1">
+                                        <flux:button type="submit" size="sm" variant="primary" icon="plus">{{ $isArabic ? 'إنشاء الخزنة الرئيسية بعملة '.$shift->currency_code.' وربطها بالدرج' : __('Create main cash treasury and link drawer') }}</flux:button>
+                                    @endif
+                                </form>
+                            @endif
                             @can('drawers_payments_tax_numbering_printers.view')
                                 <div class="mt-2">
                                     <flux:button size="sm" variant="subtle" icon="cog-6-tooth" :href="route('admin.cash-drawers')" wire:navigate>{{ $isArabic ? 'إعدادات أدراج النقدية' : __('Cash drawer settings') }}</flux:button>

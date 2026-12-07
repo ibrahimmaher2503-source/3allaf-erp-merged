@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Models\User;
+use App\Modules\CashControl\Models\CashAccount;
 use App\Modules\Catalog\Models\Product;
 use App\Modules\Customer\Actions\ApprovePartyWalletAdjustmentAction;
 use App\Modules\Customer\Actions\ApproveProductWalletAdjustmentAction;
@@ -714,6 +715,16 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
             }
         }
 
+        $eligibleTreasuryAccounts = $shift !== null && $shift->cashDrawer !== null
+            ? CashAccount::query()
+                ->where('company_id', (int) $shift->cashDrawer->company_id)
+                ->where('type', 'cash')
+                ->where('status', 'active')
+                ->whereRaw('UPPER(currency_code) = ?', [strtoupper((string) $shift->currency_code)])
+                ->orderBy('id')
+                ->get()
+            : collect();
+
         // docs/32 §10 - expected totals must not reach a cashier session
         // before submission, so this view is given no expected figures at all.
         return view('pages.pos.shift', [
@@ -728,6 +739,7 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
             'preselectedDrawerId' => $preselectedDrawerId,
             'openToken' => $openToken,
             'closeToken' => $closeToken,
+            'eligibleTreasuryAccounts' => $eligibleTreasuryAccounts,
         ]);
     })->middleware('can:shifts_cash_movements.view')->name('pos.shift');
 
@@ -832,6 +844,110 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
 
         return redirect()->route('pos.shift.cash-movement.form', $shift)->with('success', __('Cash movement recorded.'));
     })->middleware('can:shifts_cash_movements.create')->name('pos.shift.cash-movement');
+
+    Route::post('pos/shift/{shift}/link-treasury', function (Request $request, PosShift $shift) {
+        /** @var User $user */
+        $user = $request->user();
+        abort_unless(
+            $user->can('drawers_payments_tax_numbering_printers.edit') || $user->can('shifts_cash_movements.approve'),
+            403,
+        );
+        abort_unless(PosShift::query()->visibleTo($user)->whereKey($shift->getKey())->exists(), 403);
+
+        $validated = $request->validate([
+            'treasury_cash_account_id' => ['nullable', 'integer', 'min:1'],
+            'create_default' => ['nullable', 'boolean'],
+        ]);
+
+        try {
+            DB::transaction(function () use ($user, $shift, $validated): void {
+                $drawer = CashDrawer::query()->visibleTo($user)->lockForUpdate()->findOrFail((int) $shift->cash_drawer_id);
+                $shiftCurrency = strtoupper(trim((string) $shift->currency_code));
+                $requestedId = (int) ($validated['treasury_cash_account_id'] ?? 0);
+
+                if ($requestedId > 0) {
+                    $account = CashAccount::query()
+                        ->whereKey($requestedId)
+                        ->where('company_id', (int) $drawer->company_id)
+                        ->where('type', 'cash')
+                        ->where('status', 'active')
+                        ->whereRaw('UPPER(currency_code) = ?', [$shiftCurrency])
+                        ->first();
+                    if ($account === null) {
+                        throw new InvalidArgumentException(__('Shift closing requires an active treasury cash account for the same company and currency.'));
+                    }
+                } elseif ((bool) ($validated['create_default'] ?? false)) {
+                    $account = CashAccount::query()
+                        ->where('company_id', (int) $drawer->company_id)
+                        ->where('type', 'cash')
+                        ->where('status', 'active')
+                        ->whereRaw('UPPER(currency_code) = ?', [$shiftCurrency])
+                        ->orderBy('id')
+                        ->first();
+
+                    if ($account === null) {
+                        $baseCode = CashAccount::query()->where('company_id', (int) $drawer->company_id)->where('code', 'TR-MAIN')->exists()
+                            ? 'CASH-MAIN-'.$drawer->company_id
+                            : 'TR-MAIN';
+                        $code = $baseCode;
+                        $suffix = 1;
+                        while (CashAccount::query()->where('company_id', (int) $drawer->company_id)->where('code', $code)->exists()) {
+                            $suffix++;
+                            $code = $baseCode.'-'.$suffix;
+                        }
+
+                        $account = CashAccount::query()->create([
+                            'company_id' => (int) $drawer->company_id,
+                            'code' => $code,
+                            'name_ar' => 'الخزنة الرئيسية',
+                            'name_en' => 'Main Cash Treasury',
+                            'type' => 'cash',
+                            'currency_code' => $shiftCurrency,
+                            'status' => 'active',
+                        ]);
+
+                        app(RecordAuditEvent::class)->execute(
+                            category: 'cash_control',
+                            event: 'cash_account_created',
+                            source: $account,
+                            after: $account->only(['company_id', 'code', 'name_ar', 'type', 'currency_code', 'status']),
+                            branchId: (int) $drawer->branch_id,
+                            storeId: (int) $drawer->store_id,
+                            metadata: ['actor_id' => $user->id],
+                        );
+                    }
+                } else {
+                    throw new InvalidArgumentException(__('Select a valid cash treasury account first.'));
+                }
+
+                $before = ['treasury_cash_account_id' => $drawer->treasury_cash_account_id, 'lock_version' => (int) $drawer->lock_version];
+                $drawer->update([
+                    'treasury_cash_account_id' => $account->id,
+                    'lock_version' => ((int) $drawer->lock_version) + 1,
+                ]);
+
+                app(RecordAuditEvent::class)->execute(
+                    category: 'master_data',
+                    event: 'update_cash_drawer',
+                    source: $drawer,
+                    before: $before,
+                    after: ['treasury_cash_account_id' => $account->id, 'lock_version' => (int) $drawer->lock_version],
+                    branchId: (int) $drawer->branch_id,
+                    storeId: (int) $drawer->store_id,
+                    metadata: ['actor_id' => $user->id],
+                );
+            });
+        } catch (InvalidArgumentException $e) {
+            return back()->with('error', UserSafeError::message($e));
+        }
+
+        $ar = str_starts_with(app()->getLocale(), 'ar');
+
+        return redirect()->route('pos.shift')->with(
+            'success',
+            $ar ? 'تم ربط درج النقدية بحساب الخزينة بنجاح — يمكنك إغلاق الوردية الآن.' : __('Cash drawer linked to treasury account. You can now close the shift.'),
+        );
+    })->name('pos.shift.link-treasury');
 
     Route::post('pos/shift/{shift}/blind-close', function (Request $request, PosShift $shift, SubmitBlindShiftCloseAction $action) {
         /** @var User $user */

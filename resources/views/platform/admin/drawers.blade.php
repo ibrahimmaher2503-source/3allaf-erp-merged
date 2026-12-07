@@ -338,9 +338,16 @@ new #[Title('Cash Drawer Masters')] class extends Component
             ->assignableToCashDrawer($selectedBranchId, $selectedStoreId > 0 ? $selectedStoreId : null)
             ->orderBy('name')
             ->get();
+        $companyCurrency = $selectedBranch === null ? '' : strtoupper(trim((string) \App\Modules\Platform\Models\Company::query()->whereKey($selectedBranch->company_id)->value('currency_code')));
         $treasuryAccounts = $selectedBranch === null
             ? collect()
-            : CashAccount::query()->where('company_id', $selectedBranch->company_id)->where('type', 'cash')->where('status', 'active')->orderBy('name_en')->get();
+            : CashAccount::query()
+                ->where('company_id', $selectedBranch->company_id)
+                ->where('type', 'cash')
+                ->where('status', 'active')
+                ->when(preg_match('/^[A-Z]{3}$/', $companyCurrency) === 1 && $companyCurrency !== 'TBD', fn ($q) => $q->whereRaw('UPPER(currency_code) = ?', [$companyCurrency]))
+                ->orderBy('name_en')
+                ->get();
     @endphp
 
     <!-- Cash Drawers Data Table -->

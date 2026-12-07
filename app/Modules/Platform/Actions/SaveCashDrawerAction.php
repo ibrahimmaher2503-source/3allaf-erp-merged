@@ -195,14 +195,18 @@ class SaveCashDrawerAction
             return null;
         }
 
-        $valid = CashAccount::query()->whereKey($id)
+        $query = CashAccount::query()->whereKey($id)
             ->where('company_id', $companyId)
             ->where('type', 'cash')
-            ->where('status', 'active')
-            ->exists();
+            ->where('status', 'active');
 
-        if (! $valid) {
-            throw new InvalidArgumentException(__('The treasury account must be an active cash account for the drawer company.'));
+        $companyCurrency = strtoupper(trim((string) DB::table('companies')->where('id', $companyId)->value('currency_code')));
+        if (preg_match('/^[A-Z]{3}$/', $companyCurrency) === 1 && $companyCurrency !== 'TBD') {
+            $query->whereRaw('UPPER(currency_code) = ?', [$companyCurrency]);
+        }
+
+        if (! $query->exists()) {
+            throw new InvalidArgumentException(__('Shift closing requires an active treasury cash account for the same company and currency.'));
         }
 
         return $id;
