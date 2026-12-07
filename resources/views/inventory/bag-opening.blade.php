@@ -33,7 +33,14 @@
             </div>
         @endif
         @if($errors->any() || $previewError)
-            <p role="alert" class="rounded-xl bg-rose-50 p-3 text-rose-800">{{ $errors->first() ?: $previewError }}</p>
+            <div role="alert" class="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-rose-50 p-3 text-rose-800 dark:bg-rose-950/40 dark:text-rose-200">
+                <span>{{ $errors->first() ?: $previewError }}</span>
+                @if(! $settings && $store && $bag && $rule === null)
+                    @can('products_categories_brands.edit')
+                        <flux:button :href="route('inventory.bag-opening', ['settings' => 1, 'store_id' => $store->id, 'bag_product_id' => $bag->id])" size="sm" variant="primary" wire:navigate>{{ $tr('إعداد ربط هذه الشكارة الآن', 'Configure rule for this bag now') }}</flux:button>
+                    @endcan
+                @endif
+            </div>
         @endif
 
         @if(! $store)
@@ -95,6 +102,69 @@
                     <flux:button type="submit" variant="primary">{{ __('Confirm and post bag opening') }}</flux:button>
                 </form>
             </section>
+        @endif
+
+        @if($store)
+            @if(! $settings)
+                @if($configuredRules->isEmpty())
+                    <section class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200">
+                        <div>
+                            <div class="font-semibold">{{ $tr('لم يتم ربط أي شكارة بصنف فك بالكيلو بعد', 'No bag-to-kilogram conversion rules are configured yet') }}</div>
+                            <div class="mt-0.5 text-xs">{{ $tr('ابحث عن الشكارة أعلاه أو افتح إعداد ربط الشكاير لتحديد عدد الكيلوجرامات لكل شكارة قبل الفتح.', 'Search for a bag above or open Bag opening rules to define how many kilograms each bag yields before opening.') }}</div>
+                        </div>
+                        @can('products_categories_brands.edit')
+                            <flux:button :href="route('inventory.bag-opening', ['settings' => 1, 'store_id' => $store->id])" size="sm" variant="primary" wire:navigate>{{ __('Bag opening rules') }}</flux:button>
+                        @endcan
+                    </section>
+                @else
+                    <section class="space-y-3 rounded-xl border border-zinc-200 p-4 dark:border-zinc-700">
+                        <flux:heading>{{ $tr('الشكاير المربوطة الجاهزة للفتح', 'Configured bags ready to open') }} ({{ $configuredRules->count() }})</flux:heading>
+                        <div class="divide-y divide-zinc-200 dark:divide-zinc-700">
+                            @foreach($configuredRules as $configuredRule)
+                                @php($ruleBag = $configuredRule->bagProduct)
+                                @php($ruleLoose = $configuredRule->looseProduct)
+                                @continue(! $ruleBag || ! $ruleLoose)
+                                @php($ruleStock = $quantity($ruleBagBalances->get($configuredRule->bag_product_id) ?? '0'))
+                                <div class="flex flex-wrap items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
+                                    <div class="text-sm">
+                                        <div class="font-semibold">{{ $name($ruleBag) }} <span class="font-mono text-xs text-zinc-500" dir="ltr">· {{ $ruleBag->item_code }}</span></div>
+                                        <div class="mt-0.5 text-xs text-zinc-600 dark:text-zinc-300">
+                                            1 → <span class="font-mono font-semibold" dir="ltr">{{ $quantity($configuredRule->kilograms_per_bag) }}</span> {{ __('kg') }} ({{ $name($ruleLoose) }})
+                                            · {{ $tr('الرصيد:', 'Stock:') }} <span class="font-mono font-semibold" dir="ltr">{{ $ruleStock }}</span>
+                                        </div>
+                                    </div>
+                                    <flux:button :href="route('inventory.bag-opening', ['bag_product_id' => $configuredRule->bag_product_id, 'bag_count' => 1])" size="sm" variant="subtle" wire:navigate>{{ $tr('معاينة / فتح', 'Preview / Open') }}</flux:button>
+                                </div>
+                            @endforeach
+                        </div>
+                    </section>
+                @endif
+            @elseif($configuredRules->isNotEmpty())
+                <section class="space-y-3 rounded-xl border border-zinc-200 p-4 dark:border-zinc-700">
+                    <flux:heading>{{ $tr('قواعد ربط الشكاير الحالية', 'Existing bag opening rules') }} ({{ $configuredRules->count() }})</flux:heading>
+                    <div class="divide-y divide-zinc-200 dark:divide-zinc-700">
+                        @foreach($configuredRules as $configuredRule)
+                            @php($ruleBag = $configuredRule->bagProduct)
+                            @php($ruleLoose = $configuredRule->looseProduct)
+                            @continue(! $ruleBag || ! $ruleLoose)
+                            <div class="flex flex-wrap items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
+                                <div class="text-sm">
+                                    <div class="font-semibold">{{ $name($ruleBag) }} <span class="font-mono text-xs text-zinc-500" dir="ltr">· {{ $ruleBag->item_code }}</span></div>
+                                    <div class="mt-0.5 text-xs text-zinc-600 dark:text-zinc-300">
+                                        1 → <span class="font-mono font-semibold" dir="ltr">{{ $quantity($configuredRule->kilograms_per_bag) }}</span> {{ __('kg') }} ({{ $name($ruleLoose) }})
+                                    </div>
+                                </div>
+                                <div class="flex flex-wrap gap-2">
+                                    <flux:button :href="route('inventory.bag-opening', ['settings' => 1, 'store_id' => $store->id, 'bag_product_id' => $configuredRule->bag_product_id])" size="sm" variant="subtle" wire:navigate>{{ __('Edit') }}</flux:button>
+                                    @if(auth()->user()->can('inventory_stock_card.open_bag'))
+                                        <flux:button :href="route('inventory.bag-opening', ['bag_product_id' => $configuredRule->bag_product_id, 'bag_count' => 1])" size="sm" variant="primary" wire:navigate>{{ __('Open a bag') }}</flux:button>
+                                    @endif
+                                </div>
+                            </div>
+                        @endforeach
+                    </div>
+                </section>
+            @endif
         @endif
     </main>
 </x-layouts.app>

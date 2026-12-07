@@ -98,24 +98,72 @@ final class TransactionProductSearchController extends Controller
         $escaped = addcslashes($term, '\\%_');
         $prefix = $escaped.'%';
         $contained = '%'.$escaped.'%';
-        $productsQuery = $bagStore === null
-            ? Product::query()->when(! $catalogLookup, fn ($query) => $query->sellable())->availableToCompany((int) $company->id)
-            : BagOpeningRule::eligibleProducts($bagStore, atStore: $bagOpeningLookup);
-        $productsQuery->when($bagOpeningLookup, fn ($query) => $query->whereIn('products.id', BagOpeningRule::query()->where('company_id', $company->id)->select('bag_product_id')))
-            ->with([
-                'barcodes' => fn ($query) => $query->active()->orderByDesc('is_primary'),
-                'productSuppliers' => fn ($query) => $query->where('supplier_id', $supplierId),
-            ])
-            ->when($supplierOnly, fn ($query) => $query->whereHas('productSuppliers', fn ($relations) => $relations->where('supplier_id', $supplierId)))
-            ->when($sourceInvoice !== null, fn ($query) => $query->whereIn('products.id', PurchaseInvoiceLine::query()->where('purchase_invoice_id', $sourceInvoice->id)->select('product_id')))
-            ->where(function ($query) use ($term, $prefix, $contained, $supplierId): void {
-                $query->where('item_code', $term)->orWhere('model_number', $term)
-                    ->orWhere('item_code', 'like', $prefix)->orWhere('model_number', 'like', $prefix)
-                    ->orWhereHas('barcodes', fn ($barcodes) => $barcodes->active()->where(fn ($barcode) => $barcode->where('barcode', 'like', $prefix)->orWhere('barcode', 'like', $contained)))
-                    ->orWhere('name_ar', 'like', $contained)->orWhere('name_en', 'like', $contained)
-                    ->orWhere('item_code', 'like', $contained)->orWhere('model_number', 'like', $contained)
-                    ->when($supplierId > 0, fn ($query) => $query->orWhereHas('productSuppliers', fn ($relations) => $relations->where('supplier_id', $supplierId)->where('supplier_item_code', 'like', $contained)));
-            });
+        $normalizedTerm = $this->normalizeArabicTerm($term);
+        $normalizedContained = '%'.addcslashes($normalizedTerm, '\\%_').'%';
+        $normalizedSql = $this->normalizedNameArExpression();
+        $normalizedTokens = $normalizedTerm === ''
+            ? []
+            : array_slice(array_values(array_filter(explode(' ', $normalizedTerm), static fn (string $token): bool => $token !== '')), 0, 6);
+        $rawTokens = array_slice(array_values(array_filter(preg_split('/\s+/u', trim($term)) ?: [], static fn (string $token): bool => $token !== '')), 0, 6);
+
+        $applySearch = function ($query) use ($term, $prefix, $contained, $supplierId, $normalizedTerm, $normalizedContained, $normalizedSql, $normalizedTokens, $rawTokens): void {
+            $query->where('item_code', $term)->orWhere('model_number', $term)
+                ->orWhere('item_code', 'like', $prefix)->orWhere('model_number', 'like', $prefix)
+                ->orWhereHas('barcodes', fn ($barcodes) => $barcodes->active()->where(fn ($barcode) => $barcode->where('barcode', 'like', $prefix)->orWhere('barcode', 'like', $contained)))
+                ->orWhere('name_ar', 'like', $contained)->orWhere('name_en', 'like', $contained)
+                ->when($normalizedTerm !== '', fn ($q) => $q->orWhereRaw($normalizedSql.' LIKE ?', [$normalizedContained]))
+                ->when(count($normalizedTokens) > 1, function ($q) use ($normalizedSql, $normalizedTokens): void {
+                    $q->orWhere(function ($allTokens) use ($normalizedSql, $normalizedTokens): void {
+                        foreach ($normalizedTokens as $token) {
+                            $allTokens->whereRaw($normalizedSql.' LIKE ?', ['%'.addcslashes($token, '\\%_').'%']);
+                        }
+                    });
+                })
+                ->when(count($rawTokens) > 1, function ($q) use ($rawTokens): void {
+                    $q->orWhere(function ($allTokens) use ($rawTokens): void {
+                        foreach ($rawTokens as $token) {
+                            $allTokens->where('name_en', 'like', '%'.addcslashes($token, '\\%_').'%');
+                        }
+                    });
+                })
+                ->orWhere('item_code', 'like', $contained)->orWhere('model_number', 'like', $contained)
+                ->when($supplierId > 0, fn ($q) => $q->orWhereHas('productSuppliers', fn ($relations) => $relations->where('supplier_id', $supplierId)->where('supplier_item_code', 'like', $contained)));
+        };
+
+        $prepareQuery = function ($baseQuery) use ($supplierId, $supplierOnly, $sourceInvoice, $applySearch) {
+            return $baseQuery
+                ->with([
+                    'barcodes' => fn ($query) => $query->active()->orderByDesc('is_primary'),
+                    'productSuppliers' => fn ($query) => $query->where('supplier_id', $supplierId),
+                ])
+                ->when($supplierOnly, fn ($query) => $query->whereHas('productSuppliers', fn ($relations) => $relations->where('supplier_id', $supplierId)))
+                ->when($sourceInvoice !== null, fn ($query) => $query->whereIn('products.id', PurchaseInvoiceLine::query()->where('purchase_invoice_id', $sourceInvoice->id)->select('product_id')))
+                ->where($applySearch);
+        };
+
+        if ($bagStore === null) {
+            $productsQuery = $prepareQuery(
+                Product::query()->when(! $catalogLookup, fn ($query) => $query->sellable())->availableToCompany((int) $company->id)
+            );
+        } elseif ($bagOpeningLookup) {
+            $configuredQuery = $prepareQuery(
+                BagOpeningRule::eligibleProducts($bagStore, atStore: true)
+                    ->whereIn('products.id', BagOpeningRule::query()->where('company_id', $company->id)->select('bag_product_id'))
+            );
+            if ((clone $configuredQuery)->exists()) {
+                $productsQuery = $configuredQuery;
+            } else {
+                $eligibleBagUnitQuery = $prepareQuery(
+                    BagOpeningRule::eligibleProducts($bagStore, atStore: true)
+                        ->whereHas('baseProductUnit.unit', fn ($unit) => $unit->where('status', 'active')->whereIn('code', ['BAG', 'PIECE']))
+                );
+                $productsQuery = (clone $eligibleBagUnitQuery)->exists()
+                    ? $eligibleBagUnitQuery
+                    : $prepareQuery(BagOpeningRule::eligibleProducts($bagStore, atStore: true));
+            }
+        } else {
+            $productsQuery = $prepareQuery(BagOpeningRule::eligibleProducts($bagStore, atStore: false));
+        }
 
         $exactProductIds = (clone $productsQuery)
             ->where(function ($query) use ($term, $supplierId): void {
@@ -171,5 +219,26 @@ final class TransactionProductSearchController extends Controller
                 'exact_unique' => $uniqueExactProductId === $product->id,
             ];
         })->values(), 'meta' => ['supplier_products_empty' => $supplierProductsEmpty]]);
+    }
+
+    private function normalizeArabicTerm(string $value): string
+    {
+        $normalized = strtr($value, [
+            '٠' => '0', '١' => '1', '٢' => '2', '٣' => '3', '٤' => '4',
+            '٥' => '5', '٦' => '6', '٧' => '7', '٨' => '8', '٩' => '9',
+            '۰' => '0', '۱' => '1', '۲' => '2', '۳' => '3', '۴' => '4',
+            '۵' => '5', '۶' => '6', '۷' => '7', '۸' => '8', '۹' => '9',
+            'أ' => 'ا', 'إ' => 'ا', 'آ' => 'ا',
+            'ى' => 'ي', 'ة' => 'ه', 'ؤ' => 'و', 'ئ' => 'ي',
+        ]);
+        $normalized = preg_replace('/[\x{064B}-\x{065F}\x{0670}\x{0640}]/u', '', $normalized) ?? $normalized;
+        $normalized = preg_replace('/\s+/u', ' ', $normalized) ?? $normalized;
+
+        return trim($normalized);
+    }
+
+    private function normalizedNameArExpression(): string
+    {
+        return "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(products.name_ar, 'أ', 'ا'), 'إ', 'ا'), 'آ', 'ا'), 'ى', 'ي'), 'ة', 'ه'), 'ؤ', 'و'), 'ئ', 'ي')";
     }
 }

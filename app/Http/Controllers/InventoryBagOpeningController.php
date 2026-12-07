@@ -86,7 +86,32 @@ final class InventoryBagOpeningController extends Controller
             }
         }
 
-        return view('inventory.bag-opening', compact('settings', 'store', 'bag', 'bagCount', 'rule', 'preview', 'previewError'));
+        $configuredRules = $store
+            ? BagOpeningRule::query()
+                ->with(['bagProduct', 'looseProduct'])
+                ->where('company_id', $store->company_id)
+                ->orderByDesc('id')
+                ->limit(50)
+                ->get()
+            : collect();
+        $ruleBagBalances = ($store && $configuredRules->isNotEmpty())
+            ? StockBalance::query()
+                ->where('store_id', $store->id)
+                ->whereIn('product_id', $configuredRules->pluck('bag_product_id')->all())
+                ->pluck('on_hand', 'product_id')
+            : collect();
+
+        return view('inventory.bag-opening', compact(
+            'settings',
+            'store',
+            'bag',
+            'bagCount',
+            'rule',
+            'preview',
+            'previewError',
+            'configuredRules',
+            'ruleBagBalances',
+        ));
     }
 
     public function saveRule(Request $request, AssertInventoryStoreScope $scope, RecordAuditEvent $audit): RedirectResponse
