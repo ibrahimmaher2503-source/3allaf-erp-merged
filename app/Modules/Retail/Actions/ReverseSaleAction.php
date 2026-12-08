@@ -5,12 +5,15 @@ declare(strict_types=1);
 namespace App\Modules\Retail\Actions;
 
 use App\Models\User;
+use App\Modules\Customer\Models\CustomerReceipt;
 use App\Modules\Inventory\Actions\PostInventoryMovement;
 use App\Modules\Inventory\Models\StockMovement;
 use App\Modules\Platform\Actions\ExecuteCorrection;
 use App\Modules\Platform\Actions\RecordAuditEvent;
 use App\Modules\Platform\Data\CorrectionReferenceData;
 use App\Modules\Platform\Enums\CorrectionType;
+use App\Modules\Retail\Enums\ShiftState;
+use App\Modules\Retail\Models\CashMovement;
 use App\Modules\Retail\Models\PosShift;
 use App\Modules\Retail\Models\Sale;
 use App\Modules\Retail\Support\SaleCorrectionGuard;
@@ -63,6 +66,81 @@ final class ReverseSaleAction
 
             if (($closedBlocker = SaleCorrectionGuard::closedShiftPaidBlocker($sale, $shift)) !== null) {
                 throw new InvalidArgumentException($closedBlocker);
+            }
+
+            // Reverse any POS change-kept-as-debt-payment receipt and its shift cash-in movement
+            // so the customer's prior debt, older invoice balances, and drawer cash all restore cleanly.
+            $changeDebtReceipt = CustomerReceipt::query()
+                ->where('idempotency_key', 'POS-CHANGE-DEBT:'.$sale->id)
+                ->where('status', 'approved')
+                ->lockForUpdate()
+                ->first();
+            $changeDebtCashIn = CashMovement::query()
+                ->where('idempotency_key', 'POS-CHANGE-DEBT-CASH:'.$sale->id)
+                ->lockForUpdate()
+                ->first();
+            $changeDebtCashReversalId = null;
+
+            if ($changeDebtReceipt !== null) {
+                if ($changeDebtCashIn !== null && ($shift === null || $shift->status !== ShiftState::Open)) {
+                    throw new InvalidArgumentException(
+                        str_starts_with(app()->getLocale(), 'ar')
+                            ? 'لا يمكن عكس سداد المديونية المرتبط بباقي الفاتورة بعد إغلاق الوردية.'
+                            : __('Cannot reverse the shift cash movement for change kept as debt payment after the shift is closed.'),
+                    );
+                }
+
+                $receiptBefore = ['status' => $changeDebtReceipt->status];
+                $changeDebtReceipt->markReversed();
+
+                app(RecordAuditEvent::class)->execute(
+                    category: 'customer_value',
+                    event: 'pos_change_debt_payment_reversed',
+                    source: $changeDebtReceipt,
+                    before: $receiptBefore,
+                    after: ['status' => 'reversed'],
+                    branchId: (int) $sale->branch_id,
+                    storeId: (int) $sale->store_id,
+                    reasonText: $reason,
+                    metadata: [
+                        'sale_id' => $sale->id,
+                        'customer_id' => $changeDebtReceipt->customer_id,
+                        'amount' => (string) $changeDebtReceipt->amount,
+                    ],
+                );
+            }
+
+            if ($changeDebtCashIn !== null) {
+                $reversalKey = 'POS-CHANGE-DEBT-CASH-REVERSAL:'.$sale->id;
+                $existingCashReversal = CashMovement::query()->where('idempotency_key', $reversalKey)->first();
+                if ($existingCashReversal === null) {
+                    if ($shift === null || $shift->status !== ShiftState::Open) {
+                        throw new InvalidArgumentException(
+                            str_starts_with(app()->getLocale(), 'ar')
+                                ? 'لا يمكن عكس حركة نقدية باقي الفاتورة بعد إغلاق الوردية.'
+                                : __('Cannot reverse the shift cash movement after the shift is closed.'),
+                        );
+                    }
+
+                    $negativeAmount = bcsub('0', (string) $changeDebtCashIn->amount, 2);
+                    $cashReversal = CashMovement::query()->create([
+                        'shift_id' => $shift->getKey(),
+                        'cash_drawer_id' => $shift->getAttribute('cash_drawer_id'),
+                        'branch_id' => $shift->getAttribute('branch_id'),
+                        'store_id' => $shift->getAttribute('store_id'),
+                        'movement_type' => CashMovement::TYPE_CASH_OUT,
+                        'amount' => $negativeAmount,
+                        'reason' => __('Reversal of customer debt paid from change of sale :number', ['number' => $sale->document_number]),
+                        'reference' => 'sale-reversal:'.$sale->document_number,
+                        'idempotency_key' => $reversalKey,
+                        'created_by' => $actor->id,
+                        'approved_by' => $actor->id,
+                        'approved_at' => now(),
+                    ]);
+                    $changeDebtCashReversalId = $cashReversal->id;
+                } else {
+                    $changeDebtCashReversalId = $existingCashReversal->id;
+                }
             }
 
             $saleMovements = StockMovement::query()
@@ -153,6 +231,10 @@ final class ReverseSaleAction
                     'customer_id' => $sale->customer_id,
                     'payable_total' => (string) $sale->payable_total,
                     'paid_total' => (string) $sale->paid_total,
+                    'change_debt_receipt_reversed' => $changeDebtReceipt !== null,
+                    'change_debt_receipt_id' => $changeDebtReceipt?->id,
+                    'change_debt_amount' => $changeDebtReceipt !== null ? (string) $changeDebtReceipt->amount : null,
+                    'change_debt_cash_reversal_id' => $changeDebtCashReversalId,
                     'correction_request_id' => $requestId,
                 ],
             );

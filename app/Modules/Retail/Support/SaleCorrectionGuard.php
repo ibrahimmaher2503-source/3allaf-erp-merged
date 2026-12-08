@@ -6,6 +6,7 @@ namespace App\Modules\Retail\Support;
 
 use App\Models\User;
 use App\Modules\Customer\Models\CustomerAccountAdjustment;
+use App\Modules\Customer\Models\CustomerReceipt;
 use App\Modules\Customer\Models\CustomerReceiptAllocation;
 use App\Modules\Customer\Models\LoyaltyLedger;
 use App\Modules\Customer\Models\ProductWalletLedger;
@@ -82,6 +83,22 @@ final class SaleCorrectionGuard
         }
 
         return null;
+    }
+
+    public static function changeDebtReassignBlocker(Sale $sale): ?string
+    {
+        $hasActiveChangeDebt = CustomerReceipt::query()
+            ->where('idempotency_key', 'POS-CHANGE-DEBT:'.$sale->id)
+            ->where('status', 'approved')
+            ->exists();
+
+        if (! $hasActiveChangeDebt) {
+            return null;
+        }
+
+        return str_starts_with(app()->getLocale(), 'ar')
+            ? 'لا يمكن تغيير العميل مباشرة لأن باقي هذه الفاتورة تم ترحيله لسداد مديونية العميل القديم؛ استخدم «إلغاء وعكس الفاتورة» أو «تعديل الفاتورة في POS» لإرجاع المديونية أولاً.'
+            : __('Cannot reassign customer because this sale kept cash change as payment of the old customer debt. Reverse or reopen the sale in POS instead.');
     }
 
     public static function closedShiftPaidBlocker(Sale $sale, ?PosShift $shift): ?string

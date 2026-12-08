@@ -130,6 +130,9 @@ final class CollectPosChangeAsDebtPaymentAction
     /** Amount of this sale's change that was kept as debt payment (0 when none). */
     public function keptFor(Sale $sale): string
     {
-        return (string) (CustomerReceipt::query()->where('idempotency_key', $this->receiptIdempotencyKey($sale))->value('amount') ?? '0');
+        return (string) (CustomerReceipt::query()
+            ->where('idempotency_key', $this->receiptIdempotencyKey($sale))
+            ->where('status', 'approved')
+            ->value('amount') ?? '0');
     }
 }

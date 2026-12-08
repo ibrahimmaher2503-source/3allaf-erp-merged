@@ -121,7 +121,7 @@
                     <div class="space-y-3 rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
                         <flux:heading size="md">{{ $tr('تغيير العميل على الفاتورة', 'Reassign customer') }}</flux:heading>
                         @if (! ($saleCorrectionContext['can_reassign'] ?? false))
-                            <flux:callout variant="warning" icon="exclamation-triangle">{{ $saleCorrectionContext['linked_blocker'] }}</flux:callout>
+                            <flux:callout variant="warning" icon="exclamation-triangle">{{ $saleCorrectionContext['reassign_blocker'] ?? $saleCorrectionContext['linked_blocker'] }}</flux:callout>
                         @else
                             <form method="POST" action="{{ route('sales.reassign-customer', $sale) }}" class="space-y-3">
                                 @csrf
@@ -149,9 +149,29 @@
                         @endif
                     </div>
 
+                    {{-- Reverse & reopen in POS (full edit: items, quantities, units, prices, discounts, customer) --}}
+                    <div class="space-y-3 rounded-xl border border-cyan-200 bg-white p-4 dark:border-cyan-900/60 dark:bg-zinc-900">
+                        <flux:heading size="md">{{ $tr('تعديل كامل الفاتورة في الـ POS (أصناف / كميات / أسعار / عميل)', 'Edit full invoice in POS (items / qty / prices / customer)') }}</flux:heading>
+                        @if (! ($saleCorrectionContext['can_reopen_pos'] ?? false))
+                            <flux:callout variant="warning" icon="exclamation-triangle">
+                                {{ $saleCorrectionContext['linked_blocker'] ?: ($saleCorrectionContext['closed_shift_blocker'] ?: $saleCorrectionContext['reopen_pos_blocker']) }}
+                            </flux:callout>
+                        @else
+                            <p class="text-xs text-zinc-600 dark:text-zinc-300">
+                                {{ $tr('يعكس الفاتورة القديمة بالكامل (يرجّع المخزون وكاش الوردية وأي سداد مديونية من الباقي) وينقل كل أصنافها وعميلها فورًا إلى سلة جديدة في الـ POS لتعديل أي صنف أو كمية أو سعر وإعادة الاعتماد بكل التحققات المحاسبية والمخزنية.', 'Reverses this sale (restoring stock, drawer cash, and any change-to-debt payment) and opens all its items and customer in a new POS cart for validated editing.') }}
+                            </p>
+                            <form method="POST" action="{{ route('sales.reopen-pos', $sale) }}" class="space-y-3" onsubmit="return confirm('{{ $tr('سيتم عكس هذه الفاتورة وفتح أصنافها في شاشة الـ POS للتعديل. هل تريد المتابعة؟', 'This will reverse the current sale and open its items in POS for editing. Continue?') }}');">
+                                @csrf
+                                <input type="hidden" name="lock_version" value="{{ $sale->lock_version }}">
+                                <flux:input name="reason" :label="$tr('سبب تعديل الفاتورة (إلزامي)', 'Edit reason (required)')" :value="old('reason')" minlength="3" maxlength="500" required />
+                                <flux:button type="submit" variant="primary" icon="pencil-square">{{ $tr('عكس وإعادة فتح للتعديل في POS', 'Reverse & reopen in POS') }}</flux:button>
+                            </form>
+                        @endif
+                    </div>
+
                     {{-- Reverse / cancel sale --}}
-                    <div class="space-y-3 rounded-xl border border-rose-200 bg-white p-4 dark:border-rose-900/60 dark:bg-zinc-900">
-                        <flux:heading size="md">{{ $tr('إلغاء / عكس الفاتورة بالكامل', 'Reverse / cancel entire sale') }}</flux:heading>
+                    <div class="space-y-3 rounded-xl border border-rose-200 bg-white p-4 dark:border-rose-900/60 dark:bg-zinc-900 lg:col-span-2">
+                        <flux:heading size="md">{{ $tr('إلغاء / عكس الفاتورة بالكامل (بدون إعادة فتح)', 'Reverse / cancel entire sale') }}</flux:heading>
                         @if (! ($saleCorrectionContext['can_reverse'] ?? false))
                             <flux:callout variant="warning" icon="exclamation-triangle">
                                 {{ $saleCorrectionContext['linked_blocker'] ?: $saleCorrectionContext['closed_shift_blocker'] }}
@@ -161,7 +181,7 @@
                             @endif
                         @else
                             <p class="text-xs text-zinc-600 dark:text-zinc-300">
-                                {{ $tr('سيؤدي الإلغاء إلى إرجاع كميات الأصناف إلى المخزن، وتصفير مديونية الفاتورة على العميل، ووسم الفاتورة كـ«ملغاة / معكوسة».', 'Reversing returns all sold quantities to stock, removes invoice debt from the customer account, and marks this sale as reversed.') }}
+                                {{ $tr('سيؤدي الإلغاء إلى إرجاع كميات الأصناف إلى المخزن، وتصفير مديونية الفاتورة على العميل، وإرجاع أي مديونية سُدّدت من باقي الفاتورة، ووسم الفاتورة كـ«ملغاة / معكوسة».', 'Reversing returns all sold quantities to stock, removes invoice debt from the customer account, restores any prior debt paid from cash change, and marks this sale as reversed.') }}
                             </p>
                             <form method="POST" action="{{ route('sales.reverse', $sale) }}" class="space-y-3" onsubmit="return confirm('{{ $tr('هل أنت متأكد من إلغاء وعكس هذه الفاتورة بالكامل وإرجاع مخزونها؟', 'Are you sure you want to reverse this sale and restore stock?') }}');">
                                 @csrf

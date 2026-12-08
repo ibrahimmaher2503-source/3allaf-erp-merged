@@ -56,6 +56,10 @@ final class ReassignSaleCustomerAction
                 throw new InvalidArgumentException($blocker);
             }
 
+            if (($changeDebtBlocker = SaleCorrectionGuard::changeDebtReassignBlocker($sale)) !== null) {
+                throw new InvalidArgumentException($changeDebtBlocker);
+            }
+
             $newCustomer = $newCustomerId !== null
                 ? Customer::query()->visibleTo($actor)->where('status', 'active')->find($newCustomerId)
                 : null;

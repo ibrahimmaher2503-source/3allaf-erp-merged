@@ -42,6 +42,7 @@ use App\Modules\Retail\Actions\ReassignSaleCustomerAction;
 use App\Modules\Retail\Actions\RecordCashMovementAction;
 use App\Modules\Retail\Actions\ResolveOfflineConflictAction;
 use App\Modules\Retail\Actions\RetailSaleAction;
+use App\Modules\Retail\Actions\ReverseAndReopenSaleInPosAction;
 use App\Modules\Retail\Actions\ReverseSaleAction;
 use App\Modules\Retail\Actions\SavePosFinancialSettingAction;
 use App\Modules\Retail\Actions\SaveSalesInvoiceDraftAction;
@@ -2037,29 +2038,58 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         $canManageSaleCorrection = SaleCorrectionGuard::canManage($user);
         $saleCorrectionContext = [
             'linked_blocker' => null,
+            'reassign_blocker' => null,
             'closed_shift_blocker' => null,
             'has_outstanding' => false,
             'can_reassign' => false,
             'can_reverse' => false,
+            'can_reopen_pos' => false,
+            'reopen_pos_blocker' => null,
         ];
         $eligibleCustomers = collect();
 
         if ($canManageSaleCorrection && $sale->status === 'approved') {
             $linkedBlocker = SaleCorrectionGuard::linkedActivityBlocker($sale);
+            $changeDebtReassignBlocker = $linkedBlocker === null
+                ? SaleCorrectionGuard::changeDebtReassignBlocker($sale)
+                : null;
             $closedShiftBlocker = $linkedBlocker === null
                 ? SaleCorrectionGuard::closedShiftPaidBlocker($sale, $sale->shift)
                 : null;
             $hasOutstanding = bccomp(app(CustomerBalance::class)->outstandingForSale($sale), '0', 4) > 0;
+            $canReverse = $linkedBlocker === null && $closedShiftBlocker === null;
+            $posContext = $canReverse && $user->can('pos_sales.create')
+                ? app(\App\Modules\Retail\Support\PosContextResolver::class)->resolve($user)
+                : null;
+            $reopenPosBlocker = null;
+            if ($canReverse) {
+                if (! $user->can('pos_sales.create')) {
+                    $reopenPosBlocker = str_starts_with(app()->getLocale(), 'ar')
+                        ? 'يتطلب إعادة الفتح في الـ POS صلاحية إنشاء مبيعات نقطة البيع.'
+                        : __('POS sale creation permission is required to reopen in POS.');
+                } elseif ($posContext === null || ! $posContext->isReady() || $posContext->store === null) {
+                    $reopenPosBlocker = str_starts_with(app()->getLocale(), 'ar')
+                        ? 'افتح وردية POS نشطة أولاً لتتمكن من إعادة فتح الفاتورة وتعديل أصنافها في نقطة البيع.'
+                        : ($posContext?->disabledReason ?? __('Open an active POS shift first to reopen this sale for editing.'));
+                } elseif ((int) $posContext->store->id !== (int) $sale->store_id) {
+                    $reopenPosBlocker = str_starts_with(app()->getLocale(), 'ar')
+                        ? 'الوردية المفتوحة حاليًا تابعة لمتجر بيع مختلف عن متجر الفاتورة.'
+                        : __('Your active POS shift belongs to a different selling store.');
+                }
+            }
 
             $saleCorrectionContext = [
                 'linked_blocker' => $linkedBlocker,
+                'reassign_blocker' => $linkedBlocker ?: $changeDebtReassignBlocker,
                 'closed_shift_blocker' => $closedShiftBlocker,
                 'has_outstanding' => $hasOutstanding,
-                'can_reassign' => $linkedBlocker === null,
-                'can_reverse' => $linkedBlocker === null && $closedShiftBlocker === null,
+                'can_reassign' => $linkedBlocker === null && $changeDebtReassignBlocker === null,
+                'can_reverse' => $canReverse,
+                'can_reopen_pos' => $canReverse && $reopenPosBlocker === null,
+                'reopen_pos_blocker' => $reopenPosBlocker,
             ];
 
-            if ($linkedBlocker === null) {
+            if ($linkedBlocker === null && $changeDebtReassignBlocker === null) {
                 $eligibleCustomers = Customer::query()
                     ->visibleTo($user)
                     ->where('status', 'active')
@@ -2107,6 +2137,46 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
                 : __('Sale reversed, stock restored, and customer balance updated.'),
         );
     })->name('sales.reverse');
+
+    Route::post('sales/{sale}/reopen-pos', function (Request $request, Sale $sale, ReverseAndReopenSaleInPosAction $action) {
+        /** @var User $user */
+        $user = $request->user();
+        SaleCorrectionGuard::authorize($user);
+
+        $validated = $request->validate([
+            'reason' => ['required', 'string', 'min:3', 'max:500'],
+            'lock_version' => ['nullable', 'integer'],
+        ]);
+
+        try {
+            $result = $action->execute(
+                $request,
+                $user,
+                (int) $sale->id,
+                (string) $validated['reason'],
+                isset($validated['lock_version']) ? (int) $validated['lock_version'] : null,
+            );
+        } catch (\InvalidArgumentException|ValidationException $exception) {
+            $message = $exception instanceof ValidationException
+                ? ($exception->validator->errors()->first() ?: $exception->getMessage())
+                : $exception->getMessage();
+
+            return back()->withInput()->withErrors(['sale_correction' => $message]);
+        }
+
+        $isArabic = str_starts_with(app()->getLocale(), 'ar');
+        $docNumber = (string) ($result['sale']->document_number ?: '#'.$result['sale']->id);
+        $message = $isArabic
+            ? "تم عكس الفاتورة ({$docNumber}) وإرجاع مخزونها ومديونيتها، وفتح {$result['added_lines']} صنف في سلة الـ POS للتعديل وإعادة الاعتماد."
+            : __("Reversed sale :number and loaded :count item(s) into a new POS order for editing.", ['number' => $docNumber, 'count' => $result['added_lines']]);
+
+        $redirect = redirect()->route('pos')->with('success', $message);
+        if ($result['warnings'] !== []) {
+            $redirect->withErrors(['pos_reopen' => implode(' | ', $result['warnings'])]);
+        }
+
+        return $redirect;
+    })->name('sales.reopen-pos');
 
     Route::post('sales/{sale}/reassign-customer', function (Request $request, Sale $sale, ReassignSaleCustomerAction $action) {
         /** @var User $user */

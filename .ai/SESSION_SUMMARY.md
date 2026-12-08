@@ -2538,3 +2538,19 @@ Verification actually run:
   - `resources/views/livewire/pos/product-browser.blade.php`: added `عرض كل المنتجات` button, inline clear (`×`) search button, clearer Arabic placeholder, and green `في السلة: X` badge + border highlight on products already in the cart.
 - **Verification:** `php -l` passed on changed PHP files; `php artisan view:clear` and `php artisan view:cache` passed; `npm run build` succeeded; local HTTP checks on `/pos`, `/pos?lookup=customers`, `/pos?lookup=invoices`, and `/pos/customers/search?q=` all returned HTTP 200; live Arabic RTL browser verification on `http://127.0.0.1:8155/pos` confirmed top tabs, `عرض كل المنتجات`, inline customer dropdown, `في السلة: 1` badge, and zero console errors. No automated test suite run locally; no database migrations.
 - **Git:** Committed and pushed to `origin/release/2026-12-03-single-warehouse`.
+
+## 2026-12-08 — Sale Reversal Overpayment Debt Restoration & Full Reopen in POS (Owner-Authorized Core Change)
+
+- **Task:** Fix `POS-CHANGE-DEBT` reversal so reversing a sale whose cash change paid old customer debt restores customer debt, older invoice balances, and shift expected cash; add validated "Reverse & Reopen in POS" (`POST sales/{sale}/reopen-pos`) so managers/cashiers can edit any item, quantity, unit, price, discount, or customer cleanly with full POS validation.
+- **Owner Authorization:** Owner explicitly authorized the Core Change to `CustomerReceipt` (governed `approved -> reversed` transition only) and full invoice editing via reverse-and-reopen in POS.
+- **Code:**
+  - `app/Modules/Customer/Models/CustomerReceipt.php`: added governed `markReversed()` allowing ONLY `approved -> reversed` status transition while keeping all other updates/deletes blocked.
+  - `app/Modules/Customer/Actions/CollectPosChangeAsDebtPaymentAction.php`: filtered `keptFor()` to `status = 'approved'`.
+  - `app/Modules/Retail/Support/SaleCorrectionGuard.php` & `app/Modules/Retail/Actions/ReassignSaleCustomerAction.php`: added `changeDebtReassignBlocker()` blocking direct customer reassignment when an active `POS-CHANGE-DEBT` receipt exists.
+  - `app/Modules/Retail/Actions/ReverseSaleAction.php`: atomically reverses linked `POS-CHANGE-DEBT:{sale_id}` receipt (`markReversed()` + audit event) and posts a negative `TYPE_CASH_OUT` counter `CashMovement` (`POS-CHANGE-DEBT-CASH-REVERSAL:{sale_id}`) on the open shift.
+  - `app/Modules/Retail/Actions/ReverseAndReopenSaleInPosAction.php`: validates active POS shift, store match, sale state, and guards; reverses original sale; creates/switches to a new `PosOpenOrder`; re-attaches active customer; re-adds every line through `PosCartAction` (enforcing full product, unit, price, and stock validation, plus custom price/discount/tax preservation with clear warnings for any skipped line); records `reopen_sale_in_pos` audit event.
+  - `routes/retail.php` & `resources/views/pages/sales/show.blade.php`: wired `POST sales/{sale}/reopen-pos` (`sales.reopen-pos`) and added the «تعديل كامل الفاتورة في الـ POS (أصناف / كميات / أسعار / عميل)» card.
+- **Verification:** `php -l` passed on all 7 changed PHP files; `php artisan view:clear` and `php artisan view:cache` passed; end-to-end MariaDB transaction-isolated verification confirmed:
+  - Scenario A (overpayment kept as debt payment -> reverse): customer debt `1050.00 -> 0.00 -> 1050.00`, shift expected cash `180.00 -> 1255.00 -> 180.00`, stock `499.775 -> 498.775 -> 499.775`, receipt `approved -> reversed`, direct customer reassignment blocked.
+  - Scenario B (reverse & reopen in POS): original sale reversed, new POS open order created with customer and line, valid qty update succeeded, excessive stock qty blocked, zero price blocked.
+  - No database migrations; no automated test suite run locally; not yet committed/pushed.

@@ -16,6 +16,8 @@ use LogicException;
 
 final class CustomerReceipt extends Model
 {
+    private bool $allowGovernedReversal = false;
+
     protected $fillable = ['public_id', 'customer_id', 'store_id', 'payment_method_id', 'cash_account_id', 'receipt_date', 'currency_code', 'amount', 'reference', 'evidence_reference', 'notes', 'status', 'created_by', 'approved_by', 'approved_at', 'idempotency_key', 'payload_hash'];
 
     protected $casts = ['receipt_date' => 'date', 'amount' => 'decimal:4', 'approved_at' => 'immutable_datetime'];
@@ -23,8 +25,39 @@ final class CustomerReceipt extends Model
     protected static function booted(): void
     {
         self::creating(fn (self $receipt): string => $receipt->public_id ??= (string) Str::uuid());
-        self::updating(fn (): never => throw new LogicException('Customer receipts are immutable; correct them by reference.'));
+        self::updating(function (self $receipt): void {
+            if ($receipt->allowGovernedReversal
+                && $receipt->getOriginal('status') === 'approved'
+                && $receipt->status === 'reversed'
+                && array_diff(array_keys($receipt->getDirty()), ['status', 'updated_at']) === []) {
+                return;
+            }
+
+            throw new LogicException('Customer receipts are immutable; correct them by reference.');
+        });
         self::deleting(fn (): never => throw new LogicException('Customer receipts are immutable; correct them by reference.'));
+    }
+
+    /**
+     * Owner-authorized governed status transition for reversing a POS
+     * change-to-debt receipt when its source sale is reversed.
+     */
+    public function markReversed(): void
+    {
+        if ($this->status === 'reversed') {
+            return;
+        }
+        if ($this->status !== 'approved') {
+            throw new LogicException('Only approved customer receipts can be reversed.');
+        }
+
+        $this->allowGovernedReversal = true;
+        try {
+            $this->status = 'reversed';
+            $this->save();
+        } finally {
+            $this->allowGovernedReversal = false;
+        }
     }
 
     public function customer(): BelongsTo
