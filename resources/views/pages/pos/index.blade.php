@@ -13,32 +13,57 @@
         <div class="mb-2 grid {{ auth()->user()->can('returns.create') && auth()->user()->can('returns.submit') ? 'grid-cols-3' : 'grid-cols-2' }} gap-1 rounded bg-indigo-950 p-1 text-white lg:hidden" aria-label="{{ __('POS workspace') }}"><button type="button" x-on:click="mobileZone='products'" x-bind:class="mobileZone==='products' ? 'bg-indigo-700' : ''" class="rounded px-2 py-2 text-xs font-bold">{{ __('Products') }}</button><button type="button" x-on:click="mobileZone='transaction'" x-bind:class="mobileZone==='transaction' ? 'bg-indigo-700' : ''" class="rounded px-2 py-2 text-xs font-bold">{{ __('Current order') }}</button>@can('returns.create') @can('returns.submit')<button type="button" x-on:click="window.Livewire?.dispatch('open-pos-refund')" title="مرتجع (F7)" class="inline-flex items-center justify-center gap-1 rounded bg-rose-700 px-2 py-2 text-xs font-bold"><flux:icon name="arrow-uturn-left" class="size-4" />{{ str_starts_with(app()->getLocale(), 'ar') ? 'مرتجع' : 'Returns' }}</button>@endcan @endcan</div>
         <main dir="ltr" class="grid min-w-0 gap-0 border border-border bg-surface text-text-primary lg:grid-cols-[minmax(0,1.6fr)_minmax(22rem,1fr)]" aria-label="{{ __('Point of sale workspace') }}">
             <section dir="{{ str_starts_with(app()->getLocale(), 'ar') ? 'rtl' : 'ltr' }}" class="min-w-0 lg:border-e lg:border-border" x-bind:class="mobileZone==='products' ? '' : 'hidden lg:block'" data-pos-products-zone>
-                <div class="flex h-11 items-center gap-1 border-b border-border bg-surface px-2 text-xs font-bold text-text-primary">
-                    <details class="relative z-30"><summary class="flex h-10 cursor-pointer list-none items-center gap-1 border-x border-border px-3 text-primary hover:bg-surface-muted focus-visible:outline-2 focus-visible:outline-primary" aria-label="{{ __('Lookup menu') }}"><flux:icon name="ellipsis-horizontal" class="size-5" />{{ __('Lookup') }}<flux:icon name="chevron-down" class="size-3" /></summary>
-                        <div class="absolute start-0 top-10 z-40 w-72 border border-border bg-surface text-text-primary shadow-xl" data-pos-lookup-panel>
-                            <a href="{{ route('pos',['lookup'=>'products']) }}" class="flex h-16 items-center gap-3 border-b border-border px-4 text-sm font-bold hover:bg-surface-muted focus:bg-surface-muted focus:outline-none"><flux:icon name="cube" class="size-5 text-primary" />{{ __('Product lookup') }}</a>
-                            @can('customers.view')<a href="{{ route('pos',['lookup'=>'customers']) }}" class="flex h-16 items-center gap-3 border-b border-border px-4 text-sm font-bold hover:bg-surface-muted focus:bg-surface-muted focus:outline-none"><flux:icon name="user" class="size-5 text-primary" />{{ __('Customer lookup') }}</a>@endcan
-                            <a href="{{ route('pos',['lookup'=>'invoices']) }}" class="flex h-16 items-center gap-3 px-4 text-sm font-bold hover:bg-surface-muted focus:bg-surface-muted focus:outline-none"><flux:icon name="document-text" class="size-5 text-primary" />{{ __('Invoice lookup') }}</a>
-                        </div></details>
-                    <span class="ms-auto text-text-muted">{{ $lookup==='customers' ? __('Customers') : ($lookup==='invoices' ? __('Invoices') : __('Products')) }}</span>
+                @php
+                    $isAr = str_starts_with(app()->getLocale(), 'ar');
+                @endphp
+                <div class="flex min-h-12 flex-wrap items-center gap-1.5 border-b border-border bg-surface px-2 py-1.5 text-xs font-bold text-text-primary" data-pos-lookup-tabs>
+                    <a href="{{ route('pos', ['lookup' => 'products']) }}" class="inline-flex h-9 items-center gap-1.5 rounded-lg px-3 transition {{ $lookup === 'products' ? 'bg-primary text-white shadow-sm' : 'bg-surface-muted text-text-primary hover:bg-border' }}">
+                        <flux:icon name="cube" class="size-4" />
+                        <span>{{ $isAr ? 'المنتجات' : __('Products') }}</span>
+                    </a>
+                    @can('customers.view')
+                        <a href="{{ route('pos', ['lookup' => 'customers']) }}" class="inline-flex h-9 items-center gap-1.5 rounded-lg px-3 transition {{ $lookup === 'customers' ? 'bg-primary text-white shadow-sm' : 'bg-surface-muted text-text-primary hover:bg-border' }}">
+                            <flux:icon name="user" class="size-4" />
+                            <span>{{ $isAr ? 'العملاء' : __('Customers') }}</span>
+                        </a>
+                    @endcan
+                    <a href="{{ route('pos', ['lookup' => 'invoices']) }}" class="inline-flex h-9 items-center gap-1.5 rounded-lg px-3 transition {{ $lookup === 'invoices' ? 'bg-primary text-white shadow-sm' : 'bg-surface-muted text-text-primary hover:bg-border' }}">
+                        <flux:icon name="document-text" class="size-4" />
+                        <span>{{ $isAr ? 'الفواتير' : __('Invoices') }}</span>
+                    </a>
+                    @if($lookup !== 'products')
+                        <a href="{{ route('pos', ['lookup' => 'products']) }}" class="ms-auto inline-flex h-9 items-center gap-1 rounded-lg border border-border bg-surface px-3 text-xs font-bold text-primary hover:bg-surface-muted">
+                            <span>{{ $isAr ? '← رجوع للمنتجات' : '← Back to products' }}</span>
+                        </a>
+                    @endif
                 </div>
                 @if($lookup==='customers')
-                    <div class="min-h-[34rem] bg-surface-muted p-2" data-pos-customer-lookup x-data="{ query: @js($customerQuery), results: @js($customerSearchResults->map(fn($customer) => ['id'=>$customer->id,'name'=>str_starts_with(app()->getLocale(),'ar')?$customer->name_ar:$customer->name_en,'phone'=>$customer->phone_display,'code'=>$customer->customer_code])->values()), loading: false, timer: null, requestId: 0, async search() { clearTimeout(this.timer); const id = ++this.requestId; if (!this.query.trim()) { this.results = []; this.loading = false; return; } this.loading = true; this.timer = setTimeout(async () => { try { const response = await fetch(@js(route('pos.customers.search')) + '?q=' + encodeURIComponent(this.query), {headers: {'Accept':'application/json'}, cache:'no-store'}); if (!response.ok) throw new Error('search'); const body = await response.json(); if (id === this.requestId) this.results = body.data; } catch { if (id === this.requestId) this.results = []; } finally { if (id === this.requestId) this.loading = false; } }, 300); } }">
-                        <label for="pos-customer-search" class="sr-only">{{ __('Search customer by name, phone, code, or email') }}</label>
-                        <input id="pos-customer-search" x-model="query" x-on:input="search()" autocomplete="off" autofocus dir="auto" class="mb-2 h-10 w-full border border-border bg-surface px-3 text-sm text-text-primary placeholder:text-text-muted focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20" placeholder="{{ __('Search customer by name, phone, code, or email') }}">
-                        @can('customers.create')<button type="button" onclick="document.getElementById('pos-new-customer').showModal()" class="mb-2 flex h-14 w-full items-center justify-center gap-2 bg-green-700 text-base font-black text-white hover:bg-green-800 focus-visible:outline-2 focus-visible:outline-green-400"><flux:icon name="plus" class="size-5" />{{ __('Add New Customer') }}</button>@endcan
-                        <p x-show="loading" class="p-3 text-xs text-text-muted">{{ __('Searching…') }}</p>
-                        <div class="grid grid-cols-2 gap-1.5 sm:grid-cols-3 xl:grid-cols-4" data-customer-search-results>
+                    <div class="min-h-[34rem] bg-surface-muted p-3" data-pos-customer-lookup x-data="{ query: @js($customerQuery), results: @js($customerSearchResults->map(fn($customer) => ['id'=>$customer->id,'name'=>str_starts_with(app()->getLocale(),'ar')?($customer->name_ar ?: $customer->name_en):($customer->name_en ?: $customer->name_ar),'phone'=>$customer->phone_display,'code'=>$customer->customer_code,'is_credit'=>in_array($customer->customer_type, ['credit', 'both'], true)])->values()), loading: false, timer: null, requestId: 0, init() { if (this.results.length === 0) { this.fetchNow(); } }, async fetchNow() { const id = ++this.requestId; this.loading = true; try { const response = await fetch(@js(route('pos.customers.search')) + '?q=' + encodeURIComponent(this.query.trim()), {headers: {'Accept':'application/json'}, cache:'no-store'}); if (!response.ok) throw new Error('search'); const body = await response.json(); if (id === this.requestId) this.results = body.data; } catch { if (id === this.requestId) this.results = []; } finally { if (id === this.requestId) this.loading = false; } }, search() { clearTimeout(this.timer); this.timer = setTimeout(() => this.fetchNow(), 180); }, clear() { this.query = ''; this.fetchNow(); this.$refs.fullCustomerInput?.focus(); } }">
+                        <div class="mb-2 flex gap-2">
+                            <label for="pos-customer-search" class="sr-only">{{ __('Search customer by name, phone, code, or email') }}</label>
+                            <div class="relative min-w-0 flex-1">
+                                <flux:icon name="magnifying-glass" class="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-text-muted" />
+                                <input id="pos-customer-search" x-ref="fullCustomerInput" x-model="query" x-on:input="search()" autocomplete="off" autofocus dir="auto" class="h-11 w-full rounded-lg border border-border bg-surface ps-9 pe-9 text-sm font-semibold text-text-primary placeholder:text-text-muted focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20" placeholder="{{ $isAr ? 'اكتب اسم العميل أو رقم الموبايل…' : __('Search customer by name, phone, code, or email') }}">
+                                <button type="button" x-cloak x-show="query.length > 0" x-on:click="clear()" aria-label="{{ __('Clear') }}" class="absolute end-2 top-1/2 flex size-7 -translate-y-1/2 items-center justify-center rounded-md text-text-muted hover:bg-surface-muted hover:text-text-primary"><flux:icon name="x-mark" class="size-4" /></button>
+                            </div>
+                            @can('customers.create')<button type="button" onclick="document.getElementById('pos-new-customer').showModal()" class="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-green-700 px-4 text-sm font-black text-white hover:bg-green-800 focus-visible:outline-2 focus-visible:outline-green-400"><flux:icon name="plus" class="size-4" /><span>{{ $isAr ? 'عميل جديد' : __('Add New Customer') }}</span></button>@endcan
+                        </div>
+                        <p x-show="loading" class="p-3 text-xs font-semibold text-text-muted">{{ __('Searching…') }}</p>
+                        <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3" data-customer-search-results>
                             <template x-for="candidate in results" :key="candidate.id">
-                                <form method="POST" action="{{ route('pos.customer.select') }}" class="flex h-28 min-w-0 flex-col justify-between border border-border bg-surface p-2 text-start text-text-primary shadow-sm hover:border-primary">
+                                <form method="POST" action="{{ route('pos.customer.select') }}">
                                     @csrf<input type="hidden" name="customer_id" :value="candidate.id">
-                                    <strong class="truncate text-xs" x-text="candidate.name"></strong>
-                                    <span dir="ltr" class="truncate text-[11px] text-text-muted" x-text="candidate.phone"></span>
-                                    <span dir="ltr" class="truncate text-[10px] text-text-muted" x-text="candidate.code"></span>
-                                    <button type="submit" class="text-start text-xs font-bold text-primary">{{ __('Select') }}</button>
+                                    <button type="submit" class="flex w-full min-w-0 flex-col items-start gap-1 rounded-lg border border-border bg-surface p-3 text-start text-text-primary shadow-sm transition hover:border-primary hover:bg-primary-soft/30 focus-visible:outline-2 focus-visible:outline-primary">
+                                        <div class="flex w-full items-center justify-between gap-2">
+                                            <strong class="truncate text-sm font-extrabold" x-text="candidate.name"></strong>
+                                            <span x-show="candidate.is_credit" class="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 dark:bg-amber-950/60 dark:text-amber-200">{{ $isAr ? 'آجل' : 'Credit' }}</span>
+                                        </div>
+                                        <span dir="ltr" class="truncate text-xs font-semibold text-text-muted" x-text="candidate.phone || '—'"></span>
+                                        <span class="mt-1 text-xs font-bold text-primary">{{ $isAr ? 'اضغط للاختيار ←' : __('Select') }}</span>
+                                    </button>
                                 </form>
                             </template>
-                            <p x-show="!loading && results.length === 0" class="col-span-full p-4 text-sm text-text-muted">{{ __('No customer matched this search.') }}</p>
+                            <p x-show="!loading && results.length === 0" class="col-span-full p-4 text-center text-sm font-semibold text-text-muted">{{ __('No customer matched this search.') }}</p>
                         </div>
                     </div>
                 @elseif($lookup==='invoices')
@@ -61,7 +86,98 @@
 @can('customers.view')<a href="{{ route('pos',['lookup'=>'customers']) }}" class="flex min-h-28 flex-col items-center justify-center gap-2 bg-white p-2 text-sm font-black text-slate-900"><flux:icon name="user" class="size-6" />{{ __('Customer lookup') }}</a>@endcan
 <form method="POST" action="{{ route('pos.orders.store') }}">@csrf<input type="hidden" name="creation_token" value="{{ (string) \Illuminate\Support\Str::uuid() }}"><button class="flex min-h-28 w-full flex-col items-center justify-center gap-2 bg-emerald-600 p-2 text-sm font-black text-white"><flux:icon name="plus" class="size-6" />{{ __('New order') }}</button></form>
 </div></details></div><div class="flex min-h-10 items-center gap-2 px-3 text-xs"><strong class="truncate">{{ $selectedCustomer ? (str_starts_with(app()->getLocale(), 'ar') ? $selectedCustomer->name_ar : $selectedCustomer->name_en) : __('Walk-in customer') }}</strong><span class="ms-auto">{{ __('Order :number',['number'=>$activeOrder?->sequence_number ?? '—']) }}</span>@if(($openOrders->firstWhere('id', $activeOrder?->id)?->lines_count ?? 0) > 0)<form method="POST" action="{{ route('pos.suspend') }}">@csrf<button class="text-white/90" aria-label="{{ __('Hold order') }}"><flux:icon name="pause-circle" class="size-4" /></button></form>@endif @if($activeOrder)<form method="POST" action="{{ route('pos.orders.cancel') }}" onsubmit="return window.confirm({{ \Illuminate\Support\Js::from(__('Cancel this open order? Its draft will be closed without posting a sale.')) }})">@csrf<input type="hidden" name="open_order_uuid" value="{{ $activeOrder->uuid }}"><button class="text-white/80" aria-label="{{ __('Cancel order :number', ['number'=>$activeOrder->sequence_number]) }}">×</button></form>@endif</div></header>
-                @can('customers.view')<section class="border-b border-border bg-surface px-3 py-2 text-text-primary" aria-labelledby="pos-customer-heading"><div class="flex items-center justify-between gap-2"><h2 id="pos-customer-heading" class="text-xs font-black text-text-primary">{{ __('Customer') }}</h2><div class="flex gap-2"><a href="{{ route('pos',['lookup'=>'customers']) }}" class="text-xs font-bold text-primary">{{ __('Lookup') }}</a>@can('customers.create')<button type="button" onclick="document.getElementById('pos-new-customer').showModal()" class="text-xs font-bold text-green-700 dark:text-green-300">+ {{ __('Add New Customer') }}</button>@endcan</div></div>@if($selectedCustomer)<div class="mt-1 flex items-center justify-between text-xs"><span>{{ $selectedCustomer->customer_code }} · {{ $selectedCustomer->phone_display }}</span><form method="POST" action="{{ route('pos.customer.clear') }}">@csrf<button class="text-rose-700 dark:text-rose-300">{{ __('Remove') }}</button></form></div>@endif</section>@endcan
+                @can('customers.view')
+                    <section class="relative border-b border-border bg-surface px-3 py-2 text-text-primary" aria-labelledby="pos-customer-heading"
+                        x-data="{
+                            editing: {{ $selectedCustomer ? 'false' : 'true' }},
+                            open: false,
+                            query: '',
+                            results: [],
+                            loading: false,
+                            loadedOnce: false,
+                            timer: null,
+                            requestId: 0,
+                            async fetchCustomers() {
+                                const id = ++this.requestId;
+                                this.loading = true;
+                                try {
+                                    const res = await fetch(@js(route('pos.customers.search')) + '?q=' + encodeURIComponent(this.query.trim()), { headers: { 'Accept': 'application/json' }, cache: 'no-store' });
+                                    if (!res.ok) throw new Error('search');
+                                    const body = await res.json();
+                                    if (id === this.requestId) { this.results = body.data || []; this.loadedOnce = true; }
+                                } catch {
+                                    if (id === this.requestId) this.results = [];
+                                } finally {
+                                    if (id === this.requestId) this.loading = false;
+                                }
+                            },
+                            onFocus() {
+                                this.open = true;
+                                if (!this.loadedOnce) this.fetchCustomers();
+                            },
+                            onInput() {
+                                this.open = true;
+                                clearTimeout(this.timer);
+                                this.timer = setTimeout(() => this.fetchCustomers(), 160);
+                            },
+                            clearInput() {
+                                this.query = '';
+                                this.open = true;
+                                this.fetchCustomers();
+                                this.$refs.quickCustomerInput?.focus();
+                            }
+                        }"
+                        x-on:click.outside="open = false"
+                        x-on:keydown.escape.window="open = false">
+                        <div class="flex items-center justify-between gap-2">
+                            <h2 id="pos-customer-heading" class="text-xs font-black text-text-primary">{{ __('Customer') }}</h2>
+                            <div class="flex items-center gap-2">
+                                @if($selectedCustomer)
+                                    <button type="button" x-on:click="editing = !editing; if (editing) { $nextTick(() => { $refs.quickCustomerInput?.focus(); onFocus(); }); }" class="text-xs font-bold text-primary hover:underline">{{ $isAr ? 'تغيير العميل' : 'Change' }}</button>
+                                    <form method="POST" action="{{ route('pos.customer.clear') }}">@csrf<button class="text-xs font-bold text-rose-700 hover:underline dark:text-rose-300">{{ $isAr ? 'عميل نقدي' : __('Remove') }}</button></form>
+                                @endif
+                                @can('customers.create')<button type="button" onclick="document.getElementById('pos-new-customer').showModal()" class="rounded bg-green-700 px-2 py-0.5 text-[11px] font-bold text-white hover:bg-green-800">+ {{ $isAr ? 'جديد' : __('New') }}</button>@endcan
+                            </div>
+                        </div>
+                        @if($selectedCustomer)
+                            <div class="mt-1.5 flex items-center justify-between gap-2 rounded-lg border border-primary/30 bg-primary-soft/30 px-2.5 py-1.5 text-xs">
+                                <div class="min-w-0">
+                                    <strong class="block truncate text-text-primary">{{ $isAr ? ($selectedCustomer->name_ar ?: $selectedCustomer->name_en) : ($selectedCustomer->name_en ?: $selectedCustomer->name_ar) }}</strong>
+                                    <span class="text-[11px] text-text-muted" dir="ltr">{{ $selectedCustomer->phone_display ?: $selectedCustomer->customer_code }}</span>
+                                </div>
+                                @if(in_array($selectedCustomer->customer_type, ['credit', 'both'], true))
+                                    <span class="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 dark:bg-amber-950/60 dark:text-amber-200">{{ $isAr ? 'آجل' : 'Credit' }}</span>
+                                @endif
+                            </div>
+                        @endif
+                        <div x-show="editing" x-cloak class="relative mt-1.5">
+                            <div class="relative">
+                                <flux:icon name="magnifying-glass" class="pointer-events-none absolute start-2.5 top-1/2 size-4 -translate-y-1/2 text-text-muted" />
+                                <input type="text" x-ref="quickCustomerInput" x-model="query" x-on:focus="onFocus()" x-on:input="onInput()" autocomplete="off" dir="auto"
+                                    placeholder="{{ $isAr ? 'ابحث عن عميل بالاسم أو الموبايل…' : 'Search customer by name or phone…' }}"
+                                    class="h-9 w-full rounded-lg border border-border bg-surface-muted ps-8 pe-8 text-xs font-semibold text-text-primary placeholder:text-text-muted focus:border-primary focus:bg-surface focus:outline-none focus:ring-2 focus:ring-primary/20"
+                                    data-pos-inline-customer-search>
+                                <button type="button" x-cloak x-show="query.length > 0" x-on:click="clearInput()" aria-label="{{ __('Clear') }}" class="absolute end-1.5 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center rounded text-text-muted hover:bg-surface-muted hover:text-text-primary"><flux:icon name="x-mark" class="size-3.5" /></button>
+                            </div>
+                            <div x-cloak x-show="open" class="absolute inset-x-0 top-10 z-50 max-h-64 overflow-y-auto rounded-lg border border-border bg-surface shadow-xl" data-pos-inline-customer-results>
+                                <p x-show="loading" class="px-3 py-2 text-xs text-text-muted">{{ __('Searching…') }}</p>
+                                <template x-for="candidate in results" :key="candidate.id">
+                                    <form method="POST" action="{{ route('pos.customer.select') }}" class="border-b border-border last:border-b-0">
+                                        @csrf<input type="hidden" name="customer_id" :value="candidate.id">
+                                        <button type="submit" class="flex w-full items-center justify-between gap-2 px-3 py-2 text-start text-xs transition hover:bg-primary-soft/40 focus:bg-primary-soft/40 focus:outline-none">
+                                            <span class="min-w-0">
+                                                <strong class="block truncate font-bold text-text-primary" x-text="candidate.name"></strong>
+                                                <span dir="ltr" class="block truncate text-[11px] text-text-muted" x-text="candidate.phone || candidate.code"></span>
+                                            </span>
+                                            <span x-show="candidate.is_credit" class="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 dark:bg-amber-950/60 dark:text-amber-200">{{ $isAr ? 'آجل' : 'Credit' }}</span>
+                                        </button>
+                                    </form>
+                                </template>
+                                <p x-show="!loading && results.length === 0" class="px-3 py-2.5 text-center text-xs text-text-muted">{{ $isAr ? 'لا يوجد عميل مطابق — يمكنك إضافة عميل جديد.' : __('No customer matched this search.') }}</p>
+                            </div>
+                        </div>
+                    </section>
+                @endcan
                 <livewire:pos.cart :key="'cart-'.($activeOrder?->uuid ?? 'disabled')" />
                 {{-- Totals sit right under the cart; the column stays in view while products scroll (no mt-auto push to the bottom). --}}<div><livewire:pos.checkout-panel :key="'checkout-'.($activeOrder?->uuid ?? 'disabled')" /></div>
             </aside>

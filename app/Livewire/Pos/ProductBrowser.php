@@ -162,12 +162,33 @@ final class ProductBrowser extends Component
         return true;
     }
 
+    public bool $showAllProducts = false;
+
     public function chooseCategory(?int $id): void
     {
         Gate::authorize('pos_sales.view');
         $this->categoryId = $id;
+        $this->showAllProducts = false;
         $this->selectionError = '';
         $this->resetPage('posProductsPage');
+    }
+
+    public function browseAllProducts(): void
+    {
+        Gate::authorize('pos_sales.view');
+        $this->categoryId = null;
+        $this->showAllProducts = true;
+        $this->selectionError = '';
+        $this->resetPage('posProductsPage');
+    }
+
+    public function clearSearch(): void
+    {
+        Gate::authorize('pos_sales.view');
+        $this->search = '';
+        $this->selectionError = '';
+        $this->resetPage('posProductsPage');
+        $this->dispatch('pos-product-search-focus');
     }
 
     public function openFamily(int $familyId, ?int $variantId = null): void
@@ -277,21 +298,41 @@ final class ProductBrowser extends Component
         $store = $context->store;
         $stockStore = $context->stockStore;
         $query = Product::query()->active()->familiesAndSimple()->with('images.attachment')->orderBy('item_code')->orderBy('id');
-        if ($this->categoryId) {
+        if ($this->categoryId && trim($this->search) === '') {
             $query->where('category_id', $this->categoryId);
         }
         if (trim($this->search) !== '') {
             $raw = trim($this->search);
+            $normalized = $this->normalizeArabicSearch($raw);
             $prefix = addcslashes($raw, '%_\\').'%';
             $contains = '%'.addcslashes($raw, '%_\\').'%';
-            $query->where(function ($q) use ($prefix, $contains): void {
-                $q->where('item_code', 'like', $prefix)->orWhere('model_number', 'like', $prefix)
-                    ->orWhere('name_ar', 'like', $contains)->orWhere('name_en', 'like', $contains)
-                    ->orWhereHas('barcodes', fn ($b) => $b->active()->where('barcode', 'like', $prefix))
+            $normalizedPrefix = addcslashes($normalized, '%_\\').'%';
+            $normalizedContains = '%'.addcslashes($normalized, '%_\\').'%';
+            $normalizedNameSql = "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(products.name_ar, 'أ', 'ا'), 'إ', 'ا'), 'آ', 'ا'), 'ى', 'ي'), 'ة', 'ه'), 'ؤ', 'و'), 'ئ', 'ي')";
+            $tokens = $normalized === ''
+                ? []
+                : array_slice(array_values(array_filter(explode(' ', $normalized), static fn (string $token): bool => $token !== '')), 0, 6);
+
+            $query->where(function ($q) use ($prefix, $contains, $normalizedPrefix, $normalizedContains, $normalizedNameSql, $tokens): void {
+                $q->where('item_code', 'like', $prefix)
+                    ->orWhere('item_code', 'like', $normalizedPrefix)
+                    ->orWhere('model_number', 'like', $prefix)
+                    ->orWhere('name_ar', 'like', $contains)
+                    ->orWhere('name_en', 'like', $contains)
+                    ->orWhereRaw($normalizedNameSql.' LIKE ?', [$normalizedContains])
+                    ->orWhereHas('barcodes', fn ($b) => $b->active()->where(fn ($code) => $code->where('barcode', 'like', $prefix)->orWhere('barcode', 'like', $normalizedContains)))
                     ->orWhereHas('variants', fn ($v) => $v->where('item_code', 'like', $prefix)->orWhere('model_number', 'like', $prefix)->orWhereHas('barcodes', fn ($b) => $b->active()->where('barcode', 'like', $prefix))->orWhereHas('variantValues.value', fn ($value) => $value->where('name_ar', 'like', $contains)->orWhere('name_en', 'like', $contains)));
+
+                if (count($tokens) > 1) {
+                    $q->orWhere(function ($allTokens) use ($normalizedNameSql, $tokens): void {
+                        foreach ($tokens as $token) {
+                            $allTokens->whereRaw($normalizedNameSql.' LIKE ?', ['%'.addcslashes($token, '%_\\').'%']);
+                        }
+                    });
+                }
             });
         }
-        $showCategories = $this->categoryId === null && trim($this->search) === '';
+        $showCategories = $this->categoryId === null && ! $this->showAllProducts && trim($this->search) === '';
         $productPage = $showCategories ? null : $query->simplePaginate(24, pageName: 'posProductsPage');
         $products = $productPage?->getCollection() ?? collect();
         $simpleIds = $products->where('has_variations', false)->pluck('id');
@@ -352,5 +393,21 @@ final class ProductBrowser extends Component
         $categories = Category::query()->active()->whereHas('products', fn ($q) => $q->active()->familiesAndSimple())->orderBy('sort_order')->orderBy('id')->get();
 
         return view('livewire.pos.product-browser', compact('context', 'store', 'products', 'productPage', 'categories', 'showCategories', 'displayPrices', 'simpleStock', 'cartLines', 'familyRanges', 'familyStock', 'familyChildImages', 'drawer', 'drawerStock', 'optionAvailability'));
+    }
+
+    private function normalizeArabicSearch(string $value): string
+    {
+        $normalized = strtr($value, [
+            '٠' => '0', '١' => '1', '٢' => '2', '٣' => '3', '٤' => '4',
+            '٥' => '5', '٦' => '6', '٧' => '7', '٨' => '8', '٩' => '9',
+            '۰' => '0', '۱' => '1', '۲' => '2', '۳' => '3', '۴' => '4',
+            '۵' => '5', '۶' => '6', '۷' => '7', '۸' => '8', '۹' => '9',
+            'أ' => 'ا', 'إ' => 'ا', 'آ' => 'ا',
+            'ى' => 'ي', 'ة' => 'ه', 'ؤ' => 'و', 'ئ' => 'ي',
+        ]);
+        $normalized = preg_replace('/[\x{064B}-\x{065F}\x{0670}\x{0640}]/u', '', $normalized) ?? $normalized;
+        $normalized = preg_replace('/\s+/u', ' ', $normalized) ?? $normalized;
+
+        return trim($normalized);
     }
 }

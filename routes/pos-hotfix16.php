@@ -127,29 +127,76 @@ Route::get('pos/customers/search', function (Request $request, PosContextResolve
     $context = $contexts->resolve($user);
     abort_unless($context->isReady() && $context->store !== null, 403);
     $term = trim((string) $request->query('q', ''));
+    $baseQuery = Customer::query()
+        ->visibleFrom($user, (int) $context->store->branch_id, (int) $context->store->id)
+        ->where('status', 'active');
+
     if ($term === '') {
-        return response()->json(['data' => []]);
+        $customers = (clone $baseQuery)
+            ->orderByDesc('updated_at')
+            ->orderBy('name_ar')
+            ->limit(12)
+            ->get(['id', 'name_ar', 'name_en', 'phone_display', 'customer_type']);
+
+        return response()->json(['data' => $customers->map(fn (Customer $customer): array => [
+            'id' => $customer->id,
+            'name' => str_starts_with(app()->getLocale(), 'ar') ? ($customer->name_ar ?: $customer->name_en) : ($customer->name_en ?: $customer->name_ar),
+            'phone' => $customer->phone_display,
+            'code' => $customer->customer_code,
+            'is_credit' => in_array($customer->customer_type, ['credit', 'both'], true),
+        ])->values()]);
     }
+
     $term = mb_substr($term, 0, 100);
+    $normalized = strtr($term, [
+        '٠' => '0', '١' => '1', '٢' => '2', '٣' => '3', '٤' => '4',
+        '٥' => '5', '٦' => '6', '٧' => '7', '٨' => '8', '٩' => '9',
+        '۰' => '0', '۱' => '1', '۲' => '2', '۳' => '3', '۴' => '4',
+        '۵' => '5', '۶' => '6', '۷' => '7', '۸' => '8', '۹' => '9',
+        'أ' => 'ا', 'إ' => 'ا', 'آ' => 'ا',
+        'ى' => 'ي', 'ة' => 'ه', 'ؤ' => 'و', 'ئ' => 'ي',
+    ]);
+    $normalized = preg_replace('/[\x{064B}-\x{065F}\x{0670}\x{0640}]/u', '', $normalized) ?? $normalized;
+    $normalized = trim(preg_replace('/\s+/u', ' ', $normalized) ?? $normalized);
+    $tokens = $normalized === ''
+        ? []
+        : array_slice(array_values(array_filter(explode(' ', $normalized), static fn (string $t): bool => $t !== '')), 0, 5);
+    $normalizedNameSql = "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(customers.name_ar, 'أ', 'ا'), 'إ', 'ا'), 'آ', 'ا'), 'ى', 'ي'), 'ة', 'ه'), 'ؤ', 'و'), 'ئ', 'ي')";
+
     $escaped = addcslashes($term, '%_\\');
-    $digits = preg_replace('/[^0-9]+/', '', $term) ?: '';
-    $customerId = preg_match('/^CUS-(\d{7,})$/i', $term, $matches) === 1 ? ltrim($matches[1], '0') : null;
-    $customers = Customer::query()->visibleFrom($user, (int) $context->store->branch_id, (int) $context->store->id)
-        ->where('status', 'active')->where(function ($query) use ($escaped, $digits, $customerId): void {
-            $query->where('name_ar', 'like', '%'.$escaped.'%')->orWhere('name_en', 'like', '%'.$escaped.'%')
-                ->orWhere('public_id', 'like', $escaped.'%')->orWhere('email', 'like', $escaped.'%');
-            if ($customerId !== null && $customerId !== '') {
-                $query->orWhere('id', $customerId);
-            }
-            if ($digits !== '') {
-                $query->orWhere('phone_normalized', 'like', '%'.$digits.'%')
-                    ->orWhere('secondary_phone_normalized', 'like', '%'.$digits.'%');
-            }
-        })->orderBy('name_en')->limit(12)->get(['id', 'name_ar', 'name_en', 'phone_display']);
+    $digits = preg_replace('/[^0-9]+/', '', $normalized) ?: '';
+    $customerId = preg_match('/^CUS-(\d{1,})$/i', $normalized, $matches) === 1 ? ltrim($matches[1], '0') : null;
+    $customers = $baseQuery->where(function ($query) use ($escaped, $digits, $customerId, $normalized, $tokens, $normalizedNameSql): void {
+        $query->where('name_ar', 'like', '%'.$escaped.'%')
+            ->orWhere('name_en', 'like', '%'.$escaped.'%')
+            ->orWhere('public_id', 'like', $escaped.'%')
+            ->orWhere('email', 'like', $escaped.'%');
+        if ($normalized !== '') {
+            $query->orWhereRaw($normalizedNameSql.' LIKE ?', ['%'.addcslashes($normalized, '%_\\').'%']);
+        }
+        if (count($tokens) > 1) {
+            $query->orWhere(function ($allTokens) use ($normalizedNameSql, $tokens): void {
+                foreach ($tokens as $token) {
+                    $allTokens->whereRaw($normalizedNameSql.' LIKE ?', ['%'.addcslashes($token, '%_\\').'%']);
+                }
+            });
+        }
+        if ($customerId !== null && $customerId !== '') {
+            $query->orWhere('id', $customerId);
+        }
+        if ($digits !== '') {
+            $query->orWhere('phone_normalized', 'like', '%'.$digits.'%')
+                ->orWhere('secondary_phone_normalized', 'like', '%'.$digits.'%')
+                ->orWhere('phone_display', 'like', '%'.$digits.'%');
+        }
+    })->orderBy('name_ar')->limit(12)->get(['id', 'name_ar', 'name_en', 'phone_display', 'customer_type']);
 
     return response()->json(['data' => $customers->map(fn (Customer $customer): array => [
-        'id' => $customer->id, 'name' => str_starts_with(app()->getLocale(), 'ar') ? $customer->name_ar : $customer->name_en,
-        'phone' => $customer->phone_display, 'code' => $customer->customer_code,
+        'id' => $customer->id,
+        'name' => str_starts_with(app()->getLocale(), 'ar') ? ($customer->name_ar ?: $customer->name_en) : ($customer->name_en ?: $customer->name_ar),
+        'phone' => $customer->phone_display,
+        'code' => $customer->customer_code,
+        'is_credit' => in_array($customer->customer_type, ['credit', 'both'], true),
     ])->values()]);
 })->middleware(['can:pos_sales.view', 'can:customers.view'])->name('pos.customers.search');
 
