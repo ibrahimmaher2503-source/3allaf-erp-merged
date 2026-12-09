@@ -98,7 +98,7 @@ new #[Title('Product Card')] class extends Component
         'key_points_en' => '',
         'keywords_ar' => '',
         'keywords_en' => '',
-        'fractional_quantity' => false,
+        'fractional_quantity' => true,
         'average_cost' => '', 'sale_price' => '', 'battery_required' => false, 'battery_details' => '',
         'preferred_supplier_id' => '',
         'supplier_item_code' => '',
@@ -976,7 +976,7 @@ new #[Title('Product Card')] class extends Component
                 </div>
                 <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
                     <flux:input wire:model="productForm.unit_of_measure" :label="__('Unit of measure')" placeholder="{{ __('Owner-configurable') }}" />
-                    <flux:input wire:model="productForm.reorder_threshold" :label="__('Reorder threshold')" type="number" min="0" step="1" :disabled="in_array($productForm['product_type'], ['service', 'digital'], true)" />
+                    <flux:input wire:model="productForm.reorder_threshold" :label="__('Reorder threshold')" type="number" min="0" step="any" :disabled="in_array($productForm['product_type'], ['service', 'digital'], true)" />
                     <flux:input wire:model="productForm.weight" :label="__('Weight')" type="number" min="0" step="0.001" />
                     <flux:select wire:model="productForm.weight_unit" :label="__('Weight unit')"><flux:select.option value="kg">kg</flux:select.option><flux:select.option value="g">g</flux:select.option></flux:select>
                 </div>
@@ -1010,8 +1010,7 @@ new #[Title('Product Card')] class extends Component
                     <flux:error name="productForm.filter_value_ids" />
                     <flux:error name="productForm.filter_value_ids.*" />
                 </div>
-                <input type="hidden" wire:model="productForm.fractional_quantity" value="0">
-                <div class="mt-4 grid gap-4 md:grid-cols-2"><flux:checkbox wire:model="productForm.sell_online" :label="__('Sell online')" /><flux:checkbox wire:model="productForm.battery_required" :label="__('Uses battery')" /><flux:input wire:model="productForm.battery_details" :label="__('Battery details')" /></div>
+                <div class="mt-4 grid gap-4 md:grid-cols-3"><flux:checkbox wire:model="productForm.fractional_quantity" :label="str_starts_with(app()->getLocale(), 'ar') ? 'السماح بالكميات والأوزان الكسرية (مثل 1.3 أو 1.5)' : __('Allow fractional quantities & weights')" /><flux:checkbox wire:model="productForm.sell_online" :label="__('Sell online')" /><flux:checkbox wire:model="productForm.battery_required" :label="__('Uses battery')" /><flux:input wire:model="productForm.battery_details" :label="__('Battery details')" /></div>
             </div>
         </details>
 

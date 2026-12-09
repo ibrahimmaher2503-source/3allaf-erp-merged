@@ -194,6 +194,20 @@ class Product extends Model
         return $this->belongsTo(Brand::class);
     }
 
+    /**
+     * Maximum decimal precision allowed for this product's base stock unit.
+     */
+    public function quantityPrecision(): int
+    {
+        $this->loadMissing('baseProductUnit.unit');
+        $unitDecimals = (int) ($this->baseProductUnit?->unit?->decimal_places ?? 0);
+        if ($this->fractional_quantity || $unitDecimals > 0) {
+            return min(6, max(3, $unitDecimals));
+        }
+
+        return 0;
+    }
+
     public function taxSetting(): BelongsTo
     {
         return $this->belongsTo(TaxSetting::class);

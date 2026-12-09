@@ -179,7 +179,7 @@ final class PostInventoryMovement
 
     private function precision(Product $product): int
     {
-        return $product->fractional_quantity ? min(6, (int) ($product->baseProductUnit?->unit?->decimal_places ?? 6)) : 0;
+        return $product->quantityPrecision();
     }
 
     /** @return numeric-string */

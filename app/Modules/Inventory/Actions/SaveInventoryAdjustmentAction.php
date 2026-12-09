@@ -81,7 +81,7 @@ final class SaveInventoryAdjustmentAction
                 if (bccomp($quantity, '0', 6) === 0) {
                     throw new InvalidArgumentException(__('Inventory quantity cannot be zero.'));
                 }
-                $precision = $product->fractional_quantity ? min(6, max(1, (int) ($product->baseProductUnit?->unit?->decimal_places ?? 6))) : 0;
+                $precision = $product->quantityPrecision();
                 if ($precision === 0 && bccomp(bcmod($quantity, '1', 6), '0', 6) !== 0) {
                     throw new InvalidArgumentException(__('This product does not allow fractional quantities.'));
                 }

@@ -34,9 +34,10 @@ final class RecordStockCountLineAction
                 throw new InvalidArgumentException(__('Only the assigned stock counter can record this count.'));
             }
             foreach ($countedQuantities as $productId => $value) {
-                $product = Product::query()->sellable()->whereKey((int) $productId)->firstOrFail();
+                $product = Product::query()->sellable()->with('baseProductUnit.unit')->whereKey((int) $productId)->firstOrFail();
+                $precision = $product->quantityPrecision();
                 $quantity = trim((string) $value);
-                $quantity = bcadd((string) \App\Support\ProductQuantity::normalize($quantity, 'counted_quantity', true), '0', 6);
+                $quantity = bcadd((string) \App\Support\ProductQuantity::normalize($quantity, 'counted_quantity', true, decimalPlaces: $precision), '0', 6);
                 $line = $count->lines()->where('product_id', $product->id)->lockForUpdate()->first();
                 if ($line === null) {
                     $reference = StockBalance::query()->where('product_id', $product->id)->where('store_id', $count->store_id)->value('on_hand') ?? '0';

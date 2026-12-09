@@ -32,14 +32,14 @@
                     @foreach ($lines as $index => $line)
                         <div class="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1fr)_9rem_auto]" data-invoice-line>
                             <label class="min-w-0 text-sm font-medium">{{ $isArabic ? 'كود المنتج / الباركود' : 'Product code / barcode' }}<input required name="lines[{{ $index }}][identifier]" value="{{ $line['identifier'] ?? '' }}" class="mt-1 block w-full min-w-0 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900" autocomplete="off"></label>
-                            <label class="min-w-0 text-sm font-medium">{{ $isArabic ? 'الكمية' : 'Quantity' }}<input required name="lines[{{ $index }}][quantity]" value="{{ $line['quantity'] ?? '1' }}" type="number" min="1" step="1" dir="ltr" class="mt-1 block w-full min-w-0 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900"></label>
+                            <label class="min-w-0 text-sm font-medium">{{ $isArabic ? 'الكمية' : 'Quantity' }}<input required name="lines[{{ $index }}][quantity]" value="{{ $line['quantity'] ?? '1' }}" type="number" min="0.0001" step="any" inputmode="decimal" dir="ltr" class="mt-1 block w-full min-w-0 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900"></label>
                             <button type="button" class="self-end rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700" aria-label="{{ $isArabic ? 'حذف السطر' : 'Remove line' }}" x-on:click="if ($refs.rows.querySelectorAll('[data-invoice-line]').length > 1) $el.closest('[data-invoice-line]').remove()">×</button>
                         </div>
                     @endforeach
                 </div>
                 <template x-ref="lineTemplate"><div class="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1fr)_9rem_auto]" data-invoice-line>
                     <label class="min-w-0 text-sm font-medium">{{ $isArabic ? 'كود المنتج / الباركود' : 'Product code / barcode' }}<input required name="lines[__INDEX__][identifier]" class="mt-1 block w-full min-w-0 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900" autocomplete="off"></label>
-                    <label class="min-w-0 text-sm font-medium">{{ $isArabic ? 'الكمية' : 'Quantity' }}<input required name="lines[__INDEX__][quantity]" value="1" type="number" min="1" step="1" dir="ltr" class="mt-1 block w-full min-w-0 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900"></label>
+                    <label class="min-w-0 text-sm font-medium">{{ $isArabic ? 'الكمية' : 'Quantity' }}<input required name="lines[__INDEX__][quantity]" value="1" type="number" min="0.0001" step="any" inputmode="decimal" dir="ltr" class="mt-1 block w-full min-w-0 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900"></label>
                     <button type="button" class="self-end rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700" aria-label="{{ $isArabic ? 'حذف السطر' : 'Remove line' }}" x-on:click="$el.closest('[data-invoice-line]').remove()">×</button>
                 </div></template>
             </section>

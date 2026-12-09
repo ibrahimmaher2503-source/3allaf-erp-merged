@@ -330,7 +330,7 @@ new #[Title('Supplier Returns')] class extends Component
             'returnLines' => 'required|array|min:1',
             'returnLines.*.purchase_invoice_line_id' => $this->selectedInvoiceId === null ? 'nullable' : 'required|integer',
             'returnLines.*.product_id' => $this->selectedInvoiceId === null ? 'required|integer' : 'nullable',
-            'returnLines.*.quantity' => 'required|integer|min:1',
+            'returnLines.*.quantity' => 'required|decimal:0,6|gt:0',
             'returnNotes' => [Rule::requiredIf(SupplierReturnReason::query()->whereKey($this->selectedReasonId)->first()?->requiresNotes() ?? false), 'nullable', 'string', 'max:500'],
         ], ['returnNotes.required' => 'يرجى توضيح سبب المرتجع عند اختيار «أخرى».']);
         $existingReturn = $this->selectedReturnId === null
@@ -664,7 +664,7 @@ new #[Title('Supplier Returns')] class extends Component
                                     <flux:text class="mt-2 font-medium">{{ $line['product'] }}</flux:text>
                                     <flux:text size="sm">{{ __('Eligible quantity') }}: {{ $line['available'] }}</flux:text>
                                 </div>
-                                <flux:input wire:model="returnLines.{{ $index }}.quantity" type="number" min="1" step="1" :label="__('Quantity')" data-line-quantity />
+                                <flux:input wire:model="returnLines.{{ $index }}.quantity" type="number" min="0.0001" step="any" inputmode="decimal" :label="__('Quantity')" data-line-quantity />
                                 <flux:input wire:model="returnLines.{{ $index }}.unit_cost" type="text" readonly :label="__('Unit cost')" data-line-price data-price-kind="cost" />
                                 <div><flux:label>{{ __('Line total') }}</flux:label><output class="mt-2 flex h-10 items-center justify-end rounded-lg bg-surface-muted px-3 font-mono" data-line-total>0.00</output></div>
                                 <div class="flex items-end justify-end"><flux:button type="button" variant="danger" size="sm" wire:click="removeReturnLine({{ $index }})">{{ __('Remove') }}</flux:button></div>

@@ -193,7 +193,9 @@ class SaveProductAction
                     'key_points_en' => $this->nullableString($data['key_points_en'] ?? null),
                     'keywords_ar' => $this->nullableString($data['keywords_ar'] ?? null),
                     'keywords_en' => $this->nullableString($data['keywords_en'] ?? null),
-                    'fractional_quantity' => false,
+                    'fractional_quantity' => array_key_exists('fractional_quantity', $data)
+                        ? filter_var($data['fractional_quantity'], FILTER_VALIDATE_BOOLEAN)
+                        : true,
                     'sale_price' => $pricing['sale_price'],
                     'open_price' => (bool) ($data['open_price'] ?? false),
                     'sell_online' => (bool) ($data['sell_online'] ?? false),
@@ -471,7 +473,7 @@ class SaveProductAction
             fn (array $row): bool => filter_var($row['is_base_unit'] ?? false, FILTER_VALIDATE_BOOLEAN),
             $rows,
         ), true)]);
-        $product->update(['unit_of_measure' => $baseUnit->code, 'fractional_quantity' => $baseUnit->decimal_places > 0]);
+        $product->update(['unit_of_measure' => $baseUnit->code, 'fractional_quantity' => $product->fractional_quantity || $baseUnit->decimal_places > 0]);
     }
 
     /** @param array<string, mixed> $data

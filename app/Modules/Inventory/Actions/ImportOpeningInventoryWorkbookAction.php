@@ -91,7 +91,14 @@ final class ImportOpeningInventoryWorkbookAction
             if ($ambiguousIdentifiers->has($identifier)) $errors[] = __('The product code matches more than one product; use a unique internal code or barcode.');
             elseif (! $product) $errors[] = __('Unknown product barcode or code.');
             if (! $store) $errors[] = __('Use the configured default warehouse code.');
-            if (! preg_match('/^\d+$/', $source['opening_quantity']) || bccomp($source['opening_quantity'] ?: '0', '0', 0) <= 0) $errors[] = __('Product quantities must be whole numbers.');
+            if (! preg_match('/^\d+(?:\.\d{1,6})?$/', $source['opening_quantity']) || bccomp($source['opening_quantity'] ?: '0', '0', 6) <= 0) {
+                $errors[] = __('Opening quantity must be a positive number with up to six decimal places.');
+            } elseif ($product) {
+                $precision = $product->quantityPrecision();
+                if ($precision === 0 && bccomp(bcmod(bcadd($source['opening_quantity'], '0', 6), '1', 6), '0', 6) !== 0) {
+                    $errors[] = __('This product does not allow fractional quantities.');
+                }
+            }
             if (! preg_match('/^\d+(?:\.\d{1,4})?$/', $source['unit_cost'])) $errors[] = __('Unit cost must be zero or greater with up to four decimal places.');
             if ($product && ($product->product_type === 'service' || $product->isFamily() || ! $product->isSellable())) $errors[] = __('Service products and variation families cannot receive opening inventory.');
             if ($product) {

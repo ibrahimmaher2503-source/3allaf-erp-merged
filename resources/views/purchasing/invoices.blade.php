@@ -50,6 +50,11 @@ new #[Title('Purchase Invoices')] class extends Component
 
     public string $payNowCashAccountId = '';
 
+    public function updatedPayNowMethodId(): void
+    {
+        $this->payNowCashAccountId = '';
+    }
+
     /** Accepted free bonus quantity per invoice line (base units). */
     public array $receivedBonusQuantities = [];
 
@@ -845,6 +850,21 @@ new #[Title('Purchase Invoices')] class extends Component
             ->paginate(20);
 
         $stores = Store::query()->visibleTo($actor)->where('status', 'active')->orderBy('name_en')->get();
+        $receivingInvoice = $this->showReceiving && $this->editingInvoiceId ? PurchaseInvoice::query()->whereIn('store_id', Store::query()->visibleTo(Auth::user())->select('id'))->with(['lines.product','store'])->find($this->editingInvoiceId) : null;
+        $payNowActiveShift = null;
+        $payNowFallbackCashAccount = null;
+        if ($this->showReceiving || $this->showFormModal) {
+            $payNowStore = $receivingInvoice?->store ?? ($this->invoiceForm['store_id'] !== '' ? $stores->firstWhere('id', (int) $this->invoiceForm['store_id']) : ($stores->count() === 1 ? $stores->first() : null));
+            $payNowCompanyId = (int) ($payNowStore?->company_id ?: $stores->first()?->company_id ?: 0);
+            $payNowCurrency = strtoupper((string) ($receivingInvoice?->currency_code ?: ($this->invoiceForm['currency_code'] ?: 'EGP')));
+            if ($payNowCompanyId > 0) {
+                $drawerResolver = app(\App\Modules\Retail\Support\ActivePosDrawerResolver::class);
+                $payNowActiveShift = $drawerResolver->resolveForCashOperation($actor, $payNowCompanyId, $payNowCurrency, $payNowStore?->id);
+                if ($payNowActiveShift === null) {
+                    $payNowFallbackCashAccount = $drawerResolver->fallbackSingleCashAccount($payNowCompanyId, $payNowCurrency);
+                }
+            }
+        }
 
         return view('purchasing.invoices', [
             'invoices' => $invoices,
@@ -856,7 +876,9 @@ new #[Title('Purchase Invoices')] class extends Component
             'brands' => Brand::query()->where('status','active')->orderBy('name_en')->get(),
             'payNowMethods' => ($this->showReceiving || $this->showFormModal) ? \App\Modules\Platform\Models\PaymentMethod::query()->where('status', 'active')->whereNotIn('type', ['gift_card'])->orderBy('id')->get() : collect(),
             'payNowCashAccounts' => ($this->showReceiving || $this->showFormModal) ? \App\Modules\CashControl\Models\CashAccount::query()->where('type', 'cash')->where('status', 'active')->orderBy('id')->get() : collect(),
-            'receivingInvoice' => $this->showReceiving && $this->editingInvoiceId ? PurchaseInvoice::query()->whereIn('store_id', Store::query()->visibleTo(Auth::user())->select('id'))->with(['lines.product','store'])->find($this->editingInvoiceId) : null,
+            'payNowActiveShift' => $payNowActiveShift,
+            'payNowFallbackCashAccount' => $payNowFallbackCashAccount,
+            'receivingInvoice' => $receivingInvoice,
             'distributionInvoice' => $this->showDistribution && $this->editingInvoiceId ? PurchaseInvoice::query()->whereIn('store_id', Store::query()->visibleTo(Auth::user())->select('id'))->with(['lines.product','distributions.destination'])->find($this->editingInvoiceId) : null,
             'invoicePreview' => $this->invoicePreview(),
         ]);
@@ -1238,7 +1260,24 @@ new #[Title('Purchase Invoices')] class extends Component
                         <div class="grid gap-3 sm:grid-cols-3">
                             <flux:input wire:model.live.debounce.300ms="payNowAmount" type="number" min="0.01" step="0.01" :label="__('Paid now')" :placeholder="__('e.g. :amount', ['amount' => number_format((float) $invoicePreview['total'], 2, '.', '')])" />
                             <flux:select wire:model.live="payNowMethodId" :label="__('Payment method')"><flux:select.option value="">{{ __('Select payment method') }}</flux:select.option>@foreach($payNowMethods as $payMethod)<flux:select.option :value="$payMethod->id">{{ str_starts_with(app()->getLocale(), 'ar') ? $payMethod->name_ar : $payMethod->name_en }}</flux:select.option>@endforeach</flux:select>
-                            <div x-show="cashMethods.includes(String($wire.payNowMethodId))" x-cloak><flux:select wire:model="payNowCashAccountId" :label="__('Cash account')"><flux:select.option value="">{{ __('Select cash account') }}</flux:select.option>@foreach($payNowCashAccounts as $cashAccount)<flux:select.option :value="$cashAccount->id">{{ str_starts_with(app()->getLocale(), 'ar') ? $cashAccount->name_ar : ($cashAccount->name_en ?: $cashAccount->name_ar) }}</flux:select.option>@endforeach</flux:select></div>
+                            <div x-show="cashMethods.includes(String($wire.payNowMethodId))" x-cloak class="space-y-1.5">
+                                @if($payNowActiveShift !== null)
+                                    <div class="rounded-lg border border-sky-200 bg-white/80 px-3 py-2 text-xs text-sky-900 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-100">
+                                        <span class="font-semibold">{{ str_starts_with(app()->getLocale(), 'ar') ? 'درج الـ POS التلقائي:' : 'POS drawer:' }}</span>
+                                        {{ \App\Support\HumanName::name($payNowActiveShift->cashDrawer) }} ({{ str_starts_with(app()->getLocale(), 'ar') ? 'وردية' : 'Shift' }} #{{ $payNowActiveShift->id }})
+                                    </div>
+                                    <details class="text-xs">
+                                        <summary class="cursor-pointer text-text-muted">{{ str_starts_with(app()->getLocale(), 'ar') ? 'اختيار خزينة رئيسية بدل الدرج' : 'Use treasury safe instead' }}</summary>
+                                        <div class="pt-1.5"><flux:select wire:model="payNowCashAccountId" :label="__('Cash account')"><flux:select.option value="">{{ str_starts_with(app()->getLocale(), 'ar') ? 'تلقائي (درج الوردية)' : 'Automatic (POS drawer)' }}</flux:select.option>@foreach($payNowCashAccounts as $cashAccount)<flux:select.option :value="$cashAccount->id">{{ str_starts_with(app()->getLocale(), 'ar') ? $cashAccount->name_ar : ($cashAccount->name_en ?: $cashAccount->name_ar) }}</flux:select.option>@endforeach</flux:select></div>
+                                    </details>
+                                @elseif($payNowFallbackCashAccount !== null)
+                                    <div class="rounded-lg border border-amber-200 bg-amber-50/90 px-3 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100">
+                                        {{ str_starts_with(app()->getLocale(), 'ar') ? 'لا توجد وردية مفتوحة — الصرف تلقائيًا من:' : 'No open shift — pays from:' }} <strong>{{ \App\Support\HumanName::name($payNowFallbackCashAccount) }}</strong>
+                                    </div>
+                                @else
+                                    <flux:select wire:model="payNowCashAccountId" :label="__('Cash account')"><flux:select.option value="">{{ __('Select cash account') }}</flux:select.option>@foreach($payNowCashAccounts as $cashAccount)<flux:select.option :value="$cashAccount->id">{{ str_starts_with(app()->getLocale(), 'ar') ? $cashAccount->name_ar : ($cashAccount->name_en ?: $cashAccount->name_ar) }}</flux:select.option>@endforeach</flux:select>
+                                @endif
+                            </div>
                         </div>
                         <flux:error name="payNowAmount" /><flux:error name="payNowMethodId" /><flux:error name="payNowCashAccountId" />
                     </section>
@@ -1273,7 +1312,7 @@ new #[Title('Purchase Invoices')] class extends Component
             <div class="space-y-4">
                 <div class="overflow-x-auto"><table class="data-table w-full"><thead><tr><th>{{ __('Product') }}</th><th>{{ __('Original quantity') }}</th><th>{{ str_starts_with(app()->getLocale(), 'ar') ? 'سعر البيع' : 'Selling price' }}</th><th>{{ str_starts_with(app()->getLocale(), 'ar') ? 'الكمية المستلمة فعليًا' : 'Accepted quantity' }}</th><th>{{ __('Accepted bonus (free)') }}</th></tr></thead><tbody>
                     @foreach($receivingInvoice->lines as $line)
-                        <tr wire:key="receiving-line-{{ $line->id }}"><td>{{ \App\Support\HumanName::name($line->product) }}<small class="block" dir="ltr">{{ $line->product?->item_code }}</small></td><td><x-product-quantity :value="bcsub((string) ($line->original_quantity ?? $line->quantity), (string) ($line->original_bonus_quantity ?? $line->bonus_quantity ?? 0), 6)" />@if (bccomp((string) ($line->original_bonus_quantity ?? $line->bonus_quantity ?? 0), '0', 6) > 0)<small class="block text-emerald-700 dark:text-emerald-400">+ <x-product-quantity :value="$line->original_bonus_quantity ?? $line->bonus_quantity" /> {{ __('bonus') }}</small>@endif</td><td><x-money :amount="$line->product?->sale_price" :currency="$receivingInvoice->currency_code" /></td><td class="min-w-32"><flux:input wire:model="receivedQuantities.{{ $line->id }}" type="number" min="0" step="1" :aria-label="__('Accepted quantity')" required /><flux:error name="receivedQuantities.{{ $line->id }}" /></td><td class="min-w-28"><flux:input wire:model="receivedBonusQuantities.{{ $line->id }}" type="number" min="0" step="1" :aria-label="__('Accepted bonus (free)')" /><flux:error name="receivedBonusQuantities.{{ $line->id }}" /></td></tr>
+                        <tr wire:key="receiving-line-{{ $line->id }}"><td>{{ \App\Support\HumanName::name($line->product) }}<small class="block" dir="ltr">{{ $line->product?->item_code }}</small></td><td><x-product-quantity :value="bcsub((string) ($line->original_quantity ?? $line->quantity), (string) ($line->original_bonus_quantity ?? $line->bonus_quantity ?? 0), 6)" />@if (bccomp((string) ($line->original_bonus_quantity ?? $line->bonus_quantity ?? 0), '0', 6) > 0)<small class="block text-emerald-700 dark:text-emerald-400">+ <x-product-quantity :value="$line->original_bonus_quantity ?? $line->bonus_quantity" /> {{ __('bonus') }}</small>@endif</td><td><x-money :amount="$line->product?->sale_price" :currency="$receivingInvoice->currency_code" /></td><td class="min-w-32"><flux:input wire:model="receivedQuantities.{{ $line->id }}" type="number" min="0" step="any" inputmode="decimal" :aria-label="__('Accepted quantity')" required /><flux:error name="receivedQuantities.{{ $line->id }}" /></td><td class="min-w-28"><flux:input wire:model="receivedBonusQuantities.{{ $line->id }}" type="number" min="0" step="any" inputmode="decimal" :aria-label="__('Accepted bonus (free)')" /><flux:error name="receivedBonusQuantities.{{ $line->id }}" /></td></tr>
                     @endforeach
                 </tbody></table></div>
                 <flux:error name="receivedQuantities" />
@@ -1284,7 +1323,24 @@ new #[Title('Purchase Invoices')] class extends Component
                     <div class="grid gap-3 sm:grid-cols-3">
                         <flux:input wire:model.live.debounce.300ms="payNowAmount" type="number" min="0.01" step="0.01" :label="__('Paid now')" :placeholder="__('e.g. :amount', ['amount' => number_format((float) $receivingInvoice->total_amount, 2, '.', '')])" />
                         <flux:select wire:model.live="payNowMethodId" :label="__('Payment method')"><flux:select.option value="">{{ __('Select payment method') }}</flux:select.option>@foreach($payNowMethods as $payMethod)<flux:select.option :value="$payMethod->id">{{ str_starts_with(app()->getLocale(), 'ar') ? $payMethod->name_ar : $payMethod->name_en }}</flux:select.option>@endforeach</flux:select>
-                        <div x-show="cashMethods.includes(String($wire.payNowMethodId))" x-cloak><flux:select wire:model="payNowCashAccountId" :label="__('Cash account')"><flux:select.option value="">{{ __('Select cash account') }}</flux:select.option>@foreach($payNowCashAccounts as $cashAccount)<flux:select.option :value="$cashAccount->id">{{ str_starts_with(app()->getLocale(), 'ar') ? $cashAccount->name_ar : ($cashAccount->name_en ?: $cashAccount->name_ar) }}</flux:select.option>@endforeach</flux:select></div>
+                        <div x-show="cashMethods.includes(String($wire.payNowMethodId))" x-cloak class="space-y-1.5">
+                            @if($payNowActiveShift !== null)
+                                <div class="rounded-lg border border-sky-200 bg-white/80 px-3 py-2 text-xs text-sky-900 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-100">
+                                    <span class="font-semibold">{{ str_starts_with(app()->getLocale(), 'ar') ? 'درج الـ POS التلقائي:' : 'POS drawer:' }}</span>
+                                    {{ \App\Support\HumanName::name($payNowActiveShift->cashDrawer) }} ({{ str_starts_with(app()->getLocale(), 'ar') ? 'وردية' : 'Shift' }} #{{ $payNowActiveShift->id }})
+                                </div>
+                                <details class="text-xs">
+                                    <summary class="cursor-pointer text-text-muted">{{ str_starts_with(app()->getLocale(), 'ar') ? 'اختيار خزينة رئيسية بدل الدرج' : 'Use treasury safe instead' }}</summary>
+                                    <div class="pt-1.5"><flux:select wire:model="payNowCashAccountId" :label="__('Cash account')"><flux:select.option value="">{{ str_starts_with(app()->getLocale(), 'ar') ? 'تلقائي (درج الوردية)' : 'Automatic (POS drawer)' }}</flux:select.option>@foreach($payNowCashAccounts as $cashAccount)<flux:select.option :value="$cashAccount->id">{{ str_starts_with(app()->getLocale(), 'ar') ? $cashAccount->name_ar : ($cashAccount->name_en ?: $cashAccount->name_ar) }}</flux:select.option>@endforeach</flux:select></div>
+                                </details>
+                            @elseif($payNowFallbackCashAccount !== null)
+                                <div class="rounded-lg border border-amber-200 bg-amber-50/90 px-3 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100">
+                                    {{ str_starts_with(app()->getLocale(), 'ar') ? 'لا توجد وردية مفتوحة — الصرف تلقائيًا من:' : 'No open shift — pays from:' }} <strong>{{ \App\Support\HumanName::name($payNowFallbackCashAccount) }}</strong>
+                                </div>
+                            @else
+                                <flux:select wire:model="payNowCashAccountId" :label="__('Cash account')"><flux:select.option value="">{{ __('Select cash account') }}</flux:select.option>@foreach($payNowCashAccounts as $cashAccount)<flux:select.option :value="$cashAccount->id">{{ str_starts_with(app()->getLocale(), 'ar') ? $cashAccount->name_ar : ($cashAccount->name_en ?: $cashAccount->name_ar) }}</flux:select.option>@endforeach</flux:select>
+                            @endif
+                        </div>
                     </div>
                     <flux:error name="payNowAmount" /><flux:error name="payNowMethodId" /><flux:error name="payNowCashAccountId" />
                     <p x-show="Number($wire.payNowAmount) > 0" x-cloak class="text-sm font-semibold text-sky-900 dark:text-sky-100">{{ __('A supplier payment of') }} <span dir="ltr" class="tabular-nums" x-text="Number($wire.payNowAmount).toFixed(2)"></span> {{ $receivingInvoice->currency_code ?: 'EGP' }} {{ __('will be recorded when you approve.') }}</p>

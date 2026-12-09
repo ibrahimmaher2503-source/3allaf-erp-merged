@@ -938,7 +938,7 @@ new #[Title('Purchase Orders')] class extends Component
 
                             <div class="col-span-4 sm:col-span-2">
                                 <label class="text-xs font-semibold">{{ __('Quantity') }}</label>
-                                <input data-line-quantity type="number" step="1" min="1" wire:model.live="lineItems.{{ $index }}.quantity_ordered" class="mt-1 h-10 w-full rounded-lg border-zinc-300 text-sm dark:border-zinc-700 dark:bg-zinc-900" required />
+                                <input data-line-quantity type="number" step="any" min="0.0001" inputmode="decimal" wire:model.live="lineItems.{{ $index }}.quantity_ordered" class="mt-1 h-10 w-full rounded-lg border-zinc-300 text-sm dark:border-zinc-700 dark:bg-zinc-900" required />
                             </div>
 
                             <div class="col-span-4 sm:col-span-2">
@@ -948,7 +948,7 @@ new #[Title('Purchase Orders')] class extends Component
 
                             <div class="col-span-4 sm:col-span-2">
                                 <label class="text-xs font-semibold" for="order-line-bonus-{{ $index }}">{{ __('Bonus quantity (free)') }}</label>
-                                <input id="order-line-bonus-{{ $index }}" type="number" step="1" min="0" wire:model.live="lineItems.{{ $index }}.bonus_quantity" class="mt-1 h-10 w-full rounded-lg border-zinc-300 text-sm dark:border-zinc-700 dark:bg-zinc-900" />
+                                <input id="order-line-bonus-{{ $index }}" type="number" step="any" min="0" inputmode="decimal" wire:model.live="lineItems.{{ $index }}.bonus_quantity" class="mt-1 h-10 w-full rounded-lg border-zinc-300 text-sm dark:border-zinc-700 dark:bg-zinc-900" />
                                 <flux:error name="lineItems.{{ $index }}.bonus_quantity" />
                             </div>
 

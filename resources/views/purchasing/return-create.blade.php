@@ -45,7 +45,7 @@
                         <div wire:key="return-mobile-line-{{ $line['purchase_invoice_line_id'] ?: ($line['product_id'] ?? $index) }}" class="space-y-3 rounded-xl border p-4">
                             <div class="font-semibold">{{ $line['product'] }}</div>
                             <div class="grid grid-cols-2 gap-3 text-sm"><div><div class="text-text-muted">الكمية المتاحة</div><div dir="ltr">{{ $line['available'] }}</div></div><div><div class="text-text-muted">تكلفة الوحدة</div><div dir="ltr">{{ $line['unit_cost'] }}</div></div></div>
-                            <flux:input wire:model.live="returnLines.{{ $index }}.quantity" type="number" min="1" step="1" label="الكمية المرتجعة" /><flux:error name="returnLines.{{ $index }}.quantity" />
+                            <flux:input wire:model.live="returnLines.{{ $index }}.quantity" type="number" min="0.0001" step="any" inputmode="decimal" label="الكمية المرتجعة" /><flux:error name="returnLines.{{ $index }}.quantity" />
                             <div class="flex items-center justify-between"><span>إجمالي المرتجع: <strong dir="ltr">{{ is_numeric($line['quantity']) ? bcmul((string) $line['quantity'], (string) $line['unit_cost'], 4) : '0.0000' }}</strong></span><flux:button type="button" size="sm" variant="danger" wire:click="removeReturnLine({{ $index }})">حذف</flux:button></div>
                         </div>
                     @endforeach
@@ -55,7 +55,7 @@
                         <tr wire:key="return-create-line-{{ $line['purchase_invoice_line_id'] ?: $line['product_id'] ?? $index }}" class="border-b">
                             <td class="p-3 font-medium">{{ $line['product'] }}</td>
                             <td class="p-3 text-center" dir="ltr">{{ $line['available'] }}</td>
-                            <td class="p-3"><flux:input wire:model.live="returnLines.{{ $index }}.quantity" type="number" min="1" step="1" aria-label="الكمية المرتجعة" /><flux:error name="returnLines.{{ $index }}.quantity" /></td>
+                            <td class="p-3"><flux:input wire:model.live="returnLines.{{ $index }}.quantity" type="number" min="0.0001" step="any" inputmode="decimal" aria-label="الكمية المرتجعة" /><flux:error name="returnLines.{{ $index }}.quantity" /></td>
                             <td class="p-3 text-center" dir="ltr">{{ $line['unit_cost'] }}</td>
                             <td class="p-3 text-center" dir="ltr">{{ is_numeric($line['quantity']) ? bcmul((string) $line['quantity'], (string) $line['unit_cost'], 4) : '0.0000' }}</td>
                             <td class="p-3"><flux:button type="button" size="sm" variant="danger" wire:click="removeReturnLine({{ $index }})">حذف</flux:button></td>

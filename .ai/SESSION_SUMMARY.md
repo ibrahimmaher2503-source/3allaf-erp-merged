@@ -2576,3 +2576,59 @@ Verification actually run:
   - End-to-end MariaDB checks passed across 7 scenarios (retail below threshold, wholesale tier at threshold, multi-unit 25kg bag conversion, POS cart snapshot transition, atomic checkout persistence, customer-special protection, scale barcode base weight resolution, and `/catalog/products/{id}/edit` HTTP 200).
   - Live Arabic RTL browser verification on `http://127.0.0.1:8155`: verified adding/updating/restoring `10 kg -> قائمة الجملة (22.00 ج.م)` on `/catalog/products/1/edit` with HTTP 200 on all Livewire saves (`تم حفظ بطاقة المنتج بنجاح.`) and zero failed requests, and verified on `/pos` that product `0001-000004` shows `عرض من 10`, starts at `27.00 ج.م`, and switches automatically to `22.00 ج.م` (total `220.00 ج.م`) with `خصم كمية (≥ 10 كجم) · قائمة الجملة` and strikethrough `27.00 ج.م` when quantity is set to `10`.
   - Not yet committed/pushed to GitHub.
+
+## 2026-12-09 — Auto-Route Cash Customer Receipts, Supplier Payments & Expenses Through Active POS Drawer (Owner-Approved Core Change)
+
+- **Task:** Stop forcing users to pick a treasury safe (`cash_account_id`) on cash customer receipts, supplier payments (daily operations and Purchase Invoice Pay Now), and expenses (daily operations and Expenses Report modal); automatically post through the open POS shift drawer (`PosShift` + `CashMovement`) with treasury fallback when no shift is open and zero double counting in `ExpensesReport` or shift closing transfers.
+- **Owner Authorization:** User reviewed `implementation_plan.md` (with disclosed `CORE CHANGE REQUIRED`) and approved proceeding.
+- **Database & Models:**
+  - `database/migrations/2026_12_09_000001_add_shift_id_to_cash_operations_tables.php`: additive nullable `shift_id` foreign keys on `customer_receipts`, `supplier_payments`, and `expenses`.
+  - `app/Modules/Retail/Models/CashMovement.php`: added `TYPE_CUSTOMER_RECEIPT`, `TYPE_SUPPLIER_PAYMENT`, and `TYPE_EXPENSE` constants to `TYPES`.
+  - `CustomerReceipt.php`, `SupplierPayment.php`, `Expense.php`, `CollectPosChangeAsDebtPaymentAction.php`: added `shift_id` fillable/relationship and set `shift_id` on `POS-CHANGE-DEBT` receipts.
+  - `app/Modules/Retail/Support/ActivePosDrawerResolver.php`: resolves active open POS shift for cash operations (actor's open shift first, then sole open shift for company/store), fallback unique active cash safe when no shift is open, and 2-decimal precision validation (`drawerCentAmount()`) to match `cash_movements.amount` (`decimal(14,2)`).
+- **Core Actions:**
+  - Updated `RecordCustomerReceiptAction.php`, `RecordSupplierPaymentAction.php`, `RecordSupplierPaymentWithExcessAction.php`, and `RecordExpenseAction.php` so cash operations without an explicit `cash_account_id` resolve the open `PosShift`, link `shift_id` with `cash_account_id = null`, and post atomic `CashMovement` entries (`+` for customer receipt, `-` for supplier payment/expense), or fall back to the sole treasury safe when no shift is open.
+- **UI & Reporting:**
+  - Updated `FeedStoreOperationsController.php`, `resources/views/feed-store/operations.blade.php`, `resources/views/purchasing/invoices.blade.php`, and `resources/views/platform/reports/expenses.blade.php` to default cash flows to the open POS drawer with a clear status badge and an optional collapsed treasury override `<details>`.
+  - Updated `app/Modules/Reporting/Queries/ExpensesReport.php` to display `shift.cashDrawer` (`{drawer} · وردية #{id}`) for drawer-paid `Expense` rows without double-counting `CashMovement::TYPE_EXPENSE` or mistakenly including `CashMovement::TYPE_SUPPLIER_PAYMENT`.
+  - Updated `resources/views/platform/pos/shifts-history.blade.php` and `resources/views/pages/pos/shift-print-a4.blade.php` with bilingual labels for the three new `CashMovement` types.
+- **Verification:**
+  - `php artisan migrate --force` applied `2026_12_09_000001_add_shift_id_to_cash_operations_tables` on local MariaDB.
+  - `php -l` passed on all modified/new PHP files; `php artisan view:clear`, `php artisan view:cache`, and `npm run build` passed.
+  - End-to-end MariaDB verification (`verify_pos_drawer.php`, transaction-rolled-back) passed all assertions: customer receipt (`+500.00`), supplier payment (`-300.00`), and expense (`-100.00`) shifted `ShiftExpectedTotalsService::derive()` by `+100.00` (`180.00 -> 280.00`) with zero `CashTransaction` duplication, `ExpensesReport` showed the expense once under `درج النقدية الرئيسي · وردية #3` and excluded supplier payments, explicit safe override hit treasury cleanly, and 4-decimal POS drawer amounts were rejected cleanly.
+  - Live Arabic RTL browser verification on `http://127.0.0.1:8155` confirmed `/feed-store/operations`, `/purchasing/invoices`, and `/reports/expenses` all display `درج الـ POS التلقائي` with collapsed advanced treasury fallback, non-cash toggles hide the drawer box cleanly, HTTP 200 across all pages, and zero console/network errors.
+  - Not yet committed/pushed to GitHub.
+
+## 2026-12-09 — Strict Daily Cash Drawer Enforcement for Expenses, Drawer Filter, Treasury Clarification & POS Shift Expense Entry (Owner-Approved Core Change)
+
+- **Task:** Prevent silent fallback of cash expenses to a treasury safe when no POS shift is open, add POS cash drawers to ExpensesReport filtering, align all Arabic UI copy in Expenses Report & Operations, clarify Treasury withdrawal labeling, and add categorized daily drawer expense entry directly on POS shift cash movement page.
+- **Owner Authorization:** User approved the Expenses plan (`implementation_plan.md`) with `implement`.
+- **Changes Applied:**
+  - `app/Modules/CashControl/Actions/RecordExpenseAction.php`: removed `fallbackSingleCashAccount()` so cash expenses without an explicit `cash_account` strictly post to an open `PosShift` drawer or reject clearly asking to open a shift or pick a safe explicitly.
+  - `app/Modules/Reporting/Queries/ExpensesReport.php` & `resources/views/platform/reports/expenses.blade.php`: added `options['cash_drawers']` and `drawer:{id}` filter support; updated modal subtitle and no-open-shift callout (with link to `pos.shift` and collapsed exceptional treasury selector); added `updatedExpenseFormCompanyId()` and `updatedExpenseFormPaymentMethodId()` resets.
+  - `app/Http/Controllers/FeedStoreOperationsController.php` & `resources/views/feed-store/operations.blade.php`: removed `fallbackExpenseAccount` and aligned `#expense` card copy and no-open-shift notice to require POS drawer by default.
+  - `resources/views/platform/treasury/accounts.blade.php`: renamed withdrawal action/modal to «سحب مباشر من الخزنة» with a guidance callout linking daily operational expenses to `reports.expenses`.
+  - `routes/retail.php` & `resources/views/pages/pos/cash-movement.blade.php`: added `POST pos/shift/{shift}/expense` (`pos.shift.expense`), translated all `CashMovement` types into Arabic, and added the categorized daily expense form directly on the shift cash movement screen (`shifts_cash_movements.approve`).
+- **Verification:**
+  - `php -l`, `php artisan route:list --name=pos.shift.expense`, `php artisan view:clear`, `php artisan view:cache`, and `npm run build` all succeeded.
+  - MariaDB transaction-rolled-back check confirmed: open-shift cash expense links `shift_id`, filters cleanly under `drawer:{id}`, explicit treasury safe override does not appear under `drawer:{id}`, and cash expense with no open shift & no explicit safe rejects cleanly instead of silently deducting from treasury.
+  - Live Arabic RTL browser verification on `http://127.0.0.1:8155` confirmed `/reports/expenses`, `/treasury`, `/pos/shift/3/cash-movement`, and `/feed-store/operations#expense` all return HTTP 200 with 0 console/network errors.
+  - Followed immediately by Part 2 below upon owner `yes` approval.
+
+## 2026-12-09 — Fractional / Decimal Quantities Across Opening Inventory, Stock Counts, Product Card, Purchasing & Transfers (Owner-Approved Core Change)
+
+- **Task:** Allow fractional/decimal quantities (e.g. `1.3`, `1.5`, `1.003`) across Opening Inventory, Stock Adjustments, Stock Counts, Product Card (`fractional_quantity`), Purchasing (receiving/orders/returns), Sales Invoices/Returns, and Stock Transfers, while preserving whole-number checks for discrete `PIECE` products when `fractional_quantity` is disabled.
+- **Owner Authorization:** User explicitly confirmed `yes` after reviewing the Core Change disclosure in `implementation_plan.md`.
+- **Changes Applied:**
+  - `app/Modules/Catalog/Models/Product.php`: added centralized `quantityPrecision(): int` returning up to 6 decimals (at least 3 when `fractional_quantity` is true or base unit `decimal_places > 0`, and `0` otherwise).
+  - `app/Modules/Inventory/Actions/SaveOpeningInventoryDraftAction.php`, `ImportOpeningInventoryWorkbookAction.php`, `RecordStockCountLineAction.php`, `PostInventoryMovement.php`, and `SaveInventoryAdjustmentAction.php`: replaced whole-number/zero-decimal restrictions with `$product->quantityPrecision()`.
+  - `resources/views/inventory/opening-workflow.blade.php`: changed quantity input from `min="1" step="1"` to `min="0.0001" step="any" inputmode="decimal"`, updated live/paste validation regexes to allow decimals (`^\d+(?:\.\d{1,6})?$`), and formatted Total Quantity via `ProductQuantity::format()`.
+  - `resources/views/catalog/product-form.blade.php` & `app/Modules/Catalog/Actions/SaveProductAction.php`: removed hardcoded hidden `fractional_quantity=0`, exposed the visible checkbox «السماح بالكميات والأوزان الكسرية (مثل 1.3 أو 1.5)» defaulting to `true`, synced `fractional_quantity || $baseUnit->decimal_places > 0` in `syncUnits()`, and relaxed `reorder_threshold` input to `step="any"`.
+  - `database/migrations/2026_12_09_000002_enable_fractional_quantity_on_fractional_units.php`: backfilled `fractional_quantity = 1` for existing products whose base unit or `unit_of_measure` is fractional (`KG`, `BAG`, `TON`, `LITER`, etc.).
+  - Relaxed `step="1"` and `'integer'` quantity restrictions in `purchasing/invoices.blade.php` (receiving/bonus), `purchasing/orders.blade.php`, `purchasing/returns.blade.php` (`decimal:0,6|gt:0`), `purchasing/return-create.blade.php`, `inventory/transfer-approval-review.blade.php`, `pages/sales/invoices-create.blade.php`, and `pages/returns/index.blade.php`.
+- **Verification:**
+  - `php artisan migrate --force` applied `2026_12_09_000002_enable_fractional_quantity_on_fractional_units` on local MariaDB.
+  - `php -l` passed across all modified/new PHP files; `php artisan view:clear`, `php artisan view:cache`, and `npm run build` succeeded.
+  - MariaDB transaction-rolled-back check (`verify_fractional_inventory.php`) passed all assertions: Product 2 (`BAG`) backfilled `fractional_quantity=1`, Opening Inventory with `1.3` posted `on_hand = 1.300000`, Inventory Adjustment `+0.250` updated `on_hand = 1.550000`, and discrete `PIECE` (`fractional_quantity=0`) still rejected `1.3` cleanly.
+  - Live Arabic RTL browser verification on `http://127.0.0.1:8155` confirmed `/catalog/products/1/edit` displays checked `السماح بالكميات والأوزان الكسرية (مثل 1.3 أو 1.5)` + `reorder_threshold` `step="any"`, and `/inventory/opening` accepts `1.3` in `#opening-quantity-1`, updating `إجمالي الكمية` to `1.3` and line value to `29.25` with zero validation, HTTP, or console errors.
+  - Ready to commit, push to GitHub, and prepare server deploy prompt on request.
