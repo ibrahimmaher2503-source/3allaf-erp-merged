@@ -154,6 +154,18 @@ new class extends Component
         $this->resetPage();
     }
 
+    public function updatedExpenseFormCompanyId(): void
+    {
+        $this->expenseForm['cash_account_id'] = '';
+        $this->resetValidation('expenseForm.cash_account_id');
+    }
+
+    public function updatedExpenseFormPaymentMethodId(): void
+    {
+        $this->expenseForm['cash_account_id'] = '';
+        $this->resetValidation('expenseForm.cash_account_id');
+    }
+
     public function updatedUserId(): void
     {
         $this->selectedEntryKey = null;
@@ -210,15 +222,6 @@ new class extends Component
             : null;
         $cashMethod = PaymentMethod::query()->where('status', 'active')->orderBy('id')->get()->first(fn (PaymentMethod $m): bool => $m->isCash())
             ?? PaymentMethod::query()->where('status', 'active')->orderBy('id')->first();
-        $defaultCashAccount = $defaultCompany
-            ? CashAccount::query()
-                ->where('company_id', $defaultCompany->id)
-                ->where('status', 'active')
-                ->where('type', 'cash')
-                ->where('currency_code', $defaultCompany->currency_code)
-                ->orderBy('id')
-                ->first()
-            : null;
 
         $this->expenseForm = [
             'company_id' => $defaultCompany ? (string) $defaultCompany->id : '',
@@ -226,7 +229,7 @@ new class extends Component
             'amount' => '',
             'date' => now()->toDateString(),
             'payment_method_id' => $cashMethod ? (string) $cashMethod->id : '',
-            'cash_account_id' => $defaultCashAccount ? (string) $defaultCashAccount->id : '',
+            'cash_account_id' => '',
             'description' => '',
             'reference' => '',
         ];
@@ -334,13 +337,11 @@ new class extends Component
         ]);
 
         $method = PaymentMethod::query()->where('status', 'active')->findOrFail((int) $this->expenseForm['payment_method_id']);
-        if ($method->isCash()) {
-            $this->validate([
-                'expenseForm.cash_account_id' => 'required|integer',
-            ], attributes: [
-                'expenseForm.cash_account_id' => $isAr ? 'الخزينة النقدية' : 'Cash account',
-            ]);
-        }
+        $this->validate([
+            'expenseForm.cash_account_id' => 'nullable|integer',
+        ], attributes: [
+            'expenseForm.cash_account_id' => $isAr ? 'الخزينة النقدية' : 'Cash account',
+        ]);
 
         try {
             $companyIds = Store::query()->visibleTo($user)->pluck('company_id')->unique();
@@ -444,6 +445,11 @@ new class extends Component
         $paymentMethods = $data['options']['payment_methods'];
         $selectedMethod = $paymentMethods->firstWhere('id', (int) ($this->expenseForm['payment_method_id'] ?? 0));
         $selectedMethodIsCash = $selectedMethod instanceof PaymentMethod ? $selectedMethod->isCash() : false;
+        $modalCompany = $this->resolveExpenseCompany($user);
+        $drawerResolver = app(\App\Modules\Retail\Support\ActivePosDrawerResolver::class);
+        $activeExpenseShift = $modalCompany
+            ? $drawerResolver->resolveForCashOperation($user, (int) $modalCompany->id, strtoupper((string) ($modalCompany->currency_code ?: 'EGP')))
+            : null;
 
         $hasActiveNarrowing = $this->source !== 'all'
             || $this->categoryKey !== ''
@@ -466,6 +472,7 @@ new class extends Component
             'options' => $data['options'],
             'selectedEntry' => $selectedEntry,
             'selectedMethodIsCash' => $selectedMethodIsCash,
+            'activeExpenseShift' => $activeExpenseShift,
             'hasActiveNarrowing' => $hasActiveNarrowing,
             'hasShiftsHistoryRoute' => Route::has('pos.shifts.history'),
             'hasTreasuryRoute' => Route::has('treasury.accounts'),
@@ -668,13 +675,26 @@ new class extends Component
                 <option value="src:shift_cash_out">{{ $tr('سحوبات أخرى من الدرج', 'POS Drawer Cash-out') }}</option>
             </flux:select>
 
-            <flux:select wire:model.live="cashAccountId" :label="$tr('الخزينة / البنك', 'Cash account')" size="sm">
-                <option value="">{{ $tr('كل الخزائن والأدراج', 'All accounts & drawers') }}</option>
-                @foreach ($options['cash_accounts'] as $acc)
-                    <option value="{{ $acc->id }}">
-                        {{ $isArabic ? $acc->name_ar : ($acc->name_en ?: $acc->name_ar) }}
-                    </option>
-                @endforeach
+            <flux:select wire:model.live="cashAccountId" :label="$tr('الدرج / الخزينة', 'Drawer / account')" size="sm">
+                <option value="">{{ $tr('كل الأدراج والخزائن', 'All drawers & accounts') }}</option>
+                @if ($options['cash_drawers']->isNotEmpty())
+                    <optgroup label="{{ $tr('أدراج النقدية اليومية (POS)', 'Daily POS cash drawers') }}">
+                        @foreach ($options['cash_drawers'] as $drw)
+                            <option value="drawer:{{ $drw->id }}">
+                                {{ $isArabic ? $drw->name_ar : ($drw->name_en ?: $drw->name_ar) }}
+                            </option>
+                        @endforeach
+                    </optgroup>
+                @endif
+                @if ($options['cash_accounts']->isNotEmpty())
+                    <optgroup label="{{ $tr('الخزائن والبنوك', 'Treasury & banks') }}">
+                        @foreach ($options['cash_accounts'] as $acc)
+                            <option value="{{ $acc->id }}">
+                                {{ $isArabic ? $acc->name_ar : ($acc->name_en ?: $acc->name_ar) }}
+                            </option>
+                        @endforeach
+                    </optgroup>
+                @endif
             </flux:select>
 
             <flux:input
@@ -1052,7 +1072,7 @@ new class extends Component
                 <div>
                     <flux:heading size="lg">{{ $tr('تسجيل مصروف جديد', 'Record a new expense') }}</flux:heading>
                     <p class="mt-1 text-xs text-text-muted">
-                        {{ $tr('سجّل المصروف ببساطة وهيتخصم تلقائياً من الخزينة (لو نقدي) وهيظهر فوراً في التقرير.', 'Record an expense easily — cash expenses deduct automatically from the chosen safe and appear in this report.') }}
+                        {{ $tr('سجّل المصروف ببساطة وهيتخصم تلقائياً من درج النقدية اليومي (وردية الـ POS المفتوحة) وهيظهر فوراً في التقرير.', 'Record an expense easily — cash expenses deduct automatically from your daily POS cash drawer and appear immediately in this report.') }}
                     </p>
                 </div>
 
@@ -1122,12 +1142,46 @@ new class extends Component
                     </flux:select>
 
                     @if ($selectedMethodIsCash)
-                        <flux:select wire:model="expenseForm.cash_account_id" :label="$tr('من أنهي خزينة؟ (نقدي)', 'From cash safe')">
-                            <option value="">{{ $tr('اختر الخزينة النقدية...', 'Select cash account...') }}</option>
-                            @foreach ($cashOnlyAccounts as $cashAcc)
-                                <option value="{{ $cashAcc->id }}">{{ $isArabic ? $cashAcc->name_ar : ($cashAcc->name_en ?: $cashAcc->name_ar) }}</option>
-                            @endforeach
-                        </flux:select>
+                        @if ($activeExpenseShift !== null)
+                            <div class="space-y-1.5">
+                                <div class="rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/30 dark:text-amber-200">
+                                    <p class="font-semibold">{{ $tr('درج النقدية اليومي (POS)', 'Daily POS cash drawer') }}</p>
+                                    <p class="mt-0.5">{{ $tr('سيُخصم تلقائيًا من درج الوردية المفتوحة:', 'Paid automatically from open POS shift drawer:') }} <strong>{{ $isArabic ? ($activeExpenseShift->cashDrawer?->name_ar ?: '—') : ($activeExpenseShift->cashDrawer?->name_en ?: $activeExpenseShift->cashDrawer?->name_ar ?: '—') }}</strong> (#{{ $activeExpenseShift->id }})</p>
+                                </div>
+                                <details class="rounded-lg border border-dashed border-border px-3 py-1.5 text-xs">
+                                    <summary class="cursor-pointer text-text-muted">{{ $tr('خيار استثنائي: الصرف من الخزينة الرئيسية بدل الدرج', 'Exceptional: pay from a treasury safe instead') }}</summary>
+                                    <div class="pt-2">
+                                        <flux:select wire:model="expenseForm.cash_account_id" :label="$tr('حساب الخزينة (اختياري)', 'Treasury safe (optional)')">
+                                            <option value="">{{ $tr('تلقائي (درج النقدية اليومي)', 'Automatic (daily POS drawer)') }}</option>
+                                            @foreach ($cashOnlyAccounts as $cashAcc)
+                                                <option value="{{ $cashAcc->id }}">{{ $isArabic ? $cashAcc->name_ar : ($cashAcc->name_en ?: $cashAcc->name_ar) }}</option>
+                                            @endforeach
+                                        </flux:select>
+                                    </div>
+                                </details>
+                            </div>
+                        @else
+                            <div class="space-y-1.5">
+                                <div class="rounded-xl border border-rose-200 bg-rose-50/80 px-3 py-2 text-xs text-rose-900 dark:border-rose-800/70 dark:bg-rose-950/30 dark:text-rose-200">
+                                    <p class="font-semibold">{{ $tr('لا توجد وردية مفتوحة لدرج النقدية اليومي', 'No open daily cash drawer shift') }}</p>
+                                    <p class="mt-0.5">{{ $tr('افتح وردية الـ POS أولًا ليتم خصم المصروف من الدرج اليومي.', 'Open a POS shift first to deduct from the daily drawer.') }}</p>
+                                    @if (Route::has('pos.shift'))
+                                        <a href="{{ route('pos.shift') }}" class="mt-1 inline-block font-semibold underline">{{ $tr('الانتقال لفتح وردية الدرج الآن', 'Open POS shift') }}</a>
+                                    @endif
+                                </div>
+                                <details class="rounded-lg border border-dashed border-border px-3 py-1.5 text-xs">
+                                    <summary class="cursor-pointer text-text-muted">{{ $tr('خيار استثنائي: الصرف من الخزينة الرئيسية بدون وردية', 'Exceptional: pay from a treasury safe instead') }}</summary>
+                                    <div class="pt-2">
+                                        <flux:select wire:model="expenseForm.cash_account_id" :label="$tr('اختر الخزينة الرئيسية', 'Select treasury safe')">
+                                            <option value="">{{ $tr('اختر الخزينة النقدية...', 'Select cash account...') }}</option>
+                                            @foreach ($cashOnlyAccounts as $cashAcc)
+                                                <option value="{{ $cashAcc->id }}">{{ $isArabic ? $cashAcc->name_ar : ($cashAcc->name_en ?: $cashAcc->name_ar) }}</option>
+                                            @endforeach
+                                        </flux:select>
+                                    </div>
+                                </details>
+                            </div>
+                        @endif
                     @endif
                 </div>
 

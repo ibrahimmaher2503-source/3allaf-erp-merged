@@ -14,7 +14,10 @@ use App\Modules\Customer\Support\CustomerBalance;
 use App\Modules\Platform\Actions\RecordAuditEvent;
 use App\Modules\Platform\Models\PaymentMethod;
 use App\Modules\Platform\Models\Store;
+use App\Modules\Retail\Models\CashMovement;
+use App\Modules\Retail\Models\PosShift;
 use App\Modules\Retail\Models\Sale;
+use App\Modules\Retail\Support\ActivePosDrawerResolver;
 use App\Support\OldestOutstandingAllocator;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
@@ -45,7 +48,7 @@ final class RecordCustomerReceiptAction
     }
 
     /** @param array<int|string, numeric-string> $allocations */
-    public function execute(User $actor, Customer $customer, PaymentMethod $method, string $amount, array $allocations, string $idempotencyKey, ?string $date = null, ?string $reference = null, ?string $notes = null, ?string $evidenceReference = null, ?int $cashAccountId = null, ?Store $collectionStore = null, ?string $currencyCode = null): CustomerReceipt
+    public function execute(User $actor, Customer $customer, PaymentMethod $method, string $amount, array $allocations, string $idempotencyKey, ?string $date = null, ?string $reference = null, ?string $notes = null, ?string $evidenceReference = null, ?int $cashAccountId = null, ?Store $collectionStore = null, ?string $currencyCode = null, ?PosShift $posShift = null): CustomerReceipt
     {
         Gate::forUser($actor)->authorize('customers.edit');
         $amount = $this->positiveMoney($amount);
@@ -80,7 +83,7 @@ final class RecordCustomerReceiptAction
         $payloadHash = hash('sha256', json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
 
         try {
-            return DB::transaction(function () use ($actor, $customer, $collectionStore, $method, $amount, $normalized, $idempotencyKey, $payload, $payloadHash): CustomerReceipt {
+            return DB::transaction(function () use ($actor, $customer, $collectionStore, $method, $amount, $normalized, $idempotencyKey, $payload, $payloadHash, $posShift): CustomerReceipt {
                 $customer = Customer::query()->visibleTo($actor)->lockForUpdate()->findOrFail($customer->id);
                 $collectionStore = Store::query()->with('company')->visibleTo($actor)->where('status', 'active')->lockForUpdate()->findOrFail($collectionStore->id);
                 $existing = CustomerReceipt::query()->where('idempotency_key', $idempotencyKey)->lockForUpdate()->first();
@@ -101,11 +104,11 @@ final class RecordCustomerReceiptAction
                 if (strtoupper((string) $collectionStore->company?->currency_code) !== $payload['currency_code']) {
                     throw new InvalidArgumentException(__('Receipt currency must match the collection company.'));
                 }
-                if ($method->isCash() && $payload['cash_account_id'] === null) {
-                    throw new InvalidArgumentException(__('Cash customer receipts require a cash account.'));
+                if (! $method->isCash() && ($payload['cash_account_id'] !== null || $posShift !== null)) {
+                    throw new InvalidArgumentException(__('Non-cash customer receipts cannot use a cash account or POS drawer.'));
                 }
-                if (! $method->isCash() && $payload['cash_account_id'] !== null) {
-                    throw new InvalidArgumentException(__('Non-cash customer receipts cannot use a cash account.'));
+                if ($payload['cash_account_id'] !== null && $posShift !== null) {
+                    throw new InvalidArgumentException(__('Choose either a treasury cash account or a POS drawer shift, not both.'));
                 }
                 $cashAccount = $payload['cash_account_id'] === null ? null : CashAccount::query()
                     ->where('company_id', $collectionStore->company_id)
@@ -114,6 +117,28 @@ final class RecordCustomerReceiptAction
                     ->where('status', 'active')
                     ->lockForUpdate()
                     ->findOrFail($payload['cash_account_id']);
+                $shift = null;
+                $drawerCents = null;
+                if ($method->isCash() && $cashAccount === null) {
+                    $resolver = app(ActivePosDrawerResolver::class);
+                    if ($posShift !== null) {
+                        $shift = PosShift::query()->open()->with('store')->lockForUpdate()->findOrFail($posShift->id);
+                        if (! $shift->status->acceptsActivity() || (int) $shift->store?->company_id !== (int) $collectionStore->company_id || strtoupper((string) $shift->currency_code) !== $payload['currency_code']) {
+                            throw new InvalidArgumentException(__('Selected POS shift cannot receive cash for this company or currency.'));
+                        }
+                    } else {
+                        $shift = $resolver->resolveForCashOperation($actor, (int) $collectionStore->company_id, $payload['currency_code'], (int) $collectionStore->id, lockForUpdate: true);
+                    }
+                    if ($shift !== null) {
+                        $drawerCents = $resolver->drawerCentAmount($amount);
+                    } else {
+                        $fallback = $resolver->fallbackSingleCashAccount((int) $collectionStore->company_id, $payload['currency_code']);
+                        if ($fallback === null) {
+                            throw new InvalidArgumentException(__('Open a POS shift or select a cash account for cash customer receipts.'));
+                        }
+                        $cashAccount = CashAccount::query()->lockForUpdate()->findOrFail($fallback->id);
+                    }
+                }
 
                 $sales = Sale::query()->visibleTo($actor)->with('store')->whereIn('id', array_keys($normalized))->lockForUpdate()->get()->keyBy('id');
                 if ($sales->count() !== count($normalized)) {
@@ -133,14 +158,29 @@ final class RecordCustomerReceiptAction
                     }
                 }
 
-                $receipt = CustomerReceipt::query()->create(['customer_id' => $customer->id, 'store_id' => $collectionStore->id, 'currency_code' => $payload['currency_code'], 'payment_method_id' => $method->id, 'cash_account_id' => $payload['cash_account_id'], 'receipt_date' => $payload['date'], 'amount' => $amount, 'reference' => $payload['reference'] ?: null, 'evidence_reference' => $payload['evidence_reference'] ?: null, 'notes' => $payload['notes'] ?: null, 'status' => 'approved', 'created_by' => $actor->id, 'approved_by' => $actor->id, 'approved_at' => now(), 'idempotency_key' => $idempotencyKey, 'payload_hash' => $payloadHash]);
+                $receipt = CustomerReceipt::query()->create(['customer_id' => $customer->id, 'store_id' => $collectionStore->id, 'currency_code' => $payload['currency_code'], 'payment_method_id' => $method->id, 'cash_account_id' => $cashAccount?->id, 'shift_id' => $shift?->id, 'receipt_date' => $payload['date'], 'amount' => $amount, 'reference' => $payload['reference'] ?: null, 'evidence_reference' => $payload['evidence_reference'] ?: null, 'notes' => $payload['notes'] ?: null, 'status' => 'approved', 'created_by' => $actor->id, 'approved_by' => $actor->id, 'approved_at' => now(), 'idempotency_key' => $idempotencyKey, 'payload_hash' => $payloadHash]);
                 foreach ($normalized as $saleId => $allocated) {
                     CustomerReceiptAllocation::query()->create(['customer_receipt_id' => $receipt->id, 'sale_id' => $saleId, 'amount' => $allocated]);
                 }
                 if ($cashAccount !== null) {
                     app(RecordCashTransactionAction::class)->execute($actor, $cashAccount, $amount, 'customer_receipt', __('Customer receipt'), 'customer-receipt:'.$receipt->id.':cash', $payload['date'], CustomerReceipt::class, $receipt->id, $payload['reference']);
+                } elseif ($shift !== null && $drawerCents !== null) {
+                    CashMovement::query()->create([
+                        'shift_id' => $shift->getKey(),
+                        'cash_drawer_id' => $shift->cash_drawer_id,
+                        'branch_id' => $shift->branch_id,
+                        'store_id' => $shift->store_id,
+                        'movement_type' => CashMovement::TYPE_CUSTOMER_RECEIPT,
+                        'amount' => $drawerCents,
+                        'reason' => __('Customer receipt: :name', ['name' => $customer->name_ar ?: $customer->name_en ?: ('#'.$customer->id)]),
+                        'reference' => 'customer-receipt:'.$receipt->public_id,
+                        'idempotency_key' => 'CUSTOMER-RECEIPT-DRAWER:'.$receipt->id,
+                        'created_by' => $actor->id,
+                        'approved_by' => $actor->id,
+                        'approved_at' => now(),
+                    ]);
                 }
-                app(RecordAuditEvent::class)->execute('customer_value', 'customer_receipt_recorded', $receipt, after: ['customer_id' => $customer->id, 'store_id' => $collectionStore->id, 'currency_code' => $payload['currency_code'], 'amount' => $amount, 'allocation_count' => count($normalized), 'unallocated_amount' => bcsub($amount, $this->sum($normalized), 4)], branchId: $collectionStore->branch_id, storeId: $collectionStore->id, metadata: ['actor_id' => $actor->id, 'idempotency_key' => $idempotencyKey]);
+                app(RecordAuditEvent::class)->execute('customer_value', 'customer_receipt_recorded', $receipt, after: ['customer_id' => $customer->id, 'store_id' => $collectionStore->id, 'currency_code' => $payload['currency_code'], 'cash_account_id' => $cashAccount?->id, 'shift_id' => $shift?->id, 'amount' => $amount, 'allocation_count' => count($normalized), 'unallocated_amount' => bcsub($amount, $this->sum($normalized), 4)], branchId: $collectionStore->branch_id, storeId: $collectionStore->id, metadata: ['actor_id' => $actor->id, 'idempotency_key' => $idempotencyKey, 'shift_id' => $shift?->id]);
 
                 return $receipt->load('allocations');
             }, 5);

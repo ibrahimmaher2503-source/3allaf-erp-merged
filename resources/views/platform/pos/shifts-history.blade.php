@@ -339,6 +339,9 @@ new class extends Component
         CashMovement::TYPE_PETTY_DISBURSEMENT => $tr('مصروف نثريات (−)', 'Petty expense (−)'),
         CashMovement::TYPE_SAFE_DEPOSIT => $tr('ترحيل للخزينة (−)', 'Safe deposit (−)'),
         CashMovement::TYPE_FLOAT_ADJUSTMENT => $tr('تسوية عهدة', 'Float adjustment'),
+        CashMovement::TYPE_CUSTOMER_RECEIPT => $tr('تحصيل عميل نقدي (+)', 'Customer receipt (+)'),
+        CashMovement::TYPE_SUPPLIER_PAYMENT => $tr('سداد مورد نقدي (−)', 'Supplier payment (−)'),
+        CashMovement::TYPE_EXPENSE => $tr('مصروف نقدي (−)', 'Cash expense (−)'),
         default => $type,
     };
 

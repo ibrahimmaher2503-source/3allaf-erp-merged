@@ -35,6 +35,12 @@ final class CashMovement extends Model implements ImmutableSourceContract
 
     public const TYPE_FLOAT_ADJUSTMENT = 'float_adjustment';
 
+    public const TYPE_CUSTOMER_RECEIPT = 'customer_receipt';
+
+    public const TYPE_SUPPLIER_PAYMENT = 'supplier_payment';
+
+    public const TYPE_EXPENSE = 'expense';
+
     /** @var list<string> */
     public const TYPES = [
         self::TYPE_CASH_IN,
@@ -42,6 +48,9 @@ final class CashMovement extends Model implements ImmutableSourceContract
         self::TYPE_PETTY_DISBURSEMENT,
         self::TYPE_SAFE_DEPOSIT,
         self::TYPE_FLOAT_ADJUSTMENT,
+        self::TYPE_CUSTOMER_RECEIPT,
+        self::TYPE_SUPPLIER_PAYMENT,
+        self::TYPE_EXPENSE,
     ];
 
     protected $fillable = [

@@ -31,6 +31,7 @@ use App\Modules\Purchasing\Models\PurchaseInvoice;
 use App\Modules\Purchasing\Models\SupplierAccountAdjustment;
 use App\Modules\Purchasing\Models\SupplierPayment;
 use App\Modules\Purchasing\Support\SupplierBalance;
+use App\Modules\Retail\Support\ActivePosDrawerResolver;
 use App\Support\UserSafeError;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\RedirectResponse;
@@ -133,12 +134,42 @@ final class FeedStoreOperationsController extends Controller
         $selectedCustomerBalance = $canCustomerDebts && $selectedCustomer ? app(CustomerBalance::class)->for($selectedCustomer, $customerCurrency) : null;
         $selectedSupplierBalance = $selectedSupplier ? app(SupplierBalance::class)->for($selectedSupplier, $supplierCurrency) : null;
 
+        $drawerResolver = app(ActivePosDrawerResolver::class);
+        $companiesCollection = $canCashControl ? Company::query()->whereIn('id', $companyIds)->where('status', 'active')->orderBy('name_ar')->get() : collect();
+        $customerShiftStore = $selectedStore ?? $defaultStore ?? ($stores->count() === 1 ? $stores->first() : null);
+        $customerCompanyId = (int) ($customerShiftStore?->company_id ?: $paymentCompanies->first()?->id ?: 0);
+        $activeCustomerShift = $canCustomerReceipts && $customerCompanyId > 0
+            ? $drawerResolver->resolveForCashOperation($actor, $customerCompanyId, $customerCurrency, $customerShiftStore?->id)
+            : null;
+        $fallbackCustomerAccount = ($canCustomerReceipts && $activeCustomerShift === null && $customerCompanyId > 0)
+            ? $drawerResolver->fallbackSingleCashAccount($customerCompanyId, $customerCurrency)
+            : null;
+
+        $supplierCompany = $selectedCompany ?? $paymentCompanies->first();
+        $activeSupplierShift = $canSupplierPayments && $supplierCompany !== null
+            ? $drawerResolver->resolveForCashOperation($actor, (int) $supplierCompany->id, $supplierCurrency)
+            : null;
+        $fallbackSupplierAccount = ($canSupplierPayments && $activeSupplierShift === null && $supplierCompany !== null)
+            ? $drawerResolver->fallbackSingleCashAccount((int) $supplierCompany->id, $supplierCurrency)
+            : null;
+
+        $expenseCompany = $companiesCollection->first();
+        $expenseCurrency = strtoupper((string) ($expenseCompany?->currency_code ?: 'EGP'));
+        $activeExpenseShift = $canCashControl && $expenseCompany !== null
+            ? $drawerResolver->resolveForCashOperation($actor, (int) $expenseCompany->id, $expenseCurrency)
+            : null;
+
         return view('feed-store.operations', [
             'canCustomerDebts' => $canCustomerDebts,
             'selectedCustomerBalance' => $selectedCustomerBalance,
             'selectedSupplierBalance' => $selectedSupplierBalance,
             'customerCurrency' => $customerCurrency,
             'supplierCurrency' => $supplierCurrency,
+            'activeCustomerShift' => $activeCustomerShift,
+            'fallbackCustomerAccount' => $fallbackCustomerAccount,
+            'activeSupplierShift' => $activeSupplierShift,
+            'fallbackSupplierAccount' => $fallbackSupplierAccount,
+            'activeExpenseShift' => $activeExpenseShift,
             'customerDebts' => $canCustomerDebts ? CustomerAccountAdjustment::query()->with('customer')->whereIn('customer_id', $visibleCustomerIds)->whereNull('sale_id')->latest('id')->limit(10)->get() : collect(),
             'supplierDebts' => $canSupplierPayments ? SupplierAccountAdjustment::query()->with('supplier')->whereNull('purchase_invoice_id')->latest('id')->limit(10)->get() : collect(),
             'customers' => $customers,
@@ -158,12 +189,12 @@ final class FeedStoreOperationsController extends Controller
             'proposalError' => $proposalError,
             'methods' => PaymentMethod::query()->where('status', 'active')->orderBy('name_ar')->get(),
             'accounts' => CashAccount::query()->whereIn('company_id', $companyIds)->where('status', 'active')->orderBy('name_ar')->get(),
-            'companies' => $canCashControl ? Company::query()->whereIn('id', $companyIds)->where('status', 'active')->orderBy('name_ar')->get() : collect(),
+            'companies' => $companiesCollection,
             'categories' => $canCashControl ? ExpenseCategory::query()->whereIn('company_id', $companyIds)->where('active', true)->orderBy('name_ar')->get() : collect(),
             'products' => $canBatchMaintenance ? Product::query()->where('status', 'active')->where('track_batches', true)->orderBy('name_ar')->limit(100)->get() : collect(),
-            'receipts' => $canCustomerReceipts ? CustomerReceipt::query()->with('customer')->whereIn('customer_id', $visibleCustomerIds)->latest()->limit(25)->get() : collect(),
-            'payments' => $canSupplierPayments ? SupplierPayment::query()->with('supplier')->whereHas('allocations.purchaseInvoice', fn ($query) => $query->whereIn('store_id', $storeIds))->latest()->limit(25)->get() : collect(),
-            'expenses' => $canCashControl ? Expense::query()->with('category')->whereIn('company_id', $companyIds)->latest('expense_date')->limit(25)->get() : collect(),
+            'receipts' => $canCustomerReceipts ? CustomerReceipt::query()->with(['customer', 'shift.cashDrawer', 'cashAccount'])->whereIn('customer_id', $visibleCustomerIds)->latest()->limit(25)->get() : collect(),
+            'payments' => $canSupplierPayments ? SupplierPayment::query()->with(['supplier', 'shift.cashDrawer', 'cashAccount'])->whereHas('allocations.purchaseInvoice', fn ($query) => $query->whereIn('store_id', $storeIds))->latest()->limit(25)->get() : collect(),
+            'expenses' => $canCashControl ? Expense::query()->with(['category', 'shift.cashDrawer', 'cashAccount'])->whereIn('company_id', $companyIds)->latest('expense_date')->limit(25)->get() : collect(),
             'transactions' => $canCashControl ? CashTransaction::query()->with('cashAccount')->whereIn('cash_account_id', CashAccount::query()->whereIn('company_id', $companyIds)->select('id'))->latest('transaction_date')->limit(25)->get() : collect(),
             'batches' => $canBatchMaintenance ? InventoryBatch::query()->with('product')->whereHas('product', fn ($query) => $query->where('status', 'active')->where('track_batches', true))->latest()->limit(25)->get() : collect(),
         ]);

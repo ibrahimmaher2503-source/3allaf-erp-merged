@@ -576,7 +576,7 @@ new #[Title('Treasury accounts')] class extends Component
             <flux:button href="{{ route('pos.shifts.history') }}" variant="subtle" icon="clock" wire:navigate>{{ $tr('سجل كل الورديات', 'Shifts history') }}</flux:button>
             @can('shifts_cash_movements.approve')
                 <flux:button type="button" variant="filled" icon="plus-circle" class="!bg-emerald-600 !text-white hover:!bg-emerald-700" wire:click="openCashFlowModal('in')">{{ $tr('إيداع في الخزنة', 'Cash in') }}</flux:button>
-                <flux:button type="button" variant="filled" icon="minus-circle" class="!bg-rose-600 !text-white hover:!bg-rose-700" wire:click="openCashFlowModal('out')">{{ $tr('سحب / مصروف', 'Cash out') }}</flux:button>
+                <flux:button type="button" variant="filled" icon="minus-circle" class="!bg-rose-600 !text-white hover:!bg-rose-700" wire:click="openCashFlowModal('out')">{{ $tr('سحب مباشر من الخزنة', 'Treasury withdrawal') }}</flux:button>
                 <flux:button type="button" variant="filled" icon="arrows-right-left" wire:click="openTransferModal">{{ __('Transfer between accounts') }}</flux:button>
                 <flux:button type="button" variant="primary" icon="plus" wire:click="openCreateModal">{{ __('Add treasury account') }}</flux:button>
             @endcan
@@ -906,17 +906,23 @@ new #[Title('Treasury accounts')] class extends Component
     <flux:modal wire:model.self="showCashFlowModal" class="max-w-xl space-y-6">
         <div>
             <flux:heading size="lg">
-                {{ $cashFlowDirection === 'out' ? $tr('تسجيل سحب / مصروف من الخزينة', 'Record cash withdrawal / expense') : $tr('تسجيل إيداع مباشر في الخزينة', 'Record cash deposit') }}
+                {{ $cashFlowDirection === 'out' ? $tr('تسجيل سحب مباشر من الخزينة', 'Record direct treasury withdrawal') : $tr('تسجيل إيداع مباشر في الخزينة', 'Record cash deposit') }}
             </flux:heading>
             <flux:text>
-                {{ $cashFlowDirection === 'out' ? $tr('تسجيل مبلغ خارج من الخزينة أو الحساب مع ذكر السبب.', 'Record money paid out of an account with a clear reason.') : $tr('تسجيل مبلغ داخل إلى الخزينة أو الحساب البنكي فوراً.', 'Record money deposited directly into an account.') }}
+                {{ $cashFlowDirection === 'out' ? $tr('سحب إداري أو مسحوبات مالك مباشرة من الخزينة الرئيسية أو البنك.', 'Administrative or owner withdrawal directly from a treasury safe or bank account.') : $tr('تسجيل مبلغ داخل إلى الخزينة أو الحساب البنكي فوراً.', 'Record money deposited directly into an account.') }}
             </flux:text>
+            @if ($cashFlowDirection === 'out' && Route::has('reports.expenses'))
+                <div class="mt-2 rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/30 dark:text-amber-200">
+                    {{ $tr('لتسجيل المصروفات التشغيلية اليومية من درج النقدية اليومي (الـ POS)، انتقل إلى:', 'To record daily operational expenses from the POS cash drawer, go to:') }}
+                    <a href="{{ route('reports.expenses') }}" class="font-bold underline" wire:navigate>{{ $tr('شاشة المصروفات اليومية', 'Daily expenses screen') }}</a>
+                </div>
+            @endif
         </div>
         @php($cashFlowBalance = filled($cashFlowForm['account_id'] ?? '') ? (string) ($activeBalances->get((int) $cashFlowForm['account_id']) ?? '0') : null)
         <form wire:submit="recordCashFlow" class="grid gap-4 sm:grid-cols-2">
             <div class="flex gap-2 sm:col-span-2">
                 <flux:button type="button" class="flex-1" :variant="$cashFlowDirection === 'in' ? 'primary' : 'subtle'" icon="plus-circle" wire:click="$set('cashFlowDirection', 'in')">{{ $tr('إيداع (+)', 'Deposit (+)') }}</flux:button>
-                <flux:button type="button" class="flex-1" :variant="$cashFlowDirection === 'out' ? 'danger' : 'subtle'" icon="minus-circle" wire:click="$set('cashFlowDirection', 'out')">{{ $tr('سحب / مصروف (−)', 'Withdrawal (−)') }}</flux:button>
+                <flux:button type="button" class="flex-1" :variant="$cashFlowDirection === 'out' ? 'danger' : 'subtle'" icon="minus-circle" wire:click="$set('cashFlowDirection', 'out')">{{ $tr('سحب مباشر (−)', 'Withdrawal (−)') }}</flux:button>
             </div>
             <div class="sm:col-span-2">
                 <flux:select wire:model.live="cashFlowForm.account_id" :label="$tr('الحساب / الخزينة', __('Account'))" required>
@@ -931,7 +937,7 @@ new #[Title('Treasury accounts')] class extends Component
             </div>
             <flux:input wire:model="cashFlowForm.amount" type="number" step="0.01" min="0.01" :label="__('Amount')" dir="ltr" required />
             <flux:input wire:model="cashFlowForm.date" type="date" :label="__('Date')" max="{{ now()->toDateString() }}" required />
-            <flux:input wire:model="cashFlowForm.description" :label="$tr('السبب / البيان', __('Description'))" :placeholder="$cashFlowDirection === 'out' ? $tr('مثال: مصروف كهرباء / سحب مالك', 'Example: utility bill or owner draw') : $tr('مثال: تغذية خزينة / رأس مال إضافي', 'Example: cash top-up')" class="sm:col-span-2" required />
+            <flux:input wire:model="cashFlowForm.description" :label="$tr('السبب / البيان', __('Description'))" :placeholder="$cashFlowDirection === 'out' ? $tr('مثال: سحب مالك / إيداع بنكي يدوي', 'Example: owner draw / manual treasury withdrawal') : $tr('مثال: تغذية خزينة / رأس مال إضافي', 'Example: cash top-up')" class="sm:col-span-2" required />
             <flux:input wire:model="cashFlowForm.reference" :label="$tr('رقم مرجعي أو إيصال (اختياري)', __('Reference (optional)'))" dir="ltr" class="sm:col-span-2" />
             <div class="flex justify-end gap-2 sm:col-span-2">
                 <flux:modal.close><flux:button variant="ghost">{{ __('Cancel') }}</flux:button></flux:modal.close>

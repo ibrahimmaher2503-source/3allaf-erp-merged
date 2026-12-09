@@ -9,6 +9,8 @@
         $localizedName = fn ($record) => $record ? ($isArabic ? ($record->name_ar ?: $record->name_en) : ($record->name_en ?: $record->name_ar)) : '—';
         $customerValues = old('form_context') === 'customer' ? old('allocations', []) : $customerAllocations;
         $supplierValues = old('form_context') === 'supplier' ? old('allocations', []) : $supplierAllocations;
+        $cashMethodIds = $methods->filter->isCash()->pluck('id')->map(fn ($id) => (string) $id)->values();
+        $defaultCashMethodId = (string) ($methods->first(fn ($m) => $m->isCash())?->id ?? '');
     @endphp
 
     <nav aria-label="{{ __('Operations') }}" class="sticky top-2 z-20 -mx-1 overflow-x-auto rounded-xl border border-border bg-surface/95 p-1 shadow-sm backdrop-blur">
@@ -41,18 +43,38 @@
                     @if($customerSearch !== '' && $customers->isEmpty())<p class="mt-2 text-sm" role="status">{{ str_starts_with(app()->getLocale(), 'ar') ? 'لا يوجد عميل مطابق داخل نطاقك. جرّب جزءًا من الاسم أو رقم الهاتف.' : 'No matching authorized customer. Try part of the name or phone.' }}</p>@endif
                     @error('customer_search')<p class="mt-2 text-sm text-red-600">{{ $message }}</p>@enderror
                 </form>
-            <form method="POST" action="{{ route('feed-store.customer-receipts.store') }}" class="grid gap-4 p-5 sm:grid-cols-2" x-data="{ customerId: @js((string) old('customer_id', request('customer_id', ''))), storeId: @js((string) old('collection_store_id', request('collection_store_id', $defaultStore?->id))), amount: @js((string) old('amount', request('amount', ''))), allocations: @js(collect($customerValues)->map(fn($value) => (string) $value)->all()), total() { return Object.values(this.allocations).reduce((sum, value) => sum + (Number(value) || 0), 0) } }">@csrf
+            @php
+                $custFormMethod = old('form_context') === 'customer' ? (string) old('payment_method_id', $defaultCashMethodId) : (string) request('payment_method_id', $defaultCashMethodId);
+                $custFormCashAcc = old('form_context') === 'customer' ? (string) old('cash_account_id', '') : (string) request('cash_account_id', $activeCustomerShift === null && $fallbackCustomerAccount ? (string) $fallbackCustomerAccount->id : '');
+            @endphp
+            <form method="POST" action="{{ route('feed-store.customer-receipts.store') }}" class="grid gap-4 p-5 sm:grid-cols-2" x-data="{ customerId: @js((string) old('customer_id', request('customer_id', ''))), storeId: @js((string) old('collection_store_id', request('collection_store_id', $defaultStore?->id))), amount: @js((string) old('amount', request('amount', ''))), methodId: @js($custFormMethod), cashAccountId: @js($custFormCashAcc), cashMethods: @js($cashMethodIds), allocations: @js(collect($customerValues)->map(fn($value) => (string) $value)->all()), isCash() { return this.cashMethods.includes(String(this.methodId)); }, total() { return Object.values(this.allocations).reduce((sum, value) => sum + (Number(value) || 0), 0) } }" x-effect="if (methodId && !isCash()) { cashAccountId = ''; }">@csrf
                 <input type="hidden" name="form_context" value="customer">
                 <input type="hidden" name="idempotency_key" value="{{ (string) Illuminate\Support\Str::uuid() }}">
                 <flux:select name="customer_id" x-model="customerId" :label="__('Customer')" required><option value="">{{ __('Select customer') }}</option>@foreach($customers as $customer)<option value="{{ $customer->id }}" @selected((string) old('customer_id', request('customer_id')) === (string) $customer->id)>{{ $localizedName($customer) }} · {{ $customer->phone_display }} · {{ __(['cash' => 'Cash customer', 'credit' => 'Credit customer', 'both' => 'Cash and credit customer'][$customer->customer_type] ?? 'Not specified') }}</option>@endforeach</flux:select>
                 @if($stores->count() === 1)<input type="hidden" name="collection_store_id" x-model="storeId" value="{{ $stores->first()->id }}">@else<flux:select name="collection_store_id" x-model="storeId" :label="__('Collection store')" required><option value="">{{ __('Select store') }}</option>@foreach($stores as $store)<option value="{{ $store->id }}" @selected((string) old('collection_store_id', request('collection_store_id', $defaultStore?->id ?: $selectedCustomer?->created_store_id)) === (string) $store->id)>{{ $localizedName($store) }}{{ $defaultStore?->is($store) ? ' · '.__('Primary') : '' }}</option>@endforeach</flux:select>@endif
                 <input type="hidden" name="currency_code" value="{{ old('currency_code', request('currency_code', $selectedStore?->company?->currency_code ?: 'EGP')) }}">
-                <flux:input name="amount" x-model="amount" type="number" min="0.0001" step="0.0001" :label="__('Amount')" required />
+                <flux:input name="amount" x-model="amount" type="number" min="0.01" step="0.01" :label="__('Amount')" required />
                 <flux:input name="date" type="date" :value="old('date', request('date', now()->toDateString()))" :label="__('Date')" required />
-                <flux:select name="payment_method_id" :label="__('Payment method')" required><option value="">{{ __('Select payment method') }}</option>@foreach($methods as $method)<option value="{{ $method->id }}" @selected((string) old('payment_method_id', request('payment_method_id')) === (string) $method->id)>{{ $localizedName($method) }}</option>@endforeach</flux:select>
-                <div class="grid gap-1">
-                    <flux:select name="cash_account_id" :label="__('Cash account')"><option value="">{{ __('Required for cash receipts') }}</option>@foreach($accounts as $account)<option value="{{ $account->id }}" @selected((string) old('cash_account_id', request('cash_account_id')) === (string) $account->id)>{{ $localizedName($account) }}</option>@endforeach</flux:select>
-                    <p class="text-xs text-zinc-500 dark:text-zinc-400">{{ __('Cash account help') }}</p>
+                <flux:select name="payment_method_id" x-model="methodId" :label="__('Payment method')" required><option value="">{{ __('Select payment method') }}</option>@foreach($methods as $method)<option value="{{ $method->id }}" @selected($custFormMethod === (string) $method->id)>{{ $localizedName($method) }}</option>@endforeach</flux:select>
+                <div class="grid gap-2" x-show="!methodId || isCash()" x-cloak>
+                    @if($activeCustomerShift !== null)
+                        <div class="rounded-xl border border-emerald-200 bg-emerald-50/80 px-3 py-2.5 text-xs text-emerald-900 dark:border-emerald-800/70 dark:bg-emerald-950/30 dark:text-emerald-200">
+                            <p class="font-semibold">{{ $isArabic ? 'درج الـ POS التلقائي' : 'Automatic POS drawer' }}</p>
+                            <p class="mt-0.5">{{ $isArabic ? 'سيتم التحصيل تلقائيًا في درج الوردية المفتوحة:' : 'Automatically collected into open POS shift drawer:' }} <strong>{{ $localizedName($activeCustomerShift->cashDrawer) }}</strong> ({{ $isArabic ? 'وردية' : 'Shift' }} #{{ $activeCustomerShift->id }})</p>
+                        </div>
+                        <details class="rounded-lg border border-dashed border-border px-3 py-1.5 text-xs">
+                            <summary class="cursor-pointer font-medium text-text-muted">{{ $isArabic ? 'خيار متقدم: التحصيل في خزينة رئيسية بدل الدرج' : 'Advanced: collect into a treasury cash safe instead' }}</summary>
+                            <div class="pt-2"><flux:select name="cash_account_id" x-model="cashAccountId" :label="__('Cash account')"><option value="">{{ $isArabic ? 'تلقائي (درج الوردية المفتوحة)' : 'Automatic (open POS drawer)' }}</option>@foreach($accounts->where('type', 'cash') as $account)<option value="{{ $account->id }}" @selected($custFormCashAcc === (string) $account->id)>{{ $localizedName($account) }}</option>@endforeach</flux:select></div>
+                        </details>
+                    @elseif($fallbackCustomerAccount !== null)
+                        <div class="rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2.5 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/30 dark:text-amber-200">
+                            <p class="font-semibold">{{ $isArabic ? 'لا توجد وردية POS مفتوحة حاليًا' : 'No open POS shift right now' }}</p>
+                            <p class="mt-0.5">{{ $isArabic ? 'سيتم الترحيل تلقائيًا إلى الخزينة:' : 'Automatically routed to treasury safe:' }} <strong>{{ $localizedName($fallbackCustomerAccount) }}</strong></p>
+                        </div>
+                        <input type="hidden" name="cash_account_id" x-model="cashAccountId">
+                    @else
+                        <flux:select name="cash_account_id" x-model="cashAccountId" :label="__('Cash account')"><option value="">{{ $isArabic ? 'اختر الخزينة (لا توجد وردية مفتوحة)' : 'Select cash account (no open shift)' }}</option>@foreach($accounts->where('type', 'cash') as $account)<option value="{{ $account->id }}" @selected($custFormCashAcc === (string) $account->id)>{{ $localizedName($account) }}</option>@endforeach</flux:select>
+                    @endif
                 </div>
                 <div class="sm:col-span-2 rounded-lg border border-zinc-200 dark:border-zinc-700">
                     <div class="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 px-3 py-2 dark:border-zinc-700">
@@ -90,7 +112,11 @@
                     <div><flux:heading size="lg">{{ __('Supplier payment') }}</flux:heading><flux:text>{{ __('Allocate one payment across approved purchase invoices. Supplier advances are not supported.') }}</flux:text></div>
                 </div>
             </div>
-            <form method="POST" action="{{ route('feed-store.supplier-payments.store') }}" class="grid gap-4 p-5 sm:grid-cols-2" x-data="{ amount: @js((string) old('amount', request('amount', ''))), allocations: @js(collect($supplierValues)->map(fn($value) => (string) $value)->all()), total() { return Object.values(this.allocations).reduce((sum, value) => sum + (Number(value) || 0), 0) } }">@csrf
+            @php
+                $supFormMethod = old('form_context') === 'supplier' ? (string) old('payment_method_id', $defaultCashMethodId) : (string) request('payment_method_id', $defaultCashMethodId);
+                $supFormCashAcc = old('form_context') === 'supplier' ? (string) old('cash_account_id', '') : (string) request('cash_account_id', $activeSupplierShift === null && $fallbackSupplierAccount ? (string) $fallbackSupplierAccount->id : '');
+            @endphp
+            <form method="POST" action="{{ route('feed-store.supplier-payments.store') }}" class="grid gap-4 p-5 sm:grid-cols-2" x-data="{ amount: @js((string) old('amount', request('amount', ''))), methodId: @js($supFormMethod), cashAccountId: @js($supFormCashAcc), cashMethods: @js($cashMethodIds), allocations: @js(collect($supplierValues)->map(fn($value) => (string) $value)->all()), isCash() { return this.cashMethods.includes(String(this.methodId)); }, total() { return Object.values(this.allocations).reduce((sum, value) => sum + (Number(value) || 0), 0) } }" x-effect="if (methodId && !isCash()) { cashAccountId = ''; }">@csrf
                 <input type="hidden" name="form_context" value="supplier">
                 <input type="hidden" name="idempotency_key" value="{{ (string) Illuminate\Support\Str::uuid() }}">
                 <flux:select name="supplier_id" :label="__('Supplier')" required><option value="">{{ __('Select supplier') }}</option>@foreach($suppliers as $supplier)<option value="{{ $supplier->id }}" @selected((string) old('supplier_id', request('supplier_id')) === (string) $supplier->id)>{{ $localizedName($supplier) }}</option>@endforeach</flux:select>
@@ -106,12 +132,28 @@
                     </label>
                 @endif
                 <input type="hidden" name="currency_code" value="{{ old('currency_code', request('currency_code', $selectedCompany?->currency_code ?: 'EGP')) }}">
-                <flux:input name="amount" x-model="amount" type="number" min="0.0001" step="0.0001" :label="__('Amount')" required />
+                <flux:input name="amount" x-model="amount" type="number" min="0.01" step="0.01" :label="__('Amount')" required />
                 <flux:input name="date" type="date" :value="old('date', request('date', now()->toDateString()))" :label="__('Date')" required />
-                <flux:select name="payment_method_id" :label="__('Payment method')" required><option value="">{{ __('Select payment method') }}</option>@foreach($methods as $method)<option value="{{ $method->id }}" @selected((string) old('payment_method_id', request('payment_method_id')) === (string) $method->id)>{{ $localizedName($method) }}</option>@endforeach</flux:select>
-                <div class="grid gap-1">
-                    <flux:select name="cash_account_id" :label="__('Cash account')"><option value="">{{ __('Required for cash payments') }}</option>@foreach($accounts as $account)<option value="{{ $account->id }}" @selected((string) old('cash_account_id', request('cash_account_id')) === (string) $account->id)>{{ $localizedName($account) }}</option>@endforeach</flux:select>
-                    <p class="text-xs text-zinc-500 dark:text-zinc-400">{{ __('Cash account help') }}</p>
+                <flux:select name="payment_method_id" x-model="methodId" :label="__('Payment method')" required><option value="">{{ __('Select payment method') }}</option>@foreach($methods as $method)<option value="{{ $method->id }}" @selected($supFormMethod === (string) $method->id)>{{ $localizedName($method) }}</option>@endforeach</flux:select>
+                <div class="grid gap-2" x-show="!methodId || isCash()" x-cloak>
+                    @if($activeSupplierShift !== null)
+                        <div class="rounded-xl border border-sky-200 bg-sky-50/80 px-3 py-2.5 text-xs text-sky-900 dark:border-sky-800/70 dark:bg-sky-950/30 dark:text-sky-200">
+                            <p class="font-semibold">{{ $isArabic ? 'درج الـ POS التلقائي' : 'Automatic POS drawer' }}</p>
+                            <p class="mt-0.5">{{ $isArabic ? 'سيتم الصرف تلقائيًا من درج الوردية المفتوحة:' : 'Automatically paid from open POS shift drawer:' }} <strong>{{ $localizedName($activeSupplierShift->cashDrawer) }}</strong> ({{ $isArabic ? 'وردية' : 'Shift' }} #{{ $activeSupplierShift->id }})</p>
+                        </div>
+                        <details class="rounded-lg border border-dashed border-border px-3 py-1.5 text-xs">
+                            <summary class="cursor-pointer font-medium text-text-muted">{{ $isArabic ? 'خيار متقدم: السداد من خزينة رئيسية بدل الدرج' : 'Advanced: pay from a treasury cash safe instead' }}</summary>
+                            <div class="pt-2"><flux:select name="cash_account_id" x-model="cashAccountId" :label="__('Cash account')"><option value="">{{ $isArabic ? 'تلقائي (درج الوردية المفتوحة)' : 'Automatic (open POS drawer)' }}</option>@foreach($accounts->where('type', 'cash') as $account)<option value="{{ $account->id }}" @selected($supFormCashAcc === (string) $account->id)>{{ $localizedName($account) }}</option>@endforeach</flux:select></div>
+                        </details>
+                    @elseif($fallbackSupplierAccount !== null)
+                        <div class="rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2.5 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/30 dark:text-amber-200">
+                            <p class="font-semibold">{{ $isArabic ? 'لا توجد وردية POS مفتوحة حاليًا' : 'No open POS shift right now' }}</p>
+                            <p class="mt-0.5">{{ $isArabic ? 'سيتم الصرف تلقائيًا من الخزينة:' : 'Automatically routed from treasury safe:' }} <strong>{{ $localizedName($fallbackSupplierAccount) }}</strong></p>
+                        </div>
+                        <input type="hidden" name="cash_account_id" x-model="cashAccountId">
+                    @else
+                        <flux:select name="cash_account_id" x-model="cashAccountId" :label="__('Cash account')"><option value="">{{ $isArabic ? 'اختر الخزينة (لا توجد وردية مفتوحة)' : 'Select cash account (no open shift)' }}</option>@foreach($accounts->where('type', 'cash') as $account)<option value="{{ $account->id }}" @selected($supFormCashAcc === (string) $account->id)>{{ $localizedName($account) }}</option>@endforeach</flux:select>
+                    @endif
                 </div>
                 <div class="sm:col-span-2 rounded-lg border border-zinc-200 dark:border-zinc-700">
                     <div class="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 px-3 py-2 dark:border-zinc-700"><span class="text-sm font-medium">{{ __('Approved purchase invoices') }}</span><flux:button type="submit" size="xs" variant="subtle" name="suggest_supplier" value="1" formmethod="GET" formaction="{{ route('feed-store.operations') }}" formnovalidate>{{ __('Suggest oldest first') }}</flux:button></div>
@@ -229,21 +271,49 @@
             <div class="border-b border-amber-200/70 bg-amber-50/70 p-5 dark:border-amber-900/60 dark:bg-amber-950/20">
                 <div class="flex items-start gap-3">
                     <span class="flex size-10 shrink-0 items-center justify-center rounded-xl bg-amber-500 text-white shadow-sm"><flux:icon name="receipt-percent" class="size-5" /></span>
-                    <div><flux:heading size="lg">{{ __('Expense') }}</flux:heading><flux:text>{{ __('Approved expenses post an append-only treasury transaction when an account is selected.') }}</flux:text></div>
+                    <div><flux:heading size="lg">{{ __('Expense') }}</flux:heading><flux:text>{{ $isArabic ? 'تُخصم المصروفات النقدية تلقائيًا من درج النقدية اليومي المفتوح (الـ POS) وتظهر مباشرةً في تقرير المصروفات.' : 'Cash expenses deduct automatically from the open daily POS drawer and appear directly in the Expenses Report.' }}</flux:text></div>
                 </div>
             </div>
-            <form method="POST" action="{{ route('feed-store.expenses.store') }}" class="grid gap-4 p-5 sm:grid-cols-2">@csrf
+            @php
+                $expFormMethod = old('form_context') === 'expense' ? (string) old('payment_method_id', $defaultCashMethodId) : $defaultCashMethodId;
+                $expFormCashAcc = old('form_context') === 'expense' ? (string) old('cash_account_id', '') : '';
+            @endphp
+            <form method="POST" action="{{ route('feed-store.expenses.store') }}" class="grid gap-4 p-5 sm:grid-cols-2" x-data="{ methodId: @js($expFormMethod), cashAccountId: @js($expFormCashAcc), cashMethods: @js($cashMethodIds), isCash() { return this.cashMethods.includes(String(this.methodId)); } }" x-effect="if (methodId && !isCash()) { cashAccountId = ''; }">@csrf
+                <input type="hidden" name="form_context" value="expense">
                 <input type="hidden" name="idempotency_key" value="{{ (string) Illuminate\Support\Str::uuid() }}">
                 @if($companies->count() === 1)
                     <input type="hidden" name="company_id" value="{{ $companies->first()->id }}">
                 @else
                     <flux:select name="company_id" :label="__('Company / owner')" required>@foreach($companies as $company)<option value="{{ $company->id }}">{{ $localizedName($company) }}</option>@endforeach</flux:select>
                 @endif
-                <flux:select name="expense_category_id" :label="__('Expense category')" required><option value="">{{ __('Select category') }}</option>@foreach($categories as $category)<option value="{{ $category->id }}">{{ $localizedName($category) }}</option>@endforeach</flux:select>
-                <flux:input name="amount" type="number" min="0.0001" step="0.0001" :label="__('Amount')" required />
-                <flux:input name="date" type="date" :value="now()->toDateString()" :label="__('Date')" required />
-                <flux:select name="payment_method_id" :label="__('Payment method')"><option value="">{{ __('Not specified') }}</option>@foreach($methods as $method)<option value="{{ $method->id }}">{{ $localizedName($method) }}</option>@endforeach</flux:select>
-                <flux:select name="cash_account_id" :label="__('Cash account')"><option value="">{{ __('Required for cash expenses') }}</option>@foreach($accounts as $account)<option value="{{ $account->id }}">{{ $localizedName($account) }}</option>@endforeach</flux:select>
+                <flux:select name="expense_category_id" :label="__('Expense category')" required><option value="">{{ __('Select category') }}</option>@foreach($categories as $category)<option value="{{ $category->id }}" @selected((string) old('expense_category_id') === (string) $category->id)>{{ $localizedName($category) }}</option>@endforeach</flux:select>
+                <flux:input name="amount" type="number" min="0.01" step="0.01" :value="old('amount')" :label="__('Amount')" required />
+                <flux:input name="date" type="date" :value="old('date', now()->toDateString())" :label="__('Date')" required />
+                <flux:select name="payment_method_id" x-model="methodId" :label="__('Payment method')"><option value="">{{ __('Not specified') }}</option>@foreach($methods as $method)<option value="{{ $method->id }}" @selected($expFormMethod === (string) $method->id)>{{ $localizedName($method) }}</option>@endforeach</flux:select>
+                <div class="grid gap-2" x-show="isCash()" x-cloak>
+                    @if($activeExpenseShift !== null)
+                        <div class="rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2.5 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/30 dark:text-amber-200">
+                            <p class="font-semibold">{{ $isArabic ? 'درج النقدية اليومي (POS)' : 'Daily POS cash drawer' }}</p>
+                            <p class="mt-0.5">{{ $isArabic ? 'سيتم الصرف تلقائيًا من درج الوردية المفتوحة:' : 'Automatically paid from open POS shift drawer:' }} <strong>{{ $localizedName($activeExpenseShift->cashDrawer) }}</strong> ({{ $isArabic ? 'وردية' : 'Shift' }} #{{ $activeExpenseShift->id }})</p>
+                        </div>
+                        <details class="rounded-lg border border-dashed border-border px-3 py-1.5 text-xs">
+                            <summary class="cursor-pointer font-medium text-text-muted">{{ $isArabic ? 'خيار استثنائي: الصرف من الخزينة الرئيسية بدل الدرج' : 'Exceptional: pay from a treasury cash safe instead' }}</summary>
+                            <div class="pt-2"><flux:select name="cash_account_id" x-model="cashAccountId" :label="__('Cash account')"><option value="">{{ $isArabic ? 'تلقائي (درج النقدية اليومي)' : 'Automatic (daily POS drawer)' }}</option>@foreach($accounts->where('type', 'cash') as $account)<option value="{{ $account->id }}" @selected($expFormCashAcc === (string) $account->id)>{{ $localizedName($account) }}</option>@endforeach</flux:select></div>
+                        </details>
+                    @else
+                        <div class="rounded-xl border border-rose-200 bg-rose-50/80 px-3 py-2.5 text-xs text-rose-900 dark:border-rose-800/70 dark:bg-rose-950/30 dark:text-rose-200">
+                            <p class="font-semibold">{{ $isArabic ? 'لا توجد وردية مفتوحة لدرج النقدية اليومي' : 'No open daily cash drawer shift' }}</p>
+                            <p class="mt-0.5">{{ $isArabic ? 'افتح وردية الـ POS أولًا ليتم خصم المصروف من الدرج اليومي.' : 'Open a POS shift first to pay cash expenses from the daily drawer.' }}</p>
+                            @if(Route::has('pos.shift'))
+                                <a href="{{ route('pos.shift') }}" class="mt-1 inline-block font-semibold underline">{{ $isArabic ? 'الانتقال لفتح وردية الدرج الآن' : 'Open POS shift' }}</a>
+                            @endif
+                        </div>
+                        <details class="rounded-lg border border-dashed border-border px-3 py-1.5 text-xs">
+                            <summary class="cursor-pointer font-medium text-text-muted">{{ $isArabic ? 'خيار استثنائي: الصرف من الخزينة الرئيسية بدون وردية' : 'Exceptional: pay from a treasury cash safe instead' }}</summary>
+                            <div class="pt-2"><flux:select name="cash_account_id" x-model="cashAccountId" :label="__('Cash account')"><option value="">{{ $isArabic ? 'اختر الخزينة الرئيسية...' : 'Select treasury safe...' }}</option>@foreach($accounts->where('type', 'cash') as $account)<option value="{{ $account->id }}" @selected($expFormCashAcc === (string) $account->id)>{{ $localizedName($account) }}</option>@endforeach</flux:select></div>
+                        </details>
+                    @endif
+                </div>
                 <flux:input name="description" class="sm:col-span-2" :label="__('Description')" required />
                 <details class="sm:col-span-2 rounded-lg border border-border bg-surface-muted/30 px-3 py-2">
                     <summary class="cursor-pointer text-sm font-medium">{{ __('Additional details') }}</summary>
@@ -308,14 +378,16 @@
                 <div class="max-h-96 overflow-y-auto divide-y divide-zinc-200 px-4 text-sm dark:divide-zinc-800">
                     @can('customers.edit')
                         @forelse($receipts as $receipt)
-                            <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 py-3"><span>{{ $localizedName($receipt->customer) }} · {{ $receipt->reference }}</span><strong dir="ltr" class="shrink-0 tabular-nums">{{ $receipt->amount }} {{ $receipt->currency_code }}</strong></div>
+                            @php $rcpChannel = $receipt->shift_id ? ($localizedName($receipt->shift?->cashDrawer).' · '.($isArabic ? 'وردية' : 'Shift').' #'.$receipt->shift_id) : ($receipt->cash_account_id ? $localizedName($receipt->cashAccount) : ''); @endphp
+                            <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 py-3"><span>{{ $localizedName($receipt->customer) }}@if($rcpChannel) · <small class="text-text-muted">{{ $rcpChannel }}</small>@endif @if($receipt->reference) · {{ $receipt->reference }}@endif</span><strong dir="ltr" class="shrink-0 tabular-nums">{{ $receipt->amount }} {{ $receipt->currency_code }}</strong></div>
                         @empty
                             <p class="py-5 text-center text-zinc-500">{{ __('No customer receipts yet.') }}</p>
                         @endforelse
                     @endcan
                     @can('purchase_invoices.approve')
                         @forelse($payments as $payment)
-                            <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 py-3"><span>{{ $localizedName($payment->supplier) }} · {{ $payment->reference }}</span><strong dir="ltr" class="shrink-0 tabular-nums text-rose-600">-{{ $payment->amount }} {{ $payment->currency_code }}</strong></div>
+                            @php $payChannel = $payment->shift_id ? ($localizedName($payment->shift?->cashDrawer).' · '.($isArabic ? 'وردية' : 'Shift').' #'.$payment->shift_id) : ($payment->cash_account_id ? $localizedName($payment->cashAccount) : ''); @endphp
+                            <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 py-3"><span>{{ $localizedName($payment->supplier) }}@if($payChannel) · <small class="text-text-muted">{{ $payChannel }}</small>@endif @if($payment->reference) · {{ $payment->reference }}@endif</span><strong dir="ltr" class="shrink-0 tabular-nums text-rose-600">-{{ $payment->amount }} {{ $payment->currency_code }}</strong></div>
                         @empty
                             <p class="py-5 text-center text-zinc-500">{{ __('No supplier payments yet.') }}</p>
                         @endforelse
@@ -338,7 +410,8 @@
                             <p class="py-5 text-center text-zinc-500">{{ __('No treasury transactions yet.') }}</p>
                         @endforelse
                         @foreach($expenses as $expense)
-                            <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 py-3"><span>{{ $localizedName($expense->category) }} · {{ $expense->description }}</span><strong dir="ltr" class="shrink-0 tabular-nums text-rose-600">-{{ $expense->amount }} EGP</strong></div>
+                            @php $expChannel = $expense->shift_id ? ($localizedName($expense->shift?->cashDrawer).' · '.($isArabic ? 'وردية' : 'Shift').' #'.$expense->shift_id) : ($expense->cash_account_id ? $localizedName($expense->cashAccount) : ''); @endphp
+                            <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 py-3"><span>{{ $localizedName($expense->category) }}@if($expChannel) · <small class="text-text-muted">{{ $expChannel }}</small>@endif · {{ $expense->description }}</span><strong dir="ltr" class="shrink-0 tabular-nums text-rose-600">-{{ $expense->amount }} EGP</strong></div>
                         @endforeach
                     @endcan
                     @can('inventory_stock_card.edit')

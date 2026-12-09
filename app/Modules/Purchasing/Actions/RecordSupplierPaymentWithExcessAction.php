@@ -12,6 +12,9 @@ use App\Modules\Platform\Models\Company;
 use App\Modules\Platform\Models\PaymentMethod;
 use App\Modules\Purchasing\Models\PurchaseInvoice;
 use App\Modules\Purchasing\Support\SupplierBalance;
+use App\Modules\Retail\Models\CashMovement;
+use App\Modules\Retail\Models\PosShift;
+use App\Modules\Retail\Support\ActivePosDrawerResolver;
 use App\Support\OldestOutstandingAllocator;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
@@ -79,7 +82,7 @@ final class RecordSupplierPaymentWithExcessAction
     }
 
     /** @param array<int, string> $requested */
-    public function execute(User $actor, Supplier $supplier, Company $company, PaymentMethod $method, string $amount, array $requested, string $idempotencyKey, ?string $paymentDate = null, string $currencyCode = 'EGP', ?int $cashAccountId = null, ?string $reference = null, ?string $evidenceReference = null, ?string $notes = null): array
+    public function execute(User $actor, Supplier $supplier, Company $company, PaymentMethod $method, string $amount, array $requested, string $idempotencyKey, ?string $paymentDate = null, string $currencyCode = 'EGP', ?int $cashAccountId = null, ?string $reference = null, ?string $evidenceReference = null, ?string $notes = null, ?PosShift $posShift = null): array
     {
         Gate::forUser($actor)->authorize('purchase_invoices.approve');
         $amount = bcadd($amount, '0', 4);
@@ -89,29 +92,75 @@ final class RecordSupplierPaymentWithExcessAction
         $currencyCode = strtoupper(trim($currencyCode));
         $paymentDate ??= now()->toDateString();
 
-        return DB::transaction(function () use ($actor, $supplier, $company, $method, $amount, $requested, $idempotencyKey, $paymentDate, $currencyCode, $cashAccountId, $reference, $evidenceReference, $notes): array {
+        return DB::transaction(function () use ($actor, $supplier, $company, $method, $amount, $requested, $idempotencyKey, $paymentDate, $currencyCode, $cashAccountId, $reference, $evidenceReference, $notes, $posShift): array {
             $supplier = Supplier::query()->lockForUpdate()->findOrFail($supplier->id);
             $plan = $this->plan($actor, $supplier, $company, $currencyCode, $amount, $requested);
             $payment = null;
             if ($plan['allocations'] !== []) {
                 $allocatedTotal = array_reduce($plan['allocations'], fn (string $sum, array $row): string => bcadd($sum, $row['amount'], 4), '0.0000');
-                $payment = app(RecordSupplierPaymentAction::class)->execute($actor, $supplier, $method, $allocatedTotal, $plan['allocations'], $idempotencyKey, $paymentDate, $currencyCode, $cashAccountId, $reference, $evidenceReference, $notes);
+                $payment = app(RecordSupplierPaymentAction::class)->execute($actor, $supplier, $method, $allocatedTotal, $plan['allocations'], $idempotencyKey, $paymentDate, $currencyCode, $cashAccountId, $reference, $evidenceReference, $notes, $posShift);
             }
 
             $adjustment = null;
             if (bccomp($plan['leftover'], '0', 4) > 0) {
                 $method = PaymentMethod::query()->whereKey($method->id)->where('status', 'active')->firstOrFail();
-                if ($method->isCash() && $cashAccountId === null) {
-                    throw new InvalidArgumentException(__('Cash supplier payments require a cash account.'));
+                if (! $method->isCash() && ($cashAccountId !== null || $posShift !== null)) {
+                    throw new InvalidArgumentException(__('Non-cash supplier payments cannot use a cash account or POS drawer.'));
+                }
+                if ($cashAccountId !== null && $posShift !== null) {
+                    throw new InvalidArgumentException(__('Choose either a treasury cash account or a POS drawer shift, not both.'));
+                }
+                $cashAccount = null;
+                $shift = $payment?->shift;
+                $leftoverCents = null;
+                $resolver = app(ActivePosDrawerResolver::class);
+                if ($cashAccountId !== null) {
+                    $cashAccount = CashAccount::query()->where('company_id', $company->id)->where('currency_code', $currencyCode)->where('type', 'cash')->where('status', 'active')->lockForUpdate()->findOrFail($cashAccountId);
+                } elseif ($method->isCash()) {
+                    if ($shift === null) {
+                        $shift = $posShift !== null
+                            ? PosShift::query()->open()->with('store')->lockForUpdate()->findOrFail($posShift->id)
+                            : $resolver->resolveForCashOperation($actor, (int) $company->id, $currencyCode, lockForUpdate: true);
+                    } else {
+                        $shift = PosShift::query()->open()->with('store')->lockForUpdate()->findOrFail($shift->id);
+                    }
+                    if ($shift !== null) {
+                        if (! $shift->status->acceptsActivity() || (int) $shift->store?->company_id !== (int) $company->id || strtoupper((string) $shift->currency_code) !== $currencyCode) {
+                            throw new InvalidArgumentException(__('Selected POS shift cannot pay cash for this company or currency.'));
+                        }
+                        $leftoverCents = $resolver->drawerCentAmount($plan['leftover']);
+                    } else {
+                        $fallback = $resolver->fallbackSingleCashAccount((int) $company->id, $currencyCode);
+                        if ($fallback === null) {
+                            throw new InvalidArgumentException(__('Open a POS shift or select a cash account for cash supplier payments.'));
+                        }
+                        $cashAccount = CashAccount::query()->lockForUpdate()->findOrFail($fallback->id);
+                    }
                 }
                 $owedBefore = app(SupplierBalance::class)->for($supplier, $currencyCode);
                 $reason = bccomp($owedBefore, $plan['leftover'], 4) >= 0
                     ? __('Supplier payment excess applied to old supplier debt')
                     : __('Supplier payment excess kept as an advance with the supplier');
                 $adjustment = app(PostSupplierAccountAdjustmentAction::class)->execute($actor, $supplier, 'credit', $plan['leftover'], $reason, 'SUPPLIER-PAY-EXCESS:'.$idempotencyKey, adjustmentDate: $paymentDate, currencyCode: $currencyCode, reference: $reference);
-                if ($cashAccountId !== null) {
-                    $cashAccount = CashAccount::query()->where('company_id', $company->id)->where('currency_code', $currencyCode)->where('type', 'cash')->where('status', 'active')->lockForUpdate()->findOrFail($cashAccountId);
+                if ($cashAccount !== null) {
                     app(RecordCashTransactionAction::class)->execute($actor, $cashAccount, bcsub('0', $plan['leftover'], 4), 'supplier_payment', $reason, 'supplier-payment-excess:'.$idempotencyKey.':cash', $paymentDate, $adjustment::class, (int) $adjustment->id, $reference);
+                } elseif ($shift !== null && $leftoverCents !== null) {
+                    CashMovement::query()->firstOrCreate(
+                        ['idempotency_key' => 'SUPPLIER-PAY-EXCESS-DRAWER:'.$idempotencyKey],
+                        [
+                            'shift_id' => $shift->getKey(),
+                            'cash_drawer_id' => $shift->cash_drawer_id,
+                            'branch_id' => $shift->branch_id,
+                            'store_id' => $shift->store_id,
+                            'movement_type' => CashMovement::TYPE_SUPPLIER_PAYMENT,
+                            'amount' => bcsub('0.00', $leftoverCents, 2),
+                            'reason' => $reason.' · '.($supplier->name_ar ?: $supplier->name_en ?: ('#'.$supplier->id)),
+                            'reference' => 'supplier-adjustment:'.$adjustment->id,
+                            'created_by' => $actor->id,
+                            'approved_by' => $actor->id,
+                            'approved_at' => now(),
+                        ],
+                    );
                 }
             }
 

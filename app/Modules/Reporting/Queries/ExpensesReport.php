@@ -9,6 +9,7 @@ use App\Modules\CashControl\Models\CashAccount;
 use App\Modules\CashControl\Models\CashTransaction;
 use App\Modules\CashControl\Models\Expense;
 use App\Modules\CashControl\Models\ExpenseCategory;
+use App\Modules\Platform\Models\CashDrawer;
 use App\Modules\Platform\Models\Company;
 use App\Modules\Platform\Models\PaymentMethod;
 use App\Modules\Platform\Models\Store;
@@ -71,6 +72,14 @@ final class ExpensesReport
                 ->get(['id', 'company_id', 'code', 'name_ar', 'name_en', 'type', 'currency_code', 'status']);
         $visibleAccountIds = $visibleAccounts->pluck('id')->all();
 
+        $visibleDrawers = $visibleStoreIds === []
+            ? collect()
+            : CashDrawer::query()
+                ->whereIn('store_id', $visibleStoreIds)
+                ->where('status', 'active')
+                ->orderBy('name_ar')
+                ->get(['id', 'company_id', 'store_id', 'code', 'name_ar', 'name_en']);
+
         $categories = $visibleCompanyIds === []
             ? collect()
             : ExpenseCategory::query()
@@ -95,7 +104,7 @@ final class ExpensesReport
         $expenseRecords = $visibleCompanyIds === []
             ? collect()
             : Expense::query()
-                ->with(['category', 'cashAccount', 'paymentMethod', 'creator'])
+                ->with(['category', 'cashAccount', 'shift.cashDrawer', 'paymentMethod', 'creator'])
                 ->whereIn('company_id', $visibleCompanyIds)
                 ->where('status', 'approved')
                 ->when($fromDate !== null, fn (Builder $q) => $q->where('expense_date', '>=', $fromDate))
@@ -159,11 +168,26 @@ final class ExpensesReport
             $pmAr = $expense->paymentMethod?->name_ar;
             $pmEn = $expense->paymentMethod?->name_en ?: $pmAr;
 
-            $channelKey = $expense->cash_account_id !== null
-                ? 'acc:'.$expense->cash_account_id
-                : ($expense->payment_method_id !== null ? 'pm:'.$expense->payment_method_id : 'unspecified');
-            $channelAr = $accAr ?? ($pmAr ?? 'مصروف مسجل (بدون حساب محدد)');
-            $channelEn = $accEn ?? ($pmEn ?? 'Recorded expense (no cash account)');
+            $drawerAr = null;
+            $drawerEn = null;
+            $shiftId = null;
+            if ($expense->shift_id !== null) {
+                $shiftId = (int) $expense->shift_id;
+                $drawer = $expense->shift?->cashDrawer;
+                $drawerAr = $drawer ? ($drawer->name_ar ?: ('درج #'.$drawer->id)) : ('درج #'.($expense->shift?->cash_drawer_id ?? $shiftId));
+                $drawerEn = $drawer ? ($drawer->name_en ?: $drawerAr) : $drawerAr;
+                $channelKey = 'drawer:'.($expense->shift?->cash_drawer_id ?? $shiftId);
+                $channelAr = $drawerAr.' · وردية #'.$shiftId;
+                $channelEn = $drawerEn.' · Shift #'.$shiftId;
+                $channelKind = 'drawer';
+            } else {
+                $channelKey = $expense->cash_account_id !== null
+                    ? 'acc:'.$expense->cash_account_id
+                    : ($expense->payment_method_id !== null ? 'pm:'.$expense->payment_method_id : 'unspecified');
+                $channelAr = $accAr ?? ($pmAr ?? 'مصروف مسجل (بدون حساب محدد)');
+                $channelEn = $accEn ?? ($pmEn ?? 'Recorded expense (no cash account)');
+                $channelKind = $expense->cash_account_id !== null ? 'treasury' : 'payment_method';
+            }
 
             $allEntries[] = [
                 'entry_key' => 'exp:'.$expense->id,
@@ -183,13 +207,13 @@ final class ExpensesReport
                 'account_en' => $accEn,
                 'payment_method_ar' => $pmAr,
                 'payment_method_en' => $pmEn,
-                'drawer_ar' => null,
-                'drawer_en' => null,
-                'shift_id' => null,
+                'drawer_ar' => $drawerAr,
+                'drawer_en' => $drawerEn,
+                'shift_id' => $shiftId,
                 'channel_key' => $channelKey,
                 'channel_ar' => $channelAr,
                 'channel_en' => $channelEn,
-                'channel_kind' => $expense->cash_account_id !== null ? 'treasury' : 'payment_method',
+                'channel_kind' => $channelKind,
                 'user_id' => (int) $expense->created_by,
                 'user_name' => (string) ($expense->creator?->name ?? '—'),
                 'approver_name' => $expense->approved_by ? (string) ($approverNames[$expense->approved_by] ?? '—') : null,
@@ -326,8 +350,17 @@ final class ExpensesReport
             if ($categoryFilter !== '' && $entry['category_key'] !== $categoryFilter) {
                 return false;
             }
-            if ($accountFilter !== '' && (string) ($entry['cash_account_id'] ?? '') !== $accountFilter) {
-                return false;
+            if ($accountFilter !== '') {
+                if (str_starts_with($accountFilter, 'drawer:')) {
+                    if ($entry['channel_key'] !== $accountFilter) {
+                        return false;
+                    }
+                } else {
+                    $accId = str_starts_with($accountFilter, 'acc:') ? substr($accountFilter, 4) : $accountFilter;
+                    if ((string) ($entry['cash_account_id'] ?? '') !== $accId) {
+                        return false;
+                    }
+                }
             }
             if ($userFilter !== '' && (string) $entry['user_id'] !== $userFilter) {
                 return false;
@@ -466,6 +499,7 @@ final class ExpensesReport
             'options' => [
                 'categories' => $categories,
                 'cash_accounts' => $visibleAccounts,
+                'cash_drawers' => $visibleDrawers,
                 'users' => $userOptionsMap,
                 'payment_methods' => $paymentMethods,
                 'companies' => $companies,

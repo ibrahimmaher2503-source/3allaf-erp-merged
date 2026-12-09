@@ -15,6 +15,9 @@ use App\Modules\Platform\Models\Store;
 use App\Modules\Purchasing\Models\PurchaseInvoice;
 use App\Modules\Purchasing\Models\SupplierPayment;
 use App\Modules\Purchasing\Support\SupplierBalance;
+use App\Modules\Retail\Models\CashMovement;
+use App\Modules\Retail\Models\PosShift;
+use App\Modules\Retail\Support\ActivePosDrawerResolver;
 use App\Support\OldestOutstandingAllocator;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
@@ -45,7 +48,7 @@ final class RecordSupplierPaymentAction
     }
 
     /** @param array<int, array{purchase_invoice_id:int, amount:string}> $allocations */
-    public function execute(User $actor, Supplier $supplier, PaymentMethod $method, string $amount, array $allocations, string $idempotencyKey, ?string $paymentDate = null, string $currencyCode = 'EGP', ?int $cashAccountId = null, ?string $reference = null, ?string $evidenceReference = null, ?string $notes = null): SupplierPayment
+    public function execute(User $actor, Supplier $supplier, PaymentMethod $method, string $amount, array $allocations, string $idempotencyKey, ?string $paymentDate = null, string $currencyCode = 'EGP', ?int $cashAccountId = null, ?string $reference = null, ?string $evidenceReference = null, ?string $notes = null, ?PosShift $posShift = null): SupplierPayment
     {
         Gate::forUser($actor)->authorize('purchase_invoices.approve');
         $amount = $this->money($amount);
@@ -71,7 +74,7 @@ final class RecordSupplierPaymentAction
         $payloadHash = hash('sha256', json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
 
         try {
-            return DB::transaction(function () use ($actor, $supplier, $method, $amount, $allocations, $idempotencyKey, $paymentDate, $currencyCode, $cashAccountId, $reference, $evidenceReference, $notes, $payloadHash): SupplierPayment {
+            return DB::transaction(function () use ($actor, $supplier, $method, $amount, $allocations, $idempotencyKey, $paymentDate, $currencyCode, $cashAccountId, $reference, $evidenceReference, $notes, $payloadHash, $posShift): SupplierPayment {
                 $invoiceIds = array_column($allocations, 'purchase_invoice_id');
                 $visibleStoreIds = Store::query()->visibleTo($actor)->select('id');
                 $invoices = PurchaseInvoice::query()->whereIn('store_id', $visibleStoreIds)->whereIn('id', $invoiceIds)->orderBy('id')->lockForUpdate()->get()->keyBy('id');
@@ -107,19 +110,41 @@ final class RecordSupplierPaymentAction
                 if ($companyIds->count() !== 1) {
                     throw new InvalidArgumentException(__('Supplier payment allocations must belong to one company.'));
                 }
+                $companyId = (int) $companyIds->first();
                 $cashAccount = null;
-                if ($method->isCash() && $cashAccountId === null) {
-                    throw new InvalidArgumentException(__('Cash supplier payments require a cash account.'));
+                $shift = null;
+                $drawerCents = null;
+                if (! $method->isCash() && ($cashAccountId !== null || $posShift !== null)) {
+                    throw new InvalidArgumentException(__('Non-cash supplier payments cannot use a cash account or POS drawer.'));
                 }
-                if (! $method->isCash() && $cashAccountId !== null) {
-                    throw new InvalidArgumentException(__('Non-cash supplier payments cannot use a cash account.'));
+                if ($cashAccountId !== null && $posShift !== null) {
+                    throw new InvalidArgumentException(__('Choose either a treasury cash account or a POS drawer shift, not both.'));
                 }
                 if ($cashAccountId !== null) {
-                    $cashAccount = CashAccount::query()->where('company_id', $companyIds->first())->where('currency_code', $currencyCode)->where('type', 'cash')->where('status', 'active')->lockForUpdate()->findOrFail($cashAccountId);
+                    $cashAccount = CashAccount::query()->where('company_id', $companyId)->where('currency_code', $currencyCode)->where('type', 'cash')->where('status', 'active')->lockForUpdate()->findOrFail($cashAccountId);
+                } elseif ($method->isCash()) {
+                    $resolver = app(ActivePosDrawerResolver::class);
+                    if ($posShift !== null) {
+                        $shift = PosShift::query()->open()->with('store')->lockForUpdate()->findOrFail($posShift->id);
+                        if (! $shift->status->acceptsActivity() || (int) $shift->store?->company_id !== $companyId || strtoupper((string) $shift->currency_code) !== $currencyCode) {
+                            throw new InvalidArgumentException(__('Selected POS shift cannot pay cash for this company or currency.'));
+                        }
+                    } else {
+                        $shift = $resolver->resolveForCashOperation($actor, $companyId, $currencyCode, lockForUpdate: true);
+                    }
+                    if ($shift !== null) {
+                        $drawerCents = $resolver->drawerCentAmount($amount);
+                    } else {
+                        $fallback = $resolver->fallbackSingleCashAccount($companyId, $currencyCode);
+                        if ($fallback === null) {
+                            throw new InvalidArgumentException(__('Open a POS shift or select a cash account for cash supplier payments.'));
+                        }
+                        $cashAccount = CashAccount::query()->lockForUpdate()->findOrFail($fallback->id);
+                    }
                 }
 
                 $payment = SupplierPayment::query()->create([
-                    'supplier_id' => $supplier->id, 'payment_method_id' => $method->id, 'cash_account_id' => $cashAccountId,
+                    'supplier_id' => $supplier->id, 'payment_method_id' => $method->id, 'cash_account_id' => $cashAccount?->id, 'shift_id' => $shift?->id,
                     'payment_date' => $paymentDate, 'currency_code' => $currencyCode, 'amount' => $amount,
                     'reference' => filled($reference) ? trim($reference) : null, 'evidence_reference' => filled($evidenceReference) ? trim($evidenceReference) : null,
                     'notes' => filled($notes) ? trim($notes) : null, 'status' => 'approved', 'idempotency_key' => $idempotencyKey,
@@ -128,8 +153,23 @@ final class RecordSupplierPaymentAction
                 $payment->allocations()->createMany($allocations);
                 if ($cashAccount !== null) {
                     app(RecordCashTransactionAction::class)->execute($actor, $cashAccount, bcsub('0', $amount, 4), 'supplier_payment', __('Supplier payment'), 'supplier-payment:'.$payment->id.':cash', $paymentDate, SupplierPayment::class, $payment->id, $reference);
+                } elseif ($shift !== null && $drawerCents !== null) {
+                    CashMovement::query()->create([
+                        'shift_id' => $shift->getKey(),
+                        'cash_drawer_id' => $shift->cash_drawer_id,
+                        'branch_id' => $shift->branch_id,
+                        'store_id' => $shift->store_id,
+                        'movement_type' => CashMovement::TYPE_SUPPLIER_PAYMENT,
+                        'amount' => bcsub('0.00', $drawerCents, 2),
+                        'reason' => __('Supplier payment: :name', ['name' => $supplier->name_ar ?: $supplier->name_en ?: ('#'.$supplier->id)]),
+                        'reference' => 'supplier-payment:'.$payment->id,
+                        'idempotency_key' => 'SUPPLIER-PAYMENT-DRAWER:'.$payment->id,
+                        'created_by' => $actor->id,
+                        'approved_by' => $actor->id,
+                        'approved_at' => now(),
+                    ]);
                 }
-                app(RecordAuditEvent::class)->execute('procurement', 'supplier_payment_recorded', $payment, null, ['amount' => $amount, 'currency_code' => $currencyCode, 'allocation_count' => count($allocations)], metadata: ['supplier_id' => $supplier->id, 'idempotency_key' => $idempotencyKey]);
+                app(RecordAuditEvent::class)->execute('procurement', 'supplier_payment_recorded', $payment, null, ['amount' => $amount, 'currency_code' => $currencyCode, 'cash_account_id' => $cashAccount?->id, 'shift_id' => $shift?->id, 'allocation_count' => count($allocations)], metadata: ['supplier_id' => $supplier->id, 'idempotency_key' => $idempotencyKey, 'shift_id' => $shift?->id]);
 
                 return $payment->fresh(['supplier', 'paymentMethod', 'allocations.purchaseInvoice']);
             }, 5);

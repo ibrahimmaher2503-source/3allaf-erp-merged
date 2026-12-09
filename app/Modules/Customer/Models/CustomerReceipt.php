@@ -8,6 +8,7 @@ use App\Models\User;
 use App\Modules\CashControl\Models\CashAccount;
 use App\Modules\Platform\Models\PaymentMethod;
 use App\Modules\Platform\Models\Store;
+use App\Modules\Retail\Models\PosShift;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -18,7 +19,7 @@ final class CustomerReceipt extends Model
 {
     private bool $allowGovernedReversal = false;
 
-    protected $fillable = ['public_id', 'customer_id', 'store_id', 'payment_method_id', 'cash_account_id', 'receipt_date', 'currency_code', 'amount', 'reference', 'evidence_reference', 'notes', 'status', 'created_by', 'approved_by', 'approved_at', 'idempotency_key', 'payload_hash'];
+    protected $fillable = ['public_id', 'customer_id', 'store_id', 'payment_method_id', 'cash_account_id', 'shift_id', 'receipt_date', 'currency_code', 'amount', 'reference', 'evidence_reference', 'notes', 'status', 'created_by', 'approved_by', 'approved_at', 'idempotency_key', 'payload_hash'];
 
     protected $casts = ['receipt_date' => 'date', 'amount' => 'decimal:4', 'approved_at' => 'immutable_datetime'];
 
@@ -78,6 +79,11 @@ final class CustomerReceipt extends Model
     public function cashAccount(): BelongsTo
     {
         return $this->belongsTo(CashAccount::class);
+    }
+
+    public function shift(): BelongsTo
+    {
+        return $this->belongsTo(PosShift::class);
     }
 
     public function creator(): BelongsTo

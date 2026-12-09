@@ -82,7 +82,15 @@
                 <div class="mt-3 overflow-hidden rounded-lg border border-zinc-200">
                     <table class="w-full text-sm"><thead class="bg-zinc-50"><tr><th class="p-3 text-start">{{ __('Type') }}</th><th class="p-3 text-start">{{ __('Reason') }}</th><th class="p-3 text-end">{{ __('Amount') }}</th></tr></thead><tbody>
                         @forelse ($shift->cashMovements as $movement)
-                            <tr class="border-t border-zinc-200"><td class="p-3">{{ __(ucwords(str_replace('_', ' ', $movement->movement_type))) }}</td><td class="p-3">{{ $movement->reason }}</td><td class="p-3 text-end"><x-money :amount="$movement->amount" :currency="$shift->currency_code" /></td></tr>
+                            @php
+                                $mvLabel = match ((string) $movement->movement_type) {
+                                    \App\Modules\Retail\Models\CashMovement::TYPE_CUSTOMER_RECEIPT => str_starts_with(app()->getLocale(), 'ar') ? 'تحصيل عميل نقدي (+)' : 'Customer receipt (+)',
+                                    \App\Modules\Retail\Models\CashMovement::TYPE_SUPPLIER_PAYMENT => str_starts_with(app()->getLocale(), 'ar') ? 'سداد مورد نقدي (−)' : 'Supplier payment (−)',
+                                    \App\Modules\Retail\Models\CashMovement::TYPE_EXPENSE => str_starts_with(app()->getLocale(), 'ar') ? 'مصروف نقدي (−)' : 'Cash expense (−)',
+                                    default => __(ucwords(str_replace('_', ' ', $movement->movement_type))),
+                                };
+                            @endphp
+                            <tr class="border-t border-zinc-200"><td class="p-3">{{ $mvLabel }}</td><td class="p-3">{{ $movement->reason }}</td><td class="p-3 text-end"><x-money :amount="$movement->amount" :currency="$shift->currency_code" /></td></tr>
                         @empty
                             <tr class="border-t border-zinc-200"><td class="p-3 text-zinc-500" colspan="3">{{ __('No cash movements recorded.') }}</td></tr>
                         @endforelse

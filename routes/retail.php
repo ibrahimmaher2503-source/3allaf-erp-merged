@@ -3,7 +3,9 @@
 declare(strict_types=1);
 
 use App\Models\User;
+use App\Modules\CashControl\Actions\RecordExpenseAction;
 use App\Modules\CashControl\Models\CashAccount;
+use App\Modules\CashControl\Models\ExpenseCategory;
 use App\Modules\Catalog\Models\Product;
 use App\Modules\Customer\Actions\ApprovePartyWalletAdjustmentAction;
 use App\Modules\Customer\Actions\ApproveProductWalletAdjustmentAction;
@@ -763,10 +765,29 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
             $request->session()->put($movementTokenKey, $movementToken);
         }
 
+        $expenseTokenKey = 'pos.shift.expense_token.'.$shift->getKey();
+        $expenseToken = (string) $request->session()->get($expenseTokenKey, '');
+        if ($expenseToken === '') {
+            $expenseToken = (string) Str::uuid();
+            $request->session()->put($expenseTokenKey, $expenseToken);
+        }
+        $shift->load(['store.company', 'cashDrawer', 'cashMovements.creator']);
+        $expenseCategories = $user->can('shifts_cash_movements.approve') && $shift->store?->company_id
+            ? ExpenseCategory::query()->where('company_id', $shift->store->company_id)->where('active', true)->orderBy('name_ar')->get()
+            : collect();
+
         return view('pages.pos.cash-movement', [
-            'shift' => $shift->load(['store', 'cashDrawer', 'cashMovements.creator']),
-            'movementTypes' => CashMovement::TYPES,
+            'shift' => $shift,
+            'movementTypes' => [
+                CashMovement::TYPE_CASH_IN,
+                CashMovement::TYPE_CASH_OUT,
+                CashMovement::TYPE_PETTY_DISBURSEMENT,
+                CashMovement::TYPE_SAFE_DEPOSIT,
+                CashMovement::TYPE_FLOAT_ADJUSTMENT,
+            ],
             'movementToken' => $movementToken,
+            'expenseToken' => $expenseToken,
+            'expenseCategories' => $expenseCategories,
         ]);
     })->middleware(['can:shifts_cash_movements.view', 'can:shifts_cash_movements.create'])->name('pos.shift.cash-movement.form');
 
@@ -850,6 +871,54 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
 
         return redirect()->route('pos.shift.cash-movement.form', $shift)->with('success', __('Cash movement recorded.'));
     })->middleware('can:shifts_cash_movements.create')->name('pos.shift.cash-movement');
+
+    Route::post('pos/shift/{shift}/expense', function (Request $request, PosShift $shift, RecordExpenseAction $action) {
+        /** @var User $user */
+        $user = $request->user();
+        abort_unless($user->can('shifts_cash_movements.approve'), 403);
+        abort_unless(PosShift::query()->visibleTo($user)->whereKey($shift->getKey())->exists(), 403);
+
+        $validated = $request->validate([
+            'expense_category_id' => ['required', 'integer'],
+            'amount' => ['required', 'decimal:0,2', 'gt:0'],
+            'description' => ['required', 'string', 'min:2', 'max:500'],
+            'reference' => ['nullable', 'string', 'max:190'],
+            'idempotency_key' => ['required', 'uuid'],
+        ]);
+
+        try {
+            $shift->loadMissing('store.company');
+            $company = $shift->store?->company;
+            if ($company === null) {
+                throw new InvalidArgumentException(__('Unable to resolve the shift company.'));
+            }
+            $category = ExpenseCategory::query()->where('company_id', $company->id)->where('active', true)->findOrFail((int) $validated['expense_category_id']);
+            $cashMethod = PaymentMethod::query()->where('status', 'active')->orderBy('id')->get()->first(fn (PaymentMethod $m): bool => $m->isCash());
+            if ($cashMethod === null) {
+                throw new InvalidArgumentException(__('No active cash payment method is configured.'));
+            }
+
+            $action->execute(
+                $user,
+                $company,
+                $category,
+                bcadd((string) $validated['amount'], '0', 2),
+                $validated['description'],
+                'POS-DRAWER-EXPENSE:'.$validated['idempotency_key'],
+                now()->toDateString(),
+                $cashMethod,
+                null,
+                $validated['reference'] ?? null,
+                $shift,
+            );
+        } catch (InvalidArgumentException $e) {
+            return back()->withInput()->withErrors(['expense' => UserSafeError::message($e)]);
+        }
+
+        $request->session()->forget('pos.shift.expense_token.'.$shift->getKey());
+
+        return redirect()->route('pos.shift.cash-movement.form', $shift)->with('success', str_starts_with(app()->getLocale(), 'ar') ? 'تم تسجيل المصروف من درج النقدية اليومي بنجاح.' : __('Daily drawer expense recorded.'));
+    })->middleware('can:shifts_cash_movements.approve')->name('pos.shift.expense');
 
     Route::post('pos/shift/{shift}/link-treasury', function (Request $request, PosShift $shift) {
         /** @var User $user */

@@ -88,6 +88,7 @@ final class CollectPosChangeAsDebtPaymentAction
                 'store_id' => $sale->store_id,
                 'payment_method_id' => $cashPayment->payment_method_id,
                 'cash_account_id' => null, // the cash stays in the POS drawer; the shift cash-in below carries it
+                'shift_id' => $shift->getKey(),
                 'receipt_date' => now()->toDateString(),
                 'currency_code' => $sale->currency_code,
                 'amount' => $amountCents,
