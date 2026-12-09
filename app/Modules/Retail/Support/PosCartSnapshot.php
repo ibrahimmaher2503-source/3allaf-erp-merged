@@ -99,7 +99,9 @@ final class PosCartSnapshot
         foreach ($cart as $cartLine) {
             $product = $products->get((int) ($cartLine['product_id'] ?? 0));
             $productUnit = filled($cartLine['product_unit_id'] ?? null) ? $product?->productUnits->firstWhere('id', (int) $cartLine['product_unit_id']) : $product?->productUnits->firstWhere('is_base_unit', true);
-            $price = $product ? $this->prices->resolve($product->id, (int) $store->id, productUnitId: $productUnit?->id, customerId: $customerId ? (int) $customerId : null) : null;
+            $factor = (string) ($productUnit?->conversion_factor ?? '1');
+            $baseQuantity = bcmul((string) ($cartLine['quantity'] ?? '0'), $factor, 6);
+            $price = $product ? $this->prices->resolve($product->id, (int) $store->id, productUnitId: $productUnit?->id, customerId: $customerId ? (int) $customerId : null, baseQuantity: $baseQuantity) : null;
             if (! $product?->isSellable() || ! $price) {
                 $error = __('One or more cart SKUs became inactive, unpriced, or invalid. The cart was preserved.');
 
@@ -108,7 +110,6 @@ final class PosCartSnapshot
             $unitPrice = isset($cartLine['open_price_amount']) ? (string) $cartLine['open_price_amount'] : (string) $price->amount;
             $balance = $balances->get($product->id);
             $available = $balance ? bcsub((string) $balance->on_hand, (string) $balance->reserved, 6) : '0';
-            $factor = (string) ($productUnit?->conversion_factor ?? '1');
             $available = bccomp($factor, '0', 6) > 0 ? bcdiv($available, $factor, 6) : '0.000000';
             $lines[] = ['product' => $product, 'product_unit' => $productUnit, 'quantity' => (string) $cartLine['quantity'], 'available_quantity' => $available, 'unit_price' => $unitPrice, 'discount_amount' => (string) ($cartLine['discount_amount'] ?? '0.00'), 'price' => $price, 'cart' => $cartLine];
         }

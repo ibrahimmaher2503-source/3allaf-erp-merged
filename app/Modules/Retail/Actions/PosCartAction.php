@@ -184,11 +184,15 @@ final class PosCartAction
             }
 
             $customerId = $request->session()->get('pos.customer_id');
+            $lineProduct = Product::query()->with('productUnits')->find((int) $line['product_id']);
+            $lineUnit = filled($line['product_unit_id'] ?? null) ? $lineProduct?->productUnits->firstWhere('id', (int) $line['product_unit_id']) : $lineProduct?->productUnits->firstWhere('is_base_unit', true);
+            $baseQty = bcmul((string) ($line['quantity'] ?? '0'), (string) ($lineUnit?->conversion_factor ?? '1'), 6);
             $price = $this->prices->resolve(
                 (int) $line['product_id'],
                 $store->id,
                 productUnitId: filled($line['product_unit_id'] ?? null) ? (int) $line['product_unit_id'] : null,
                 customerId: $customerId ? (int) $customerId : null,
+                baseQuantity: $baseQty,
             );
             if ($price === null) {
                 throw new InvalidArgumentException(__('The product has no effective price.'));
@@ -332,11 +336,15 @@ final class PosCartAction
             }
 
             $customerId = $request->session()->get('pos.customer_id');
+            $lineProduct = Product::query()->with('productUnits')->find((int) $line['product_id']);
+            $lineUnit = filled($line['product_unit_id'] ?? null) ? $lineProduct?->productUnits->firstWhere('id', (int) $line['product_unit_id']) : $lineProduct?->productUnits->firstWhere('is_base_unit', true);
+            $baseQty = bcmul((string) ($line['quantity'] ?? '0'), (string) ($lineUnit?->conversion_factor ?? '1'), 6);
             $price = $this->prices->resolve(
                 (int) $line['product_id'],
                 $store->id,
                 productUnitId: filled($line['product_unit_id'] ?? null) ? (int) $line['product_unit_id'] : null,
                 customerId: $customerId ? (int) $customerId : null,
+                baseQuantity: $baseQty,
             );
             if ($price === null) {
                 throw new InvalidArgumentException(__('The product has no effective price.'));

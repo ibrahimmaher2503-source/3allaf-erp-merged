@@ -11,6 +11,8 @@ use App\Modules\Pricing\Models\CustomerProductPrice;
 use App\Modules\Pricing\Models\PriceLine;
 use App\Modules\Pricing\Models\PriceList;
 use App\Modules\Pricing\Models\ProductPriceOverride;
+use App\Modules\Pricing\Models\ProductQuantityPriceRule;
+use App\Support\ProductQuantity;
 use App\Support\RequestMemo;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Carbon;
@@ -20,17 +22,20 @@ final class EffectivePriceResolver
 {
     public function __construct(private readonly PriceListResolver $lists) {}
 
-    public function resolve(int $productId, int $storeId, ?Carbon $at = null, ?int $productUnitId = null, ?int $customerId = null): ?PriceLine
+    public function resolve(int $productId, int $storeId, ?Carbon $at = null, ?int $productUnitId = null, ?int $customerId = null, ?string $baseQuantity = null): ?PriceLine
     {
         $at ??= now();
+        $qtyKey = $baseQuantity !== null && is_numeric($baseQuantity) && bccomp($baseQuantity, '0', 6) > 0
+            ? bcadd($baseQuantity, '0', 6)
+            : 'none';
         // One POS request resolves the same line several times (cart, checkout, posting checks).
         // The result is remembered for this request; saving any price record clears it.
-        $key = 'pricing.resolved.'.implode(':', [$productId, $storeId, $productUnitId ?? 'base', $customerId ?? 'none', $at->format('Y-m-d H:i')]);
+        $key = 'pricing.resolved.'.implode(':', [$productId, $storeId, $productUnitId ?? 'base', $customerId ?? 'none', $qtyKey, $at->format('Y-m-d H:i')]);
 
-        return RequestMemo::remember($key, fn (): ?PriceLine => $this->resolveFresh($productId, $storeId, $at, $productUnitId, $customerId));
+        return RequestMemo::remember($key, fn (): ?PriceLine => $this->resolveFresh($productId, $storeId, $at, $productUnitId, $customerId, $qtyKey === 'none' ? null : $qtyKey));
     }
 
-    private function resolveFresh(int $productId, int $storeId, \DateTimeInterface $at, ?int $productUnitId, ?int $customerId): ?PriceLine
+    private function resolveFresh(int $productId, int $storeId, \DateTimeInterface $at, ?int $productUnitId, ?int $customerId, ?string $baseQuantity = null): ?PriceLine
     {
         // Store, product and customer are read-only here and repeat for every cart line and
         // POS component, so they are remembered for the current request. Prices are always read fresh.
@@ -65,46 +70,123 @@ final class EffectivePriceResolver
             return $this->line($product, $store, $unit, (string) $special->price, 'customer_special', __('سعر خاص للعميل'), $customer->price_list_id, $special->id, null, $special);
         }
 
+        $standardLine = null;
         if ($customer?->priceList?->isEffective($at) && (int) $customer->priceList->company_id === (int) $store->company_id) {
             $resolved = $this->lists->resolveForUnit($product, $unit, $customer->priceList, $at);
+            $standardLine = $this->line($product, $store, $unit, $resolved->finalPrice, 'customer_price_list', str_starts_with(app()->getLocale(), 'ar') ? $customer->priceList->name_ar : $customer->priceList->name_en, $resolved->priceListId, null, $resolved->overrideId ?? $resolved->baseOverrideId, $customer->priceList);
+        } else {
+            $groupList = $customer?->group?->effectivePriceList($at);
+            if ($groupList !== null && (int) $groupList->company_id === (int) $store->company_id) {
+                $resolved = $this->lists->resolveForUnit($product, $unit, $groupList, $at);
+                $standardLine = $this->line(
+                    $product,
+                    $store,
+                    $unit,
+                    $resolved->finalPrice,
+                    'customer_group_price_list',
+                    str_starts_with(app()->getLocale(), 'ar') ? $groupList->name_ar : $groupList->name_en,
+                    $resolved->priceListId,
+                    null,
+                    $resolved->overrideId ?? $resolved->baseOverrideId,
+                    $groupList,
+                );
+            } elseif ($unit->is_base_unit) {
+                $legacy = RequestMemo::remember('pricing.legacy.'.$storeId.'.'.$productId.'.'.$at->format('Y-m-d H:i'),
+                    fn (): ?PriceLine => $this->legacyLines([$productId], $storeId, $at)->get($productId));
+                if ($legacy !== null) {
+                    $standardLine = $this->decorate($legacy, $unit, 'approved_store_price', __('سعر منفذ معتمد'), $legacy->version?->price_list_id, null, null, $legacy);
+                }
+            }
 
-            return $this->line($product, $store, $unit, $resolved->finalPrice, 'customer_price_list', str_starts_with(app()->getLocale(), 'ar') ? $customer->priceList->name_ar : $customer->priceList->name_en, $resolved->priceListId, null, $resolved->overrideId ?? $resolved->baseOverrideId, $customer->priceList);
+            if ($standardLine === null) {
+                try {
+                    $list = $this->lists->listForOutlet($store, $at);
+                    $resolved = $this->lists->resolveForUnit($product, $unit, $list, $at);
+                    $standardLine = $this->line($product, $store, $unit, $resolved->finalPrice, 'outlet_price_list', str_starts_with(app()->getLocale(), 'ar') ? $list->name_ar : $list->name_en, $resolved->priceListId, null, $resolved->overrideId ?? $resolved->baseOverrideId, $list);
+                } catch (\Throwable) {
+                    return null;
+                }
+            }
         }
 
-        $groupList = $customer?->group?->effectivePriceList($at);
-        if ($groupList !== null && (int) $groupList->company_id === (int) $store->company_id) {
-            $resolved = $this->lists->resolveForUnit($product, $unit, $groupList, $at);
+        if ($baseQuantity !== null && $standardLine !== null && $store->company_id !== null) {
+            $tierLine = $this->resolveQuantityTierLine($product, $store, $unit, $at, $baseQuantity, $standardLine);
+            if ($tierLine !== null) {
+                return $tierLine;
+            }
+        }
 
-            return $this->line(
+        return $standardLine;
+    }
+
+    private function resolveQuantityTierLine(
+        Product $product,
+        Store $store,
+        ProductUnit $unit,
+        \DateTimeInterface $at,
+        string $baseQuantity,
+        PriceLine $standardLine,
+    ): ?PriceLine {
+        $rules = RequestMemo::remember(
+            'pricing.qty-rules.'.$store->company_id.'.'.$product->id,
+            fn (): Collection => ProductQuantityPriceRule::query()
+                ->with('priceList')
+                ->where('company_id', $store->company_id)
+                ->where('product_id', $product->id)
+                ->active()
+                ->orderByDesc('min_quantity')
+                ->get(),
+        );
+
+        foreach ($rules as $rule) {
+            if (bccomp($baseQuantity, (string) $rule->min_quantity, 6) < 0) {
+                continue;
+            }
+            $tierList = $rule->priceList;
+            if (! $tierList instanceof PriceList || (int) $tierList->company_id !== (int) $store->company_id || ! $tierList->isEffective($at)) {
+                continue;
+            }
+
+            try {
+                $resolved = $this->lists->resolveForUnit($product, $unit, $tierList, $at);
+            } catch (\Throwable) {
+                continue;
+            }
+
+            // Never raise a customer's price above their already-eligible standard/customer list price.
+            if (bccomp($resolved->finalPrice, (string) $standardLine->amount, 4) >= 0) {
+                continue;
+            }
+
+            $isAr = str_starts_with(app()->getLocale(), 'ar');
+            $listName = $isAr ? ($tierList->name_ar ?: $tierList->name_en) : ($tierList->name_en ?: $tierList->name_ar);
+            $baseUnit = $product->productUnits->firstWhere('is_base_unit', true)?->unit;
+            $baseUnitLabel = $baseUnit ? ($isAr ? $baseUnit->name_ar : $baseUnit->name_en) : '';
+            $minDisplay = ProductQuantity::format((string) $rule->min_quantity);
+            $label = $isAr
+                ? trim("خصم كمية (≥ {$minDisplay} {$baseUnitLabel}) · {$listName}")
+                : trim("Volume tier (≥ {$minDisplay} {$baseUnitLabel}) · {$listName}");
+
+            $tierLine = $this->line(
                 $product,
                 $store,
                 $unit,
                 $resolved->finalPrice,
-                'customer_group_price_list',
-                str_starts_with(app()->getLocale(), 'ar') ? $groupList->name_ar : $groupList->name_en,
+                'quantity_tier_price_list',
+                $label,
                 $resolved->priceListId,
                 null,
                 $resolved->overrideId ?? $resolved->baseOverrideId,
-                $groupList,
+                $tierList,
             );
+            $tierLine->setAttribute('standard_amount', (string) $standardLine->amount);
+            $tierLine->setAttribute('tier_min_quantity', (string) $rule->min_quantity);
+            $tierLine->setAttribute('tier_rule_id', (int) $rule->id);
+
+            return $tierLine;
         }
 
-        if ($unit->is_base_unit) {
-            $legacy = RequestMemo::remember('pricing.legacy.'.$storeId.'.'.$productId.'.'.$at->format('Y-m-d H:i'),
-                fn (): ?PriceLine => $this->legacyLines([$productId], $storeId, $at)->get($productId));
-            if ($legacy !== null) {
-                return $this->decorate($legacy, $unit, 'approved_store_price', __('سعر منفذ معتمد'), $legacy->version?->price_list_id, null, null, $legacy);
-            }
-        }
-
-        try {
-            $list = $this->lists->listForOutlet($store, $at);
-            $resolved = $this->lists->resolveForUnit($product, $unit, $list, $at);
-
-            return $this->line($product, $store, $unit, $resolved->finalPrice, 'outlet_price_list', str_starts_with(app()->getLocale(), 'ar') ? $list->name_ar : $list->name_en, $resolved->priceListId, null, $resolved->overrideId ?? $resolved->baseOverrideId, $list);
-        } catch (\Throwable) {
-            return null;
-        }
+        return null;
     }
 
     /**
@@ -137,6 +219,26 @@ final class EffectivePriceResolver
         }
         $baseId = RequestMemo::remember('pricing.base-list.'.$store->company_id, fn (): ?\App\Modules\Pricing\Models\PriceList => PriceList::query()->where('company_id', $store->company_id)->where('list_number', 0)->first())?->id;
         $listIds[] = $baseId;
+
+        if ($store->company_id !== null) {
+            $allRules = ProductQuantityPriceRule::query()
+                ->with('priceList')
+                ->where('company_id', $store->company_id)
+                ->whereIn('product_id', $productIds)
+                ->active()
+                ->orderByDesc('min_quantity')
+                ->get()
+                ->groupBy('product_id');
+
+            foreach ($productIds as $productId) {
+                $productRules = $allRules->get($productId, collect());
+                RequestMemo::put('pricing.qty-rules.'.$store->company_id.'.'.$productId, $productRules);
+                foreach ($productRules as $rule) {
+                    $listIds[] = (int) $rule->price_list_id;
+                }
+            }
+        }
+
         $this->lists->warmOverrides((int) $store->company_id, array_filter($listIds), $productIds);
     }
 
@@ -193,6 +295,10 @@ final class EffectivePriceResolver
 
     public function lockSource(PriceLine $price): ?Model
     {
+        if ($price->price_source === 'quantity_tier_price_list' && $price->tier_rule_id) {
+            ProductQuantityPriceRule::query()->lockForUpdate()->find($price->tier_rule_id);
+        }
+
         return match ($price->price_source) {
             'customer_special' => CustomerProductPrice::query()->lockForUpdate()->find($price->customer_product_price_id),
             'approved_store_price' => PriceLine::query()->lockForUpdate()->find($price->getKey()),

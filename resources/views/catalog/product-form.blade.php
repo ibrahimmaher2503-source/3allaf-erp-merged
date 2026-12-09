@@ -20,7 +20,11 @@ use App\Modules\Platform\Models\TaxSetting;
 use App\Modules\Platform\Models\Store;
 use App\Modules\Platform\Support\AuthorizedCompanyContext;
 use App\Modules\Platform\Support\ProductPricingReadiness;
+use App\Modules\Pricing\Actions\SaveProductQuantityPriceRulesAction;
+use App\Modules\Pricing\Models\PriceList;
+use App\Modules\Pricing\Models\ProductQuantityPriceRule;
 use App\Modules\Pricing\Services\EffectivePriceResolver;
+use App\Modules\Pricing\Services\PriceListResolver;
 use App\Modules\Reporting\Models\Alert;
 use App\Support\UserSafeError;
 use Flux\Flux;
@@ -54,6 +58,9 @@ new #[Title('Product Card')] class extends Component
     public string $pricingStoreId = '';
 
     public string $stage = 'basic';
+
+    /** @var array<int, array{min_quantity: string, price_list_id: string}> */
+    public array $quantityPriceRules = [];
 
     public array $productForm = [
         'item_code' => '',
@@ -139,6 +146,17 @@ new #[Title('Product Card')] class extends Component
             }
         }
         unset($row);
+    }
+
+    public function addQuantityPriceRule(): void
+    {
+        $this->quantityPriceRules[] = ['min_quantity' => '', 'price_list_id' => ''];
+    }
+
+    public function removeQuantityPriceRule(int $index): void
+    {
+        unset($this->quantityPriceRules[$index]);
+        $this->quantityPriceRules = array_values($this->quantityPriceRules);
     }
 
     public function localProductCodePreview(): ?string
@@ -237,7 +255,8 @@ new #[Title('Product Card')] class extends Component
                     throw ValidationException::withMessages(['productForm.preferred_supplier_id' => $exception->getMessage()]);
                 }
             }
-            $product = DB::transaction(function () use ($action, $barcodeAction, $saveAsDraft, $validated) {
+            $companyId = (int) app(AuthorizedCompanyContext::class)->resolve(auth()->user(), request()->input('company_id'))->id;
+            $product = DB::transaction(function () use ($action, $barcodeAction, $saveAsDraft, $validated, $companyId) {
                 $product = $action->execute($validated, $this->productId, $this->productVersion);
                 if (! $saveAsDraft && (blank($product->item_code) || $product->status !== $validated['status'])) {
                     throw ValidationException::withMessages([
@@ -255,6 +274,13 @@ new #[Title('Product Card')] class extends Component
                         throw ValidationException::withMessages(['supplierBarcode' => $exception->getMessage()]);
                     }
                 }
+
+                app(SaveProductQuantityPriceRulesAction::class)->execute(
+                    auth()->user(),
+                    $companyId,
+                    $product,
+                    $this->quantityPriceRules,
+                );
 
                 return $product;
             });
@@ -436,6 +462,19 @@ new #[Title('Product Card')] class extends Component
             'character_ids' => $product->characters->pluck('id')->map(fn ($id): string => (string) $id)->all(),
         ];
         $this->productForm['filter_value_ids'] = $product->filterValues->pluck('id')->map(fn ($id): string => (string) $id)->all();
+        $companyId = (int) app(AuthorizedCompanyContext::class)->resolveForPage(auth()->user(), request()->input('company_id'))->id;
+        $this->quantityPriceRules = ProductQuantityPriceRule::query()
+            ->where('company_id', $companyId)
+            ->where('product_id', $product->id)
+            ->active()
+            ->orderBy('min_quantity')
+            ->get()
+            ->map(static fn (ProductQuantityPriceRule $rule): array => [
+                'min_quantity' => rtrim(rtrim((string) $rule->min_quantity, '0'), '.'),
+                'price_list_id' => (string) $rule->price_list_id,
+            ])
+            ->values()
+            ->all();
         $this->productVersion = $product->lock_version;
     }
 
@@ -571,7 +610,7 @@ new #[Title('Product Card')] class extends Component
     {
         $companyId = (int) app(AuthorizedCompanyContext::class)->resolveForPage(auth()->user(), request()->input('company_id'))->id;
         $product = $this->productId === null ? null : Product::query()
-            ->with(['category', 'brand', 'barcodes', 'images.attachment', 'ages', 'characters', 'filterValues'])
+            ->with(['category', 'brand', 'barcodes', 'images.attachment', 'ages', 'characters', 'filterValues', 'productUnits.unit'])
             ->findOrFail($this->productId);
 
         $savedFilterIds = $product?->filterValues->pluck('id')->all() ?? [];
@@ -580,12 +619,62 @@ new #[Title('Product Card')] class extends Component
         $pricingStores = $product === null ? collect() : Store::query()->visibleTo(auth()->user())->where('status', 'active')->where('type', 'selling')->where('company_id', $companyId)->orderBy('code')->limit(100)->get();
         $pricingStore = $this->pricingStoreId === '' ? null : $pricingStores->firstWhere('id', (int) $this->pricingStoreId);
         $effectivePrice = $product !== null && $pricingStore !== null ? app(EffectivePriceResolver::class)->resolve($product->id, $pricingStore->id) : null;
+        $quantityPriceLists = PriceList::query()
+            ->where('company_id', $companyId)
+            ->where('status', 'active')
+            ->orderBy('list_number')
+            ->get();
+        $priceListResolver = app(PriceListResolver::class);
+        $baseUnitModel = $product?->productUnits->firstWhere('is_base_unit', true);
+        $selectedRuleListIds = collect($this->quantityPriceRules)
+            ->pluck('price_list_id')
+            ->filter(fn ($id): bool => is_numeric($id) && (int) $id > 0)
+            ->map(fn ($id): int => (int) $id)
+            ->unique()
+            ->values();
+        $quantityListPreviews = [];
+        if ($selectedRuleListIds->isNotEmpty()) {
+            $baseListId = $quantityPriceLists->firstWhere('list_number', 0)?->id;
+            if ($product !== null && $baseUnitModel !== null) {
+                $priceListResolver->warmOverrides(
+                    $companyId,
+                    array_filter([$baseListId, ...$selectedRuleListIds->all()]),
+                    [$product->id],
+                );
+            }
+            foreach ($selectedRuleListIds as $listId) {
+                $pl = $quantityPriceLists->firstWhere('id', $listId);
+                if (! $pl instanceof PriceList) {
+                    continue;
+                }
+                if ($product !== null && $baseUnitModel !== null) {
+                    try {
+                        $quantityListPreviews[$pl->id] = $priceListResolver->resolveForUnit($product, $baseUnitModel, $pl)->finalPrice;
+
+                        continue;
+                    } catch (\Throwable) {
+                    }
+                }
+                if (is_numeric($this->productForm['sale_price'] ?? null) && bccomp((string) $this->productForm['sale_price'], '0', 4) > 0) {
+                    try {
+                        $calc = $pl->isBase()
+                            ? ['rounded' => bcadd((string) $this->productForm['sale_price'], '0', 3)]
+                            : $priceListResolver->calculate((string) $this->productForm['sale_price'], (string) $pl->percentage_increase);
+                        $quantityListPreviews[$pl->id] = $calc['rounded'];
+                    } catch (\Throwable) {
+                    }
+                }
+            }
+        }
 
         return view('catalog.product-form', [
+            'companyId' => $companyId,
             'product' => $product,
             'pricingStores' => $pricingStores,
             'pricingStore' => $pricingStore,
             'effectivePrice' => $effectivePrice,
+            'quantityPriceLists' => $quantityPriceLists,
+            'quantityListPreviews' => $quantityListPreviews,
             'categories' => Category::query()->active()->with('parent:id,code,name_ar,name_en')->orderBy('sort_order')->orderBy('code')->get(['id', 'parent_id', 'code', 'name_ar', 'name_en']),
             'brands' => Brand::query()->active()->orderBy('code')->get(['id', 'code', 'name_ar', 'name_en']),
             'taxSettings' => TaxSetting::query()->forCompany($companyId)->where('status', 'active')->where(fn ($query) => $query->whereNull('effective_from')->orWhere('effective_from', '<=', now()))->where(fn ($query) => $query->whereNull('effective_to')->orWhere('effective_to', '>=', now()))->orderBy('code')->get(['id', 'code', 'name_ar', 'name_en', 'rate']),
@@ -653,14 +742,14 @@ new #[Title('Product Card')] class extends Component
                     @endforeach
                 </flux:select>
                 <div class="min-w-0 space-y-2">
-                    <x-product-line-lookup :catalog="true" :placeholder="str_starts_with(app()->getLocale(), 'ar') ? 'اكتب هنا - يتم التحقق من التكرار تلقائيًا' : 'Type here - duplicates are checked automatically'" :label="str_starts_with(app()->getLocale(), 'ar') ? 'كود الصنف' : 'Product code'" :display="$autoLocalCode ? ($this->localProductCodePreview() ?? '') : ($productForm['item_code'] ?? '')" :disabled="$autoLocalCode" :company-id="app(AuthorizedCompanyContext::class)->resolve(auth()->user())->id" x-on:input="if ($event.target.matches('[data-product-search]')) $wire.productForm.item_code = $event.target.value" x-on:product-selected="$wire.openExistingProduct($event.detail.id)" />
+                    <x-product-line-lookup :catalog="true" :placeholder="str_starts_with(app()->getLocale(), 'ar') ? 'اكتب هنا - يتم التحقق من التكرار تلقائيًا' : 'Type here - duplicates are checked automatically'" :label="str_starts_with(app()->getLocale(), 'ar') ? 'كود الصنف' : 'Product code'" :display="$autoLocalCode ? ($this->localProductCodePreview() ?? '') : ($productForm['item_code'] ?? '')" :disabled="$autoLocalCode" :company-id="$companyId" x-on:input="if ($event.target.matches('[data-product-search]')) $wire.productForm.item_code = $event.target.value" x-on:product-selected="$wire.openExistingProduct($event.detail.id)" />
                     @if(! $isEditing)<flux:checkbox wire:model.live="autoLocalCode" :label="str_starts_with(app()->getLocale(), 'ar') ? 'إنشاء كود محلي تلقائيًا' : 'Generate a local code automatically'" />@endif
                     @if($autoLocalCode && ($previewError = $this->localProductCodePreviewError()))<p class="text-xs font-semibold text-rose-600" role="alert">{{ $previewError }}</p>@endif
                     <flux:error name="productForm.item_code" />
                 </div>
-                <x-product-line-lookup :catalog="true" :placeholder="str_starts_with(app()->getLocale(), 'ar') ? 'اكتب هنا - يتم التحقق من التكرار تلقائيًا' : 'Type here - duplicates are checked automatically'" :label="str_starts_with(app()->getLocale(), 'ar') ? 'رقم الموديل / رقم الصنف' : 'Model / Item No'" :display="$productForm['model_number'] ?? ''" :company-id="app(AuthorizedCompanyContext::class)->resolve(auth()->user())->id" x-on:input="if ($event.target.matches('[data-product-search]')) $wire.productForm.model_number = $event.target.value" x-on:product-selected="$wire.openExistingProduct($event.detail.id)" />
-                <x-product-line-lookup :catalog="true" :placeholder="str_starts_with(app()->getLocale(), 'ar') ? 'اكتب هنا - يتم التحقق من التكرار تلقائيًا' : 'Type here - duplicates are checked automatically'" :label="__('Arabic product name')" :display="$productForm['name_ar'] ?? ''" :company-id="app(AuthorizedCompanyContext::class)->resolve(auth()->user())->id" x-on:input="if ($event.target.matches('[data-product-search]')) $wire.productForm.name_ar = $event.target.value" x-on:product-selected="$wire.openExistingProduct($event.detail.id)" />
-                <x-product-line-lookup :catalog="true" :placeholder="str_starts_with(app()->getLocale(), 'ar') ? 'اكتب هنا - يتم التحقق من التكرار تلقائيًا' : 'Type here - duplicates are checked automatically'" :label="__('English product name')" :display="$productForm['name_en'] ?? ''" :company-id="app(AuthorizedCompanyContext::class)->resolve(auth()->user())->id" x-on:input="if ($event.target.matches('[data-product-search]')) $wire.productForm.name_en = $event.target.value" x-on:product-selected="$wire.openExistingProduct($event.detail.id)" />
+                <x-product-line-lookup :catalog="true" :placeholder="str_starts_with(app()->getLocale(), 'ar') ? 'اكتب هنا - يتم التحقق من التكرار تلقائيًا' : 'Type here - duplicates are checked automatically'" :label="str_starts_with(app()->getLocale(), 'ar') ? 'رقم الموديل / رقم الصنف' : 'Model / Item No'" :display="$productForm['model_number'] ?? ''" :company-id="$companyId" x-on:input="if ($event.target.matches('[data-product-search]')) $wire.productForm.model_number = $event.target.value" x-on:product-selected="$wire.openExistingProduct($event.detail.id)" />
+                <x-product-line-lookup :catalog="true" :placeholder="str_starts_with(app()->getLocale(), 'ar') ? 'اكتب هنا - يتم التحقق من التكرار تلقائيًا' : 'Type here - duplicates are checked automatically'" :label="__('Arabic product name')" :display="$productForm['name_ar'] ?? ''" :company-id="$companyId" x-on:input="if ($event.target.matches('[data-product-search]')) $wire.productForm.name_ar = $event.target.value" x-on:product-selected="$wire.openExistingProduct($event.detail.id)" />
+                <x-product-line-lookup :catalog="true" :placeholder="str_starts_with(app()->getLocale(), 'ar') ? 'اكتب هنا - يتم التحقق من التكرار تلقائيًا' : 'Type here - duplicates are checked automatically'" :label="__('English product name')" :display="$productForm['name_en'] ?? ''" :company-id="$companyId" x-on:input="if ($event.target.matches('[data-product-search]')) $wire.productForm.name_en = $event.target.value" x-on:product-selected="$wire.openExistingProduct($event.detail.id)" />
             </div>
             @if ($isEditing && $product)
                 <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface-muted/40 p-3 text-sm text-text-muted">
@@ -748,8 +837,10 @@ new #[Title('Product Card')] class extends Component
                     <flux:button type="button" size="sm" variant="subtle" icon="plus" wire:click="addProductUnit">{{ __('Add unit') }}</flux:button>
                 </div>
                 @foreach (($productForm['product_units'] ?? []) as $index => $row)
-                    @php($isBase = (bool) ($row['is_base_unit'] ?? false))
-                    @php($rowUnitName = $unitLabel($row['unit_id'] ?? null))
+                    @php
+                        $isBase = (bool) ($row['is_base_unit'] ?? false);
+                        $rowUnitName = $unitLabel($row['unit_id'] ?? null);
+                    @endphp
                     <div class="rounded-lg border p-3 {{ $isBase ? 'border-primary/50 bg-primary/5' : 'border-border' }}" wire:key="product-unit-{{ $index }}" data-product-unit-row>
                         <div class="grid items-end gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
                             <flux:select wire:model.live="productForm.product_units.{{ $index }}.unit_id" :label="__('Unit')">
@@ -790,8 +881,57 @@ new #[Title('Product Card')] class extends Component
             </div>
             <div class="grid gap-4 md:grid-cols-2">
                 @if ($canViewCost)<div><flux:input id="product-field-average_cost" wire:model="productForm.average_cost" type="number" min="0" step="0.01" :label="__('Cost price')" /><flux:text class="text-xs text-text-muted">{{ __('Optional initial cost; approved invoices update the current cost.') }}</flux:text><x-context-help :title="__('Cost price')" :label="__('Open contextual help')"><p>{{ __('Cost is optional on the Product Card. Leave it blank to preserve any saved cost. Approved purchasing maintains its own cost records.') }}</p></x-context-help></div>@endif
-                <div id="base-consumer-price"><flux:input id="product-field-sale_price" wire:model="productForm.sale_price" type="number" min="0.01" step="0.01" :label="__('Base consumer selling price')" /><x-context-help :title="__('Base consumer selling price')" :label="__('Open contextual help')"><p>{{ __('Required for sellable products and must be greater than zero.') }}</p></x-context-help></div>
+                <div id="base-consumer-price"><flux:input id="product-field-sale_price" wire:model.live.blur="productForm.sale_price" type="number" min="0.01" step="0.01" :label="__('Base consumer selling price')" /><x-context-help :title="__('Base consumer selling price')" :label="__('Open contextual help')"><p>{{ __('Required for sellable products and must be greater than zero.') }}</p></x-context-help></div>
                 <flux:checkbox wire:model="productForm.open_price" :label="__('Open-price product')" />
+            </div>
+            @php
+                $isArPricing = str_starts_with(app()->getLocale(), 'ar');
+                $baseUnitObj = collect($productForm['product_units'] ?? [])->firstWhere('is_base_unit', true);
+                $baseUnitRow = $baseUnitObj ? $units->firstWhere('id', (int) ($baseUnitObj['unit_id'] ?? 0)) : null;
+                $baseUnitText = $baseUnitRow ? ($isArPricing ? $baseUnitRow->name_ar : ($baseUnitRow->name_en ?: $baseUnitRow->name_ar)) : ($isArPricing ? 'الوحدة الأساسية' : 'base unit');
+            @endphp
+            <div id="product-quantity-pricing" class="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/40 p-3 dark:border-emerald-900/60 dark:bg-emerald-950/20" data-product-quantity-rules>
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                        <flux:heading size="sm">{{ $isArPricing ? 'تسعير الكمية / الوزن (ربط بقائمة أسعار الجملة)' : 'Quantity / weight pricing tiers (Price List)' }}</flux:heading>
+                        <p class="mt-1 text-xs text-text-muted">
+                            {{ $isArPricing
+                                ? "حدّد الوزن أو الكمية بـ«{$baseUnitText}» التي يتحوّل عندها سعر الصنف تلقائيًا في الـ POS إلى قائمة الأسعار المختارة (مثال: من 10 {$baseUnitText} → قائمة الجملة)."
+                                : "Set a minimum quantity in {$baseUnitText} where POS automatically switches this item to the linked Price List." }}
+                        </p>
+                    </div>
+                    <flux:button type="button" size="sm" variant="subtle" icon="plus" wire:click="addQuantityPriceRule">{{ $isArPricing ? 'إضافة شريحة وزن/كمية' : 'Add quantity tier' }}</flux:button>
+                </div>
+                @forelse ($quantityPriceRules as $qIndex => $qRule)
+                    @php
+                        $selectedListId = (int) ($qRule['price_list_id'] ?? 0);
+                        $previewListPrice = $selectedListId > 0 ? ($quantityListPreviews[$selectedListId] ?? null) : null;
+                    @endphp
+                    <div wire:key="qty-price-rule-{{ $qIndex }}" class="grid items-end gap-3 rounded-lg border border-border bg-surface p-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_auto_auto]" data-quantity-rule-row>
+                        <div>
+                            <flux:input wire:model="quantityPriceRules.{{ $qIndex }}.min_quantity" type="number" min="0.001" step="0.001" dir="ltr"
+                                :label="$isArPricing ? 'ابتداءً من وزن / كمية (' . $baseUnitText . ')' : 'From quantity (' . $baseUnitText . ')'"
+                                placeholder="10" />
+                            <flux:error name="quantityPriceRules.{{ $qIndex }}.min_quantity" />
+                        </div>
+                        <div>
+                            <flux:select wire:model.live="quantityPriceRules.{{ $qIndex }}.price_list_id" :label="$isArPricing ? 'قائمة الأسعار المطبّقة' : 'Linked Price List'">
+                                <flux:select.option value="">{{ $isArPricing ? 'اختر قائمة الأسعار…' : 'Select price list…' }}</flux:select.option>
+                                @foreach ($quantityPriceLists as $pl)
+                                    <flux:select.option :value="$pl->id">{{ $isArPricing ? ($pl->name_ar ?: $pl->name_en) : ($pl->name_en ?: $pl->name_ar) }} ({{ $pl->code }} · {{ (float) $pl->percentage_increase }}%)</flux:select.option>
+                                @endforeach
+                            </flux:select>
+                            <flux:error name="quantityPriceRules.{{ $qIndex }}.price_list_id" />
+                        </div>
+                        <div class="rounded-lg bg-surface-muted px-3 py-2 text-xs">
+                            <span class="block text-text-muted">{{ $isArPricing ? 'سعر ' . $baseUnitText . ' في القائمة' : 'List price preview' }}</span>
+                            <strong dir="ltr" class="text-sm text-emerald-700 dark:text-emerald-300">{{ $previewListPrice !== null ? number_format((float) $previewListPrice, 2).' '.__('ج.م') : '—' }}</strong>
+                        </div>
+                        <flux:button type="button" size="sm" variant="ghost" icon="trash" wire:click="removeQuantityPriceRule({{ $qIndex }})" :aria-label="__('Remove')" />
+                    </div>
+                @empty
+                    <p class="text-xs text-text-muted">{{ $isArPricing ? 'لا توجد شرائح كمية مفعلة لهذا الصنف — اضغط «إضافة شريحة وزن/كمية» لتفعيل خصم الكميات أو الجملة تلقائيًا.' : 'No quantity tiers configured for this product yet.' }}</p>
+                @endforelse
             </div>
             @if($isEditing)
                 <div class="rounded-xl border border-border p-3 text-sm">

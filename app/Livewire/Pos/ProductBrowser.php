@@ -9,6 +9,7 @@ use App\Modules\Catalog\Models\Category;
 use App\Modules\Catalog\Models\Product;
 use App\Modules\Catalog\Models\ProductImage;
 use App\Modules\Inventory\Models\StockBalance;
+use App\Modules\Pricing\Models\ProductQuantityPriceRule;
 use App\Modules\Pricing\Services\EffectivePriceResolver;
 use App\Modules\Retail\Actions\PosCartAction;
 use App\Modules\Retail\Models\PosOpenOrderLine;
@@ -347,12 +348,24 @@ final class ProductBrowser extends Component
             ? Product::query()->with(['images.attachment', 'familyOptionGroups.values', 'variants' => fn ($q) => $q->with(['images.attachment', 'barcodes', 'variantValues.group', 'variantValues.value'])->orderBy('variant_sort_order')])->find($this->openFamilyId)
             : null;
         $displayPrices = collect();
+        $quantityTierBadges = collect();
         if ($store !== null) {
             $productIds = $simpleIds->concat($familyVariants->pluck('id'))->concat($drawer?->variants->pluck('id') ?? [])->all();
             $at = Carbon::instance(now());
             $customerId = $order === null ? request()->session()->get('pos.customer_id') : $order->customer_id;
             $prices->warm($productIds, $store->id, $at);
             $displayPrices = $prices->resolveForStore($productIds, $store->id, $at, $customerId ? (int) $customerId : null, useDefaultSaleUnit: true);
+            if ($store->company_id !== null && $simpleIds->isNotEmpty()) {
+                $quantityTierBadges = ProductQuantityPriceRule::query()
+                    ->with('priceList:id,name_ar,name_en')
+                    ->where('company_id', $store->company_id)
+                    ->whereIn('product_id', $simpleIds)
+                    ->active()
+                    ->orderBy('min_quantity')
+                    ->get()
+                    ->groupBy('product_id')
+                    ->map(static fn ($group) => $group->first());
+            }
         }
         $familyRanges = $familyVariants->groupBy('parent_product_id')->map(function ($variants) use ($displayPrices): ?object {
             $amounts = $variants->map(fn (Product $variant): mixed => $displayPrices->get($variant->id)?->amount)->filter()->values();
@@ -392,7 +405,7 @@ final class ProductBrowser extends Component
         }
         $categories = Category::query()->active()->whereHas('products', fn ($q) => $q->active()->familiesAndSimple())->orderBy('sort_order')->orderBy('id')->get();
 
-        return view('livewire.pos.product-browser', compact('context', 'store', 'products', 'productPage', 'categories', 'showCategories', 'displayPrices', 'simpleStock', 'cartLines', 'familyRanges', 'familyStock', 'familyChildImages', 'drawer', 'drawerStock', 'optionAvailability'));
+        return view('livewire.pos.product-browser', compact('context', 'store', 'products', 'productPage', 'categories', 'showCategories', 'displayPrices', 'quantityTierBadges', 'simpleStock', 'cartLines', 'familyRanges', 'familyStock', 'familyChildImages', 'drawer', 'drawerStock', 'optionAvailability'));
     }
 
     private function normalizeArabicSearch(string $value): string

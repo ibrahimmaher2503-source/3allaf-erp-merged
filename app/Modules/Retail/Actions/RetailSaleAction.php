@@ -483,7 +483,7 @@ final class RetailSaleAction
                 ? $this->quantityConverter->execute($product, $productUnit, $enteredQuantity)
                 : $enteredQuantity;
 
-            $price = $this->prices->resolve($product->id, $store->id, productUnitId: $productUnit?->id, customerId: $customer?->id);
+            $price = $this->prices->resolve($product->id, $store->id, productUnitId: $productUnit?->id, customerId: $customer?->id, baseQuantity: $quantity);
             if (! $price instanceof PriceLine) {
                 throw new InvalidArgumentException(__('Product has no positive selling price for this store.'));
             }
@@ -597,7 +597,7 @@ final class RetailSaleAction
         $productIds = array_map(static fn (array $line): int => (int) $line['product']->id, $lines);
         $this->prices->warm($productIds, (int) $store->id);
         foreach ($lines as $line) {
-            $current = $this->prices->resolve($line['product']->id, $store->id, productUnitId: $line['product_unit_id'], customerId: $line['customer_id'] ?? null);
+            $current = $this->prices->resolve($line['product']->id, $store->id, productUnitId: $line['product_unit_id'], customerId: $line['customer_id'] ?? null, baseQuantity: $line['quantity']);
             if ($current === null) {
                 throw new InvalidArgumentException(__('A basket price changed before checkout. Review the basket and try again.'));
             }
@@ -608,7 +608,7 @@ final class RetailSaleAction
         RequestMemo::forget('pricing.');
         $this->prices->warm($productIds, (int) $store->id);
         foreach ($lines as $line) {
-            $current = $this->prices->resolve($line['product']->id, $store->id, productUnitId: $line['product_unit_id'], customerId: $line['customer_id'] ?? null);
+            $current = $this->prices->resolve($line['product']->id, $store->id, productUnitId: $line['product_unit_id'], customerId: $line['customer_id'] ?? null, baseQuantity: $line['quantity']);
             if ($current === null || ! hash_equals($line['price_identity'], $this->prices->identity($current))) {
                 throw new InvalidArgumentException(__('A basket price changed before checkout. Review the basket and try again.'));
             }
@@ -623,7 +623,7 @@ final class RetailSaleAction
                 continue;
             }
 
-            $price = $this->prices->resolve($line['product']->id, $store->id, productUnitId: $line['product_unit_id'], customerId: $line['customer_id']);
+            $price = $this->prices->resolve($line['product']->id, $store->id, productUnitId: $line['product_unit_id'], customerId: $line['customer_id'], baseQuantity: $line['quantity']);
             if (! $price instanceof PriceLine) {
                 throw new InvalidArgumentException(__('The approved price is no longer available for this open-price line.'));
             }
@@ -725,7 +725,7 @@ final class RetailSaleAction
             }
 
             if ($line['discount_approval_id'] !== null) {
-                $price = $this->prices->resolve($line['product']->id, $store->id, productUnitId: $line['product_unit_id'], customerId: $line['customer_id']);
+                $price = $this->prices->resolve($line['product']->id, $store->id, productUnitId: $line['product_unit_id'], customerId: $line['customer_id'], baseQuantity: $line['quantity']);
                 if (! $price instanceof PriceLine) {
                     throw new InvalidArgumentException(__('The approved price is no longer available for this discount line.'));
                 }

@@ -2554,3 +2554,25 @@ Verification actually run:
   - Scenario A (overpayment kept as debt payment -> reverse): customer debt `1050.00 -> 0.00 -> 1050.00`, shift expected cash `180.00 -> 1255.00 -> 180.00`, stock `499.775 -> 498.775 -> 499.775`, receipt `approved -> reversed`, direct customer reassignment blocked.
   - Scenario B (reverse & reopen in POS): original sale reversed, new POS open order created with customer and line, valid qty update succeeded, excessive stock qty blocked, zero price blocked.
   - No database migrations; no automated test suite run locally; not yet committed/pushed.
+
+## 2026-12-08 — Product Quantity / Weight Pricing Tiers Linked to Price Lists (Owner-Approved Core Change)
+
+- **Task:** Allow configuring minimum quantity/weight thresholds per product linked to any active company Price List (e.g., `≥ 10 kg -> Wholesale Price List`), automatically switching POS unit prices, displaying savings in the POS cart, and persisting the resolved `price_list_id` and `price_source = quantity_tier_price_list` on approved `sale_lines`.
+- **Owner Authorization:** User explicitly reviewed and approved `implementation_plan.md` (including the disclosed Core Change to `EffectivePriceResolver` and POS/retail checkout callers).
+- **Database & Models:**
+  - `database/migrations/2026_12_08_220000_create_product_quantity_price_rules_table.php` (additive table `product_quantity_price_rules` with unique `(company_id, product_id, min_quantity)`).
+  - `app/Modules/Pricing/Models/ProductQuantityPriceRule.php` and `Product::quantityPriceRules()` in `app/Modules/Catalog/Models/Product.php`.
+  - `app/Modules/Pricing/Actions/SaveProductQuantityPriceRulesAction.php`: atomic validation, duplicate-threshold guard, company price list check, audit logging (`product_quantity_price_rules_saved`), and `RequestMemo::forget('pricing.')`.
+- **Pricing & POS Integration:**
+  - `app/Modules/Pricing/Services/EffectivePriceResolver.php`: optional `?string $baseQuantity = null` parameter, `warm()` bulk preloading of quantity tiers + tier price lists, `resolveQuantityTierLine()` enforcing customer-special protection and never raising a price above the customer's standard/list price, and `lockSource()` row locking for `ProductQuantityPriceRule`.
+  - `app/Modules/Retail/Support/PosCartSnapshot.php`, `app/Modules/Retail/Actions/PosCartAction.php`, `app/Modules/Retail/Actions/RetailSaleAction.php`: pass `baseQuantity` (`entered_qty * conversion_factor`) cleanly across cart calculation, line overrides/discounts, `resolveLines()`, and `assertPricesRemainCurrent()`.
+  - `app/Livewire/Pos/ProductBrowser.php`, `resources/views/livewire/pos/product-browser.blade.php`, `resources/views/livewire/pos/cart.blade.php`: display amber `عرض من X` badge on POS product cards and green tier savings badge + strikethrough retail price in cart.
+- **Product Card UI & Query Budget Optimization:**
+  - `resources/views/catalog/product-form.blade.php`: added «تسعير الكمية / الوزن (ربط بقائمة أسعار الجملة)» section with add/remove tiers, live base-unit price preview, and atomic save; converted legacy `@php(...)` inline directives in product units loop to `@php ... @endphp`; reused `$companyId` and preloaded `productUnits.unit` to stay well under the 100-query request budget.
+  - `app/Modules/Platform/Support/AuthorizedCompanyContext.php` & `resources/views/pricing/product-matrix.blade.php`: deduplicated per-request company queries (`RequestMemo`) and warmed product overrides in matrix view.
+- **Verification:**
+  - `php artisan migrate --force` applied `2026_12_08_220000_create_product_quantity_price_rules_table` on local MariaDB.
+  - `php -l`, `npm run build`, and `php artisan view:cache` passed cleanly.
+  - End-to-end MariaDB checks passed across 7 scenarios (retail below threshold, wholesale tier at threshold, multi-unit 25kg bag conversion, POS cart snapshot transition, atomic checkout persistence, customer-special protection, scale barcode base weight resolution, and `/catalog/products/{id}/edit` HTTP 200).
+  - Live Arabic RTL browser verification on `http://127.0.0.1:8155`: verified adding/updating/restoring `10 kg -> قائمة الجملة (22.00 ج.م)` on `/catalog/products/1/edit` with HTTP 200 on all Livewire saves (`تم حفظ بطاقة المنتج بنجاح.`) and zero failed requests, and verified on `/pos` that product `0001-000004` shows `عرض من 10`, starts at `27.00 ج.م`, and switches automatically to `22.00 ج.م` (total `220.00 ج.م`) with `خصم كمية (≥ 10 كجم) · قائمة الجملة` and strikethrough `27.00 ج.م` when quantity is set to `10`.
+  - Not yet committed/pushed to GitHub.

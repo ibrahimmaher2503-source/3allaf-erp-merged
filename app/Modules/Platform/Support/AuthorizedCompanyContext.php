@@ -7,6 +7,7 @@ namespace App\Modules\Platform\Support;
 use App\Models\User;
 use App\Modules\Platform\Models\Company;
 use App\Modules\Platform\Models\Store;
+use App\Support\RequestMemo;
 use Illuminate\Support\Collection;
 use Illuminate\Validation\ValidationException;
 
@@ -15,13 +16,13 @@ final class AuthorizedCompanyContext
     /** @return Collection<int, Company> */
     public function companies(User $actor): Collection
     {
-        return Company::query()
+        return RequestMemo::remember('platform.authorized-companies.'.$actor->id, fn (): Collection => Company::query()
             ->when($actor->canBypassApproval(), fn ($query) => $query->whereIn('id', $actor->operationalCompanyIds()))
             ->when(! $actor->hasGlobalApplicationAccess(), fn ($query) => $query
                 ->whereIn('id', Store::query()->visibleTo($actor)->where('status', 'active')->select('company_id')))
             ->where('status', 'active')
             ->orderBy('code')
-            ->get();
+            ->get());
     }
 
     public function resolveForPage(User $actor, mixed $requested = null): Company

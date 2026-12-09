@@ -274,6 +274,11 @@ class Product extends Model
         return $this->hasMany(ProductUnit::class);
     }
 
+    public function quantityPriceRules(): HasMany
+    {
+        return $this->hasMany(\App\Modules\Pricing\Models\ProductQuantityPriceRule::class)->orderBy('min_quantity');
+    }
+
     public function inventoryBatches(): HasMany
     {
         return $this->hasMany(InventoryBatch::class);
