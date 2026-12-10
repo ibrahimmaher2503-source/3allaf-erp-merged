@@ -628,7 +628,12 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         /** @var User $user */
         $user = $request->user();
         abort_unless($user->can('shifts_cash_movements.view') && $user->can('pos_sales.view'), 403);
-        $shift = PosShift::query()->visibleTo($user)->with(['branch', 'store', 'cashDrawer'])->findOrFail($shift->id);
+        $shift = PosShift::query()->visibleTo($user)->with([
+            'branch',
+            'store',
+            'cashDrawer',
+            'cashMovements' => fn ($query) => $query->with('creator')->latest('id'),
+        ])->findOrFail($shift->id);
         $sales = DB::table('sales')->leftJoin('customers', 'customers.id', '=', 'sales.customer_id')
             ->leftJoin('users', 'users.id', '=', 'sales.cashier_id')
             ->where('sales.shift_id', $shift->id)->where('sales.branch_id', $shift->branch_id)
@@ -658,7 +663,13 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
 
         $shift = PosShift::query()->open()
             ->where('cashier_id', $user->id)
-            ->with(['branch', 'store', 'cashDrawer.treasuryCashAccount', 'cashier'])
+            ->with([
+                'branch',
+                'store',
+                'cashDrawer.treasuryCashAccount',
+                'cashier',
+                'cashMovements' => fn ($query) => $query->with('creator')->latest('id'),
+            ])
             ->latest('opened_at')
             ->first();
 
@@ -672,7 +683,13 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         $blockingShifts = PosShift::query()->open()
             ->where('cashier_id', '!=', $user->id)
             ->whereIn('cash_drawer_id', $drawers->pluck('id'))
-            ->with(['branch', 'store', 'cashDrawer.treasuryCashAccount', 'cashier'])
+            ->with([
+                'branch',
+                'store',
+                'cashDrawer.treasuryCashAccount',
+                'cashier',
+                'cashMovements' => fn ($query) => $query->with('creator')->latest('id'),
+            ])
             ->latest('opened_at')->paginate(20);
         $occupiedDrawerIds = PosShift::query()->open()->whereIn('cash_drawer_id', $drawers->pluck('id'))
             ->pluck('cash_drawer_id');

@@ -141,16 +141,10 @@ final class FeedStoreOperationsController extends Controller
         $activeCustomerShift = $canCustomerReceipts && $customerCompanyId > 0
             ? $drawerResolver->resolveForCashOperation($actor, $customerCompanyId, $customerCurrency, $customerShiftStore?->id)
             : null;
-        $fallbackCustomerAccount = ($canCustomerReceipts && $activeCustomerShift === null && $customerCompanyId > 0)
-            ? $drawerResolver->fallbackSingleCashAccount($customerCompanyId, $customerCurrency)
-            : null;
 
         $supplierCompany = $selectedCompany ?? $paymentCompanies->first();
         $activeSupplierShift = $canSupplierPayments && $supplierCompany !== null
             ? $drawerResolver->resolveForCashOperation($actor, (int) $supplierCompany->id, $supplierCurrency)
-            : null;
-        $fallbackSupplierAccount = ($canSupplierPayments && $activeSupplierShift === null && $supplierCompany !== null)
-            ? $drawerResolver->fallbackSingleCashAccount((int) $supplierCompany->id, $supplierCurrency)
             : null;
 
         $expenseCompany = $companiesCollection->first();
@@ -166,9 +160,7 @@ final class FeedStoreOperationsController extends Controller
             'customerCurrency' => $customerCurrency,
             'supplierCurrency' => $supplierCurrency,
             'activeCustomerShift' => $activeCustomerShift,
-            'fallbackCustomerAccount' => $fallbackCustomerAccount,
             'activeSupplierShift' => $activeSupplierShift,
-            'fallbackSupplierAccount' => $fallbackSupplierAccount,
             'activeExpenseShift' => $activeExpenseShift,
             'customerDebts' => $canCustomerDebts ? CustomerAccountAdjustment::query()->with('customer')->whereIn('customer_id', $visibleCustomerIds)->whereNull('sale_id')->latest('id')->limit(10)->get() : collect(),
             'supplierDebts' => $canSupplierPayments ? SupplierAccountAdjustment::query()->with('supplier')->whereNull('purchase_invoice_id')->latest('id')->limit(10)->get() : collect(),
@@ -222,9 +214,14 @@ final class FeedStoreOperationsController extends Controller
             $customer = Customer::query()->visibleTo($actor)->findOrFail($data['customer_id']);
             $collectionStore = Store::query()->visibleTo($actor)->where('status', 'active')->findOrFail($data['collection_store_id']);
             $allocations = collect($data['allocations'] ?? [])->filter(fn ($value): bool => filled($value) && bccomp((string) $value, '0', 4) > 0)->all();
-            $action->execute($actor, $customer, PaymentMethod::query()->findOrFail($data['payment_method_id']), $data['amount'], $allocations, $data['idempotency_key'], $data['date'], $data['reference'] ?? null, $data['notes'] ?? null, $data['evidence_reference'] ?? null, filled($data['cash_account_id'] ?? null) ? (int) $data['cash_account_id'] : null, $collectionStore, strtoupper($data['currency_code']));
+            $receipt = $action->execute($actor, $customer, PaymentMethod::query()->findOrFail($data['payment_method_id']), $data['amount'], $allocations, $data['idempotency_key'], $data['date'], $data['reference'] ?? null, $data['notes'] ?? null, $data['evidence_reference'] ?? null, filled($data['cash_account_id'] ?? null) ? (int) $data['cash_account_id'] : null, $collectionStore, strtoupper($data['currency_code']));
 
-            return back()->with('success', __('Customer receipt recorded successfully.'));
+            $response = back()->with('success', __('Customer receipt recorded successfully.'));
+            if ($receipt->shift_id !== null) {
+                $response->with('drawer_movement_shift_id', (int) $receipt->shift_id);
+            }
+
+            return $response;
         } catch (Throwable $exception) {
             return back()->withInput()->withErrors(['operation' => UserSafeError::message($exception)]);
         }
@@ -268,13 +265,23 @@ final class FeedStoreOperationsController extends Controller
                 $company = Company::query()->findOrFail((int) Store::query()->whereKey($invoices->first()?->store_id)->value('company_id'));
                 $result = $excess->execute($actor, $supplier, $company, $method, (string) $data['amount'], $requested->mapWithKeys(fn ($value, $id): array => [(int) $id => (string) $value])->all(), $data['idempotency_key'], $data['date'], $currencyCode, $cashAccountId, $data['reference'] ?? null, $data['evidence_reference'] ?? null, $data['notes'] ?? null);
 
-                return back()->with('success', bccomp($result['leftover'], '0', 4) > 0
+                $response = back()->with('success', bccomp($result['leftover'], '0', 4) > 0
                     ? __('Supplier payment recorded. :amount went to old supplier debt or an advance with the supplier.', ['amount' => number_format((float) $result['leftover'], 2)])
                     : __('Supplier payment recorded and spread over the oldest open invoices.'));
-            }
-            $action->execute($actor, $supplier, $method, $data['amount'], $allocations, $data['idempotency_key'], $data['date'], currencyCode: $currencyCode, cashAccountId: $cashAccountId, reference: $data['reference'] ?? null, evidenceReference: $data['evidence_reference'] ?? null, notes: $data['notes'] ?? null);
+                if ($result['payment']?->shift_id !== null) {
+                    $response->with('drawer_movement_shift_id', (int) $result['payment']->shift_id);
+                }
 
-            return back()->with('success', __('Supplier payment recorded successfully.'));
+                return $response;
+            }
+            $payment = $action->execute($actor, $supplier, $method, $data['amount'], $allocations, $data['idempotency_key'], $data['date'], currencyCode: $currencyCode, cashAccountId: $cashAccountId, reference: $data['reference'] ?? null, evidenceReference: $data['evidence_reference'] ?? null, notes: $data['notes'] ?? null);
+
+            $response = back()->with('success', __('Supplier payment recorded successfully.'));
+            if ($payment->shift_id !== null) {
+                $response->with('drawer_movement_shift_id', (int) $payment->shift_id);
+            }
+
+            return $response;
         } catch (Throwable $exception) {
             return back()->withInput()->withErrors(['operation' => UserSafeError::message($exception)]);
         }
@@ -336,9 +343,14 @@ final class FeedStoreOperationsController extends Controller
             $companyIds = Store::query()->visibleTo($actor)->pluck('company_id')->unique();
             $company = Company::query()->whereIn('id', $companyIds)->findOrFail($data['company_id']);
             $category = ExpenseCategory::query()->where('company_id', $company->id)->findOrFail($data['expense_category_id']);
-            $action->execute($actor, $company, $category, $data['amount'], $data['description'], $data['idempotency_key'], $data['date'], filled($data['payment_method_id'] ?? null) ? PaymentMethod::query()->findOrFail($data['payment_method_id']) : null, filled($data['cash_account_id'] ?? null) ? CashAccount::query()->findOrFail($data['cash_account_id']) : null, $data['reference'] ?? null);
+            $expense = $action->execute($actor, $company, $category, $data['amount'], $data['description'], $data['idempotency_key'], $data['date'], filled($data['payment_method_id'] ?? null) ? PaymentMethod::query()->findOrFail($data['payment_method_id']) : null, filled($data['cash_account_id'] ?? null) ? CashAccount::query()->findOrFail($data['cash_account_id']) : null, $data['reference'] ?? null);
 
-            return back()->with('success', __('Expense recorded successfully.'));
+            $response = back()->with('success', __('Expense recorded successfully.'));
+            if ($expense->shift_id !== null) {
+                $response->with('drawer_movement_shift_id', (int) $expense->shift_id);
+            }
+
+            return $response;
         } catch (Throwable $exception) {
             return back()->withInput()->withErrors(['operation' => UserSafeError::message($exception)]);
         }

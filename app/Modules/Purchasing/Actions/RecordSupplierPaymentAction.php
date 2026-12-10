@@ -135,11 +135,7 @@ final class RecordSupplierPaymentAction
                     if ($shift !== null) {
                         $drawerCents = $resolver->drawerCentAmount($amount);
                     } else {
-                        $fallback = $resolver->fallbackSingleCashAccount($companyId, $currencyCode);
-                        if ($fallback === null) {
-                            throw new InvalidArgumentException(__('Open a POS shift or select a cash account for cash supplier payments.'));
-                        }
-                        $cashAccount = CashAccount::query()->lockForUpdate()->findOrFail($fallback->id);
+                        throw new InvalidArgumentException(__('No open daily cash drawer POS shift found. Open a POS shift first or select a treasury account explicitly from Advanced options.'));
                     }
                 }
 

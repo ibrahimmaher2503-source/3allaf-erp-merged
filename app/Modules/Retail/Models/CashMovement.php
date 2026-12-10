@@ -53,6 +53,23 @@ final class CashMovement extends Model implements ImmutableSourceContract
         self::TYPE_EXPENSE,
     ];
 
+    public static function localizedTypeLabel(string $type, ?bool $isArabic = null): string
+    {
+        $ar = $isArabic ?? str_starts_with(app()->getLocale(), 'ar');
+
+        return match ($type) {
+            self::TYPE_CASH_IN => $ar ? 'إيداع في الدرج (+)' : 'Cash in (+)',
+            self::TYPE_CASH_OUT => $ar ? 'سحب من الدرج (−)' : 'Cash out (−)',
+            self::TYPE_PETTY_DISBURSEMENT => $ar ? 'مصروف نثريات (−)' : 'Petty expense (−)',
+            self::TYPE_SAFE_DEPOSIT => $ar ? 'ترحيل للخزينة (−)' : 'Safe deposit (−)',
+            self::TYPE_FLOAT_ADJUSTMENT => $ar ? 'تسوية عهدة' : 'Float adjustment',
+            self::TYPE_CUSTOMER_RECEIPT => $ar ? 'تحصيل عميل نقدي (+)' : 'Customer receipt (+)',
+            self::TYPE_SUPPLIER_PAYMENT => $ar ? 'سداد مورد نقدي (−)' : 'Supplier payment (−)',
+            self::TYPE_EXPENSE => $ar ? 'مصروف يومي (−)' : 'Cash expense (−)',
+            default => __(ucwords(str_replace('_', ' ', $type))),
+        };
+    }
+
     protected $fillable = [
         'shift_id', 'cash_drawer_id', 'branch_id', 'store_id', 'movement_type',
         'amount', 'reason', 'reference', 'idempotency_key', 'created_by', 'approved_by', 'approved_at',

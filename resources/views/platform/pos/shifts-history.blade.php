@@ -46,6 +46,13 @@ new class extends Component
         if ($this->period !== 'custom' && $this->fromDate === '' && $this->toDate === '') {
             [$this->fromDate, $this->toDate] = $this->presetDates($this->period);
         }
+
+        if ($this->selectedShiftId === null) {
+            $openShiftId = $this->visibleShifts()->open()->latest('opened_at')->value('id');
+            if ($openShiftId !== null) {
+                $this->selectedShiftId = (int) $openShiftId;
+            }
+        }
     }
 
     public function updatedPeriod(string $value): void
@@ -333,17 +340,7 @@ new class extends Component
         ShiftState::Cancelled => [$tr('ملغاة', 'Cancelled'), 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'],
     };
 
-    $movementTypeLabel = fn (string $type): string => match ($type) {
-        CashMovement::TYPE_CASH_IN => $tr('إيداع في الدرج (+)', 'Cash in (+)'),
-        CashMovement::TYPE_CASH_OUT => $tr('سحب من الدرج (−)', 'Cash out (−)'),
-        CashMovement::TYPE_PETTY_DISBURSEMENT => $tr('مصروف نثريات (−)', 'Petty expense (−)'),
-        CashMovement::TYPE_SAFE_DEPOSIT => $tr('ترحيل للخزينة (−)', 'Safe deposit (−)'),
-        CashMovement::TYPE_FLOAT_ADJUSTMENT => $tr('تسوية عهدة', 'Float adjustment'),
-        CashMovement::TYPE_CUSTOMER_RECEIPT => $tr('تحصيل عميل نقدي (+)', 'Customer receipt (+)'),
-        CashMovement::TYPE_SUPPLIER_PAYMENT => $tr('سداد مورد نقدي (−)', 'Supplier payment (−)'),
-        CashMovement::TYPE_EXPENSE => $tr('مصروف نقدي (−)', 'Cash expense (−)'),
-        default => $type,
-    };
+    $movementTypeLabel = fn (string $type): string => CashMovement::localizedTypeLabel($type, $isArabic);
 
     $varianceInfo = function (?string $variance) use ($tr, $money): array {
         if ($variance === null || ! is_numeric(trim($variance))) {
@@ -575,8 +572,37 @@ new class extends Component
             @endif
 
             {{-- Cash movements inside this shift --}}
-            <div>
-                <div class="mb-2 text-xs font-semibold text-text-muted">{{ $tr('حركات الكاش المسجلة داخل الوردية', 'Cash movements recorded during this shift') }} ({{ $selShift->cashMovements->count() }})</div>
+            @php
+                $selMovements = $selShift->cashMovements->sortByDesc('id');
+                $sumMovementTypes = function (array $types) use ($selMovements, $safeDec): string {
+                    $total = '0.00';
+                    foreach ($selMovements as $mv) {
+                        if (in_array((string) $mv->movement_type, $types, true)) {
+                            $total = bcadd($total, $safeDec($mv->amount), 2);
+                        }
+                    }
+
+                    return $total;
+                };
+                $mvCustomerReceipts = $sumMovementTypes([CashMovement::TYPE_CUSTOMER_RECEIPT]);
+                $mvSupplierPayments = $sumMovementTypes([CashMovement::TYPE_SUPPLIER_PAYMENT]);
+                $mvExpenses = $sumMovementTypes([CashMovement::TYPE_EXPENSE, CashMovement::TYPE_PETTY_DISBURSEMENT]);
+                $mvOther = $sumMovementTypes([CashMovement::TYPE_CASH_IN, CashMovement::TYPE_CASH_OUT, CashMovement::TYPE_SAFE_DEPOSIT, CashMovement::TYPE_FLOAT_ADJUSTMENT]);
+            @endphp
+            <div class="space-y-2.5">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="text-xs font-semibold text-text-muted">{{ $tr('حركات درج الكاشير داخل الوردية (تحصيل العملاء / سداد الموردين / المصروفات / الإيداع والسحب)', 'Cashier drawer movements (customer receipts / supplier payments / expenses / manual)') }} ({{ $selMovements->count() }})</div>
+                    @if ($selMovements->isNotEmpty())
+                        <div class="flex flex-wrap gap-1.5 text-[11px] font-semibold">
+                            <span class="rounded-full bg-emerald-100 px-2.5 py-0.5 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">{{ $tr('تحصيل عملاء:', 'Receipts:') }} <span class="font-mono tabular-nums" dir="ltr">+{{ $money($mvCustomerReceipts) }}</span></span>
+                            <span class="rounded-full bg-sky-100 px-2.5 py-0.5 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300">{{ $tr('سداد موردين:', 'Suppliers:') }} <span class="font-mono tabular-nums" dir="ltr">{{ $money($mvSupplierPayments) }}</span></span>
+                            <span class="rounded-full bg-amber-100 px-2.5 py-0.5 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">{{ $tr('مصروفات:', 'Expenses:') }} <span class="font-mono tabular-nums" dir="ltr">{{ $money($mvExpenses) }}</span></span>
+                            @if (bccomp($mvOther, '0', 2) !== 0)
+                                <span class="rounded-full bg-zinc-100 px-2.5 py-0.5 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">{{ $tr('حركات أخرى:', 'Other:') }} <span class="font-mono tabular-nums" dir="ltr">{{ bccomp($mvOther, '0', 2) >= 0 ? '+'.$money($mvOther) : $money($mvOther) }}</span></span>
+                            @endif
+                        </div>
+                    @endif
+                </div>
                 <div class="overflow-x-auto rounded-lg border border-border">
                     <table class="data-table w-full text-start text-xs">
                         <thead class="border-b border-border bg-zinc-50 font-semibold text-zinc-600 dark:bg-zinc-900/50 dark:text-zinc-400">
@@ -589,7 +615,7 @@ new class extends Component
                             </tr>
                         </thead>
                         <tbody class="divide-y divide-border">
-                            @forelse ($selShift->cashMovements as $movement)
+                            @forelse ($selMovements as $movement)
                                 @php
                                     $isNeg = bccomp($safeDec($movement->amount), '0', 2) < 0;
                                 @endphp
@@ -608,7 +634,7 @@ new class extends Component
                                     </td>
                                 </tr>
                             @empty
-                                <tr><td colspan="5" class="px-3 py-4 text-center text-text-muted">{{ $tr('لم تُسجل حركات إيداع أو سحب يدوية في هذه الوردية.', 'No manual cash movements during this shift.') }}</td></tr>
+                                <tr><td colspan="5" class="px-3 py-4 text-center text-text-muted">{{ $tr('لم تُسجل حركات درج (تحصيل / سداد / مصروف / إيداع) في هذه الوردية بعد.', 'No drawer movements (receipts / supplier payments / expenses / deposits) recorded during this shift yet.') }}</td></tr>
                             @endforelse
                         </tbody>
                     </table>

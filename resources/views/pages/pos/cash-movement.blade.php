@@ -1,25 +1,16 @@
-<x-layouts::pos :title="__('Cash movement')" :store="$shift->store" :shift="$shift">
-    <div class="mx-auto w-full max-w-3xl p-4 sm:p-6">
+@php $isAr = str_starts_with(app()->getLocale(), 'ar'); @endphp
+<x-layouts::pos :title="$isAr ? 'حركة درج الكاشير' : __('Cashier drawer movements')" :store="$shift->store" :shift="$shift">
+    <div class="mx-auto w-full max-w-4xl p-4 sm:p-6">
         <header class="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
-            <flux:heading size="xl">{{ __('Cash movement') }}</flux:heading>
+            <flux:heading size="xl">{{ $isAr ? 'حركة درج الكاشير' : __('Cashier drawer movements') }}</flux:heading>
             <nav class="flex flex-wrap gap-2" aria-label="{{ __('Sales navigation') }}">
                 @can('pos_sales.create')<flux:button :href="route('pos')" variant="subtle" icon="shopping-cart">{{ __('Open POS') }}</flux:button>@endcan
                 <flux:button :href="route('pos.shift')" variant="subtle">{{ __('Back to shift') }}</flux:button>
             </nav>
         </header>
         @php
-            $isAr = str_starts_with(app()->getLocale(), 'ar');
-            $mvTypeLabel = fn (string $type): string => match ($type) {
-                \App\Modules\Retail\Models\CashMovement::TYPE_CASH_IN => $isAr ? 'إيداع في الدرج (+)' : 'Cash in (+)',
-                \App\Modules\Retail\Models\CashMovement::TYPE_CASH_OUT => $isAr ? 'سحب من الدرج (−)' : 'Cash out (−)',
-                \App\Modules\Retail\Models\CashMovement::TYPE_PETTY_DISBURSEMENT => $isAr ? 'مصروف نثريات (−)' : 'Petty expense (−)',
-                \App\Modules\Retail\Models\CashMovement::TYPE_SAFE_DEPOSIT => $isAr ? 'ترحيل للخزينة (−)' : 'Safe deposit (−)',
-                \App\Modules\Retail\Models\CashMovement::TYPE_FLOAT_ADJUSTMENT => $isAr ? 'تسوية عهدة' : 'Float adjustment',
-                \App\Modules\Retail\Models\CashMovement::TYPE_CUSTOMER_RECEIPT => $isAr ? 'تحصيل عميل نقدي (+)' : 'Customer receipt (+)',
-                \App\Modules\Retail\Models\CashMovement::TYPE_SUPPLIER_PAYMENT => $isAr ? 'سداد مورد نقدي (−)' : 'Supplier payment (−)',
-                \App\Modules\Retail\Models\CashMovement::TYPE_EXPENSE => $isAr ? 'مصروف يومي (−)' : 'Cash expense (−)',
-                default => __(ucwords(str_replace('_', ' ', $type))),
-            };
+            $mvTypeLabel = fn (string $type): string => \App\Modules\Retail\Models\CashMovement::localizedTypeLabel($type, $isAr);
+            $orderedMovements = $shift->cashMovements->sortByDesc('id');
         @endphp
         @if (session('success'))<flux:callout class="mt-4" variant="success" icon="check-circle">{{ session('success') }}</flux:callout>@endif
         @error('expense')<flux:callout class="mt-4" variant="danger" icon="exclamation-triangle">{{ $message }}</flux:callout>@enderror
@@ -48,7 +39,7 @@
             @endcan
 
             <div class="rounded-xl border border-zinc-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
-                <flux:heading size="lg">{{ __('Cash movement') }}</flux:heading>
+                <flux:heading size="lg">{{ $isAr ? 'حركة إيداع / سحب يدوية على الدرج' : __('Manual drawer cash movement') }}</flux:heading>
                 <form method="POST" action="{{ route('pos.shift.cash-movement', $shift) }}" class="mt-4 grid gap-3">
                     @csrf
                     <input type="hidden" name="idempotency_key" value="{{ $movementToken }}">
@@ -66,24 +57,46 @@
             </div>
         </div>
 
-        @if ($shift->cashMovements->isNotEmpty())
-            <x-tables.table-shell :label="__('Cash movement')" class="mt-5">
+        <section class="mt-6 space-y-3" aria-labelledby="drawer-movements-log-heading">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                    <flux:heading id="drawer-movements-log-heading" size="lg">{{ $isAr ? 'سجل حركات درج الكاشير في هذه الوردية' : __('Recorded cashier drawer movements') }}</flux:heading>
+                    <p class="text-xs text-text-muted">{{ $isAr ? 'تظهر هنا جميع تحصيلات العملاء النقدية وسدادات الموردين والمصروفات اليومية وحركات الإيداع والسحب.' : __('Shows all cash customer receipts, supplier payments, daily expenses, and manual drawer movements.') }}</p>
+                </div>
+                <flux:badge color="zinc">{{ $orderedMovements->count() }}</flux:badge>
+            </div>
+            <x-tables.table-shell :label="$isAr ? 'سجل حركات درج الكاشير' : __('Cashier drawer movements')">
                 <table class="data-table w-full text-sm">
-                    <thead><tr><th>{{ __('Type') }}</th><th>{{ __('Reason') }}</th><th>{{ __('Actor') }}</th><th>{{ __('Reference') }}</th>@can('shifts_cash_movements.approve')<th class="text-end">{{ __('Amount') }}</th>@endcan</tr></thead>
+                    <thead>
+                        <tr>
+                            <th class="text-start">{{ __('Time') }}</th>
+                            <th class="text-start">{{ __('Type') }}</th>
+                            <th class="text-start">{{ __('Reason') }}</th>
+                            <th class="text-start">{{ __('Actor') }}</th>
+                            <th class="text-start">{{ __('Reference') }}</th>
+                            <th class="text-end">{{ __('Amount') }}</th>
+                        </tr>
+                    </thead>
                     <tbody>
-                        @foreach ($shift->cashMovements as $movement)
+                        @forelse ($orderedMovements as $movement)
+                            @php $isPositive = bccomp((string) $movement->amount, '0', 2) >= 0; @endphp
                             <tr>
-                                <td>{{ $mvTypeLabel((string) $movement->movement_type) }}</td>
+                                <td class="whitespace-nowrap text-xs text-zinc-500" dir="ltr">{{ $movement->created_at?->format('H:i') ?? '—' }}</td>
+                                <td class="font-medium">{{ $mvTypeLabel((string) $movement->movement_type) }}</td>
                                 <td>{{ $movement->reason }}</td>
                                 <td>{{ $movement->creator?->name ?? '—' }}</td>
-                                <td>{{ $movement->reference ?? '—' }}</td>
-                                @can('shifts_cash_movements.approve')<td class="text-end"><x-money :amount="$movement->amount" :currency="$shift->currency_code" class="font-semibold" /></td>@endcan
+                                <td class="font-mono text-xs text-zinc-500" dir="ltr">{{ $movement->reference ?? '—' }}</td>
+                                <td class="whitespace-nowrap text-end font-mono font-semibold {{ $isPositive ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400' }}" dir="ltr">{{ $isPositive ? '+' : '' }}{{ number_format((float) $movement->amount, 2) }} {{ $shift->currency_code }}</td>
                             </tr>
-                        @endforeach
+                        @empty
+                            <tr>
+                                <td colspan="6" class="p-6 text-center text-zinc-500">{{ $isAr ? 'لا توجد حركات مسجلة في درج هذه الوردية بعد (تحصيل عملاء / سداد موردين / مصروفات).' : __('No drawer movements recorded in this shift yet.') }}</td>
+                            </tr>
+                        @endforelse
                     </tbody>
                 </table>
             </x-tables.table-shell>
-        @endif
+        </section>
 
     </div>
 </x-layouts::pos>

@@ -132,11 +132,7 @@ final class RecordCustomerReceiptAction
                     if ($shift !== null) {
                         $drawerCents = $resolver->drawerCentAmount($amount);
                     } else {
-                        $fallback = $resolver->fallbackSingleCashAccount((int) $collectionStore->company_id, $payload['currency_code']);
-                        if ($fallback === null) {
-                            throw new InvalidArgumentException(__('Open a POS shift or select a cash account for cash customer receipts.'));
-                        }
-                        $cashAccount = CashAccount::query()->lockForUpdate()->findOrFail($fallback->id);
+                        throw new InvalidArgumentException(__('No open daily cash drawer POS shift found. Open a POS shift first or select a treasury account explicitly from Advanced options.'));
                     }
                 }
 

@@ -32,7 +32,41 @@
                 </div>
                 <flux:callout class="mt-4" variant="warning" icon="exclamation-triangle">{{ __('Drawer :drawer is in use by :cashier on shift #:shift since :time.', ['drawer' => $blockingShift->cashDrawer?->code ?: $blockingShift->cash_drawer_code_snapshot, 'cashier' => $blockingShift->cashier?->name ?? __('Another cashier'), 'shift' => $blockingShift->id, 'time' => $blockingShift->opened_at?->format('H:i') ?? '—']) }}</flux:callout>
                 <flux:text class="mt-3">{{ __('Drawer') }}: {{ $blockingShift->cashDrawer?->code ?: $blockingShift->cash_drawer_code_snapshot }}</flux:text>
-                @can('pos_sales.view')<a class="mt-2 inline-block text-sm font-semibold text-cyan-700 underline" href="{{ route('pos.shift.receipts', $blockingShift) }}">{{ __('View shift receipts') }}</a>@endcan
+                <div class="mt-2 flex flex-wrap items-center gap-4">
+                    @can('pos_sales.view')<a class="inline-block text-sm font-semibold text-cyan-700 underline" href="{{ route('pos.shift.receipts', $blockingShift) }}">{{ __('View shift receipts') }}</a>@endcan
+                    @if ($blockingShift->status->acceptsActivity() && auth()->user()->can('shifts_cash_movements.create') && (auth()->user()->can('shifts_cash_movements.approve') || auth()->user()->is_super_admin))
+                        <a class="inline-block text-sm font-semibold text-emerald-700 underline dark:text-emerald-300" href="{{ route('pos.shift.cash-movement.form', $blockingShift) }}">{{ str_starts_with(app()->getLocale(), 'ar') ? 'عرض حركة درج الكاشير والمصروفات' : __('View cashier drawer movements') }}</a>
+                    @endif
+                </div>
+                @if ($blockingShift->cashMovements->isNotEmpty() && (auth()->user()->can('shifts_cash_movements.approve') || auth()->user()->is_super_admin))
+                    <div class="mt-4 overflow-x-auto rounded-lg border border-amber-200 bg-white dark:border-amber-800 dark:bg-zinc-900">
+                        <div class="flex items-center justify-between border-b border-amber-200/70 px-3 py-2 text-xs font-semibold dark:border-amber-800/70">
+                            <span>{{ str_starts_with(app()->getLocale(), 'ar') ? 'حركات درج الكاشير في هذه الوردية (تحصيل / سداد / مصروفات)' : __('Cashier drawer movements in this shift') }}</span>
+                            <flux:badge color="amber">{{ $blockingShift->cashMovements->count() }}</flux:badge>
+                        </div>
+                        <table class="data-table w-full text-xs">
+                            <thead>
+                                <tr>
+                                    <th class="text-start">{{ __('Time') }}</th>
+                                    <th class="text-start">{{ __('Type') }}</th>
+                                    <th class="text-start">{{ __('Reason') }}</th>
+                                    <th class="text-end">{{ __('Amount') }}</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach ($blockingShift->cashMovements->take(10) as $movement)
+                                    @php $isPositive = bccomp((string) $movement->amount, '0', 2) >= 0; @endphp
+                                    <tr>
+                                        <td class="whitespace-nowrap text-zinc-500" dir="ltr">{{ $movement->created_at?->format('H:i') ?? '—' }}</td>
+                                        <td class="font-medium">{{ \App\Modules\Retail\Models\CashMovement::localizedTypeLabel((string) $movement->movement_type) }}</td>
+                                        <td>{{ $movement->reason }}@if($movement->reference) <span class="font-mono text-zinc-500">({{ $movement->reference }})</span>@endif</td>
+                                        <td class="whitespace-nowrap text-end font-mono font-semibold {{ $isPositive ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400' }}" dir="ltr">{{ $isPositive ? '+' : '' }}{{ number_format((float) $movement->amount, 2) }}</td>
+                                    </tr>
+                                @endforeach
+                            </tbody>
+                        </table>
+                    </div>
+                @endif
                 @if (auth()->user()->hasGlobalApplicationAccess() && auth()->user()->can('shifts_cash_movements.approve'))
                     <dl class="mt-4 grid gap-2 text-sm">
                         <div class="flex justify-between gap-3"><dt>{{ __('Branch / store') }}</dt><dd>{{ $blockingShift->branch?->code ?: $blockingShift->branch_code_snapshot }} / {{ $blockingShift->store?->code ?: $blockingShift->store_code_snapshot }}</dd></div>
@@ -178,10 +212,60 @@
                 @if ($canManageOwnShift && $shift->status->acceptsActivity())
                     <nav class="mt-4 flex flex-wrap gap-2" aria-label="{{ __('Shift actions') }}">
                         @can('pos_sales.create')<flux:button :href="route('pos')" variant="primary" icon="shopping-cart">{{ __('Open POS') }}</flux:button>@endcan
-                        @can('shifts_cash_movements.create')<flux:button :href="route('pos.shift.cash-movement.form', $shift)" variant="subtle" icon="banknotes">{{ __('Cash movement') }}</flux:button>@endcan
+                        @can('shifts_cash_movements.create')<flux:button :href="route('pos.shift.cash-movement.form', $shift)" variant="subtle" icon="banknotes">{{ str_starts_with(app()->getLocale(), 'ar') ? 'حركة درج الكاشير والمصروفات' : __('Cashier drawer movements') }}</flux:button>@endcan
                     </nav>
                 @endif
             </div>
+
+            <section class="mt-6 rounded-xl border border-zinc-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900" aria-labelledby="active-shift-movements-heading">
+                @php $isShiftArabic = str_starts_with(app()->getLocale(), 'ar'); @endphp
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                        <flux:heading id="active-shift-movements-heading" size="lg">{{ $isShiftArabic ? 'حركات درج الكاشير في هذه الوردية' : __('Cashier drawer movements in this shift') }}</flux:heading>
+                        <flux:text class="mt-0.5 text-xs">{{ $isShiftArabic ? 'تشمل تحصيل العملاء النقدي، سداد الموردين، المصروفات اليومية، وأي إيداع أو سحب على هذا الدرج.' : __('Includes cash customer receipts, supplier payments, daily expenses, and manual drawer cash movements.') }}</flux:text>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <flux:badge color="zinc">{{ $shift->cashMovements->count() }}</flux:badge>
+                        @if ($canManageOwnShift && $shift->status->acceptsActivity() && auth()->user()->can('shifts_cash_movements.create'))
+                            <flux:button size="sm" variant="subtle" icon="plus" :href="route('pos.shift.cash-movement.form', $shift)">{{ $isShiftArabic ? 'تسجيل حركة / مصروف' : __('Record movement') }}</flux:button>
+                        @endif
+                    </div>
+                </div>
+                <div class="mt-4 overflow-x-auto rounded-lg border border-zinc-200 dark:border-zinc-700">
+                    <table class="data-table responsive-resource-table w-full text-sm">
+                        <thead>
+                            <tr>
+                                <th class="text-start">{{ __('Time') }}</th>
+                                <th class="text-start">{{ __('Type') }}</th>
+                                <th class="text-start">{{ __('Reason') }}</th>
+                                <th class="text-start">{{ __('Recorded by') }}</th>
+                                <th class="text-end">{{ __('Amount') }}</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @forelse ($shift->cashMovements as $movement)
+                                @php $isPositive = bccomp((string) $movement->amount, '0', 2) >= 0; @endphp
+                                <tr>
+                                    <td data-label="{{ __('Time') }}" class="whitespace-nowrap text-xs text-zinc-500" dir="ltr">{{ $movement->created_at?->format('H:i') ?? '—' }}</td>
+                                    <td data-primary class="font-medium">{{ \App\Modules\Retail\Models\CashMovement::localizedTypeLabel((string) $movement->movement_type, $isShiftArabic) }}</td>
+                                    <td data-label="{{ __('Reason') }}">
+                                        {{ $movement->reason }}
+                                        @if ($movement->reference)
+                                            <span class="block font-mono text-xs text-zinc-500" dir="ltr">{{ $movement->reference }}</span>
+                                        @endif
+                                    </td>
+                                    <td data-label="{{ __('Recorded by') }}">{{ $movement->creator?->name ?? $movement->creator?->username ?? '—' }}</td>
+                                    <td data-label="{{ __('Amount') }}" class="whitespace-nowrap text-end font-mono font-semibold {{ $isPositive ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400' }}" dir="ltr">{{ $isPositive ? '+' : '' }}{{ number_format((float) $movement->amount, 2) }}</td>
+                                </tr>
+                            @empty
+                                <tr>
+                                    <td colspan="5" class="p-6 text-center text-zinc-500">{{ $isShiftArabic ? 'لا توجد حركات درج مسجلة في هذه الوردية بعد (تحصيل عملاء / سداد موردين / مصروفات).' : __('No cash drawer movements recorded in this shift yet.') }}</td>
+                                </tr>
+                            @endforelse
+                        </tbody>
+                    </table>
+                </div>
+            </section>
 
             @if (! $canManageOwnShift)
                 <flux:callout class="mt-6" variant="warning" icon="exclamation-triangle">{{ __('Your active shift is outside your current location access. Ask a System Administrator to resolve it.') }}</flux:callout>

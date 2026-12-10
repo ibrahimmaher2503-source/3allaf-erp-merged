@@ -130,11 +130,7 @@ final class RecordSupplierPaymentWithExcessAction
                         }
                         $leftoverCents = $resolver->drawerCentAmount($plan['leftover']);
                     } else {
-                        $fallback = $resolver->fallbackSingleCashAccount((int) $company->id, $currencyCode);
-                        if ($fallback === null) {
-                            throw new InvalidArgumentException(__('Open a POS shift or select a cash account for cash supplier payments.'));
-                        }
-                        $cashAccount = CashAccount::query()->lockForUpdate()->findOrFail($fallback->id);
+                        throw new InvalidArgumentException(__('No open daily cash drawer POS shift found. Open a POS shift first or select a treasury account explicitly from Advanced options.'));
                     }
                 }
                 $owedBefore = app(SupplierBalance::class)->for($supplier, $currencyCode);

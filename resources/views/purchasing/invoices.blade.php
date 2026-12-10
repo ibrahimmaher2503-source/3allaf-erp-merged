@@ -852,7 +852,6 @@ new #[Title('Purchase Invoices')] class extends Component
         $stores = Store::query()->visibleTo($actor)->where('status', 'active')->orderBy('name_en')->get();
         $receivingInvoice = $this->showReceiving && $this->editingInvoiceId ? PurchaseInvoice::query()->whereIn('store_id', Store::query()->visibleTo(Auth::user())->select('id'))->with(['lines.product','store'])->find($this->editingInvoiceId) : null;
         $payNowActiveShift = null;
-        $payNowFallbackCashAccount = null;
         if ($this->showReceiving || $this->showFormModal) {
             $payNowStore = $receivingInvoice?->store ?? ($this->invoiceForm['store_id'] !== '' ? $stores->firstWhere('id', (int) $this->invoiceForm['store_id']) : ($stores->count() === 1 ? $stores->first() : null));
             $payNowCompanyId = (int) ($payNowStore?->company_id ?: $stores->first()?->company_id ?: 0);
@@ -860,9 +859,6 @@ new #[Title('Purchase Invoices')] class extends Component
             if ($payNowCompanyId > 0) {
                 $drawerResolver = app(\App\Modules\Retail\Support\ActivePosDrawerResolver::class);
                 $payNowActiveShift = $drawerResolver->resolveForCashOperation($actor, $payNowCompanyId, $payNowCurrency, $payNowStore?->id);
-                if ($payNowActiveShift === null) {
-                    $payNowFallbackCashAccount = $drawerResolver->fallbackSingleCashAccount($payNowCompanyId, $payNowCurrency);
-                }
             }
         }
 
@@ -877,7 +873,6 @@ new #[Title('Purchase Invoices')] class extends Component
             'payNowMethods' => ($this->showReceiving || $this->showFormModal) ? \App\Modules\Platform\Models\PaymentMethod::query()->where('status', 'active')->whereNotIn('type', ['gift_card'])->orderBy('id')->get() : collect(),
             'payNowCashAccounts' => ($this->showReceiving || $this->showFormModal) ? \App\Modules\CashControl\Models\CashAccount::query()->where('type', 'cash')->where('status', 'active')->orderBy('id')->get() : collect(),
             'payNowActiveShift' => $payNowActiveShift,
-            'payNowFallbackCashAccount' => $payNowFallbackCashAccount,
             'receivingInvoice' => $receivingInvoice,
             'distributionInvoice' => $this->showDistribution && $this->editingInvoiceId ? PurchaseInvoice::query()->whereIn('store_id', Store::query()->visibleTo(Auth::user())->select('id'))->with(['lines.product','distributions.destination'])->find($this->editingInvoiceId) : null,
             'invoicePreview' => $this->invoicePreview(),
@@ -1263,19 +1258,24 @@ new #[Title('Purchase Invoices')] class extends Component
                             <div x-show="cashMethods.includes(String($wire.payNowMethodId))" x-cloak class="space-y-1.5">
                                 @if($payNowActiveShift !== null)
                                     <div class="rounded-lg border border-sky-200 bg-white/80 px-3 py-2 text-xs text-sky-900 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-100">
-                                        <span class="font-semibold">{{ str_starts_with(app()->getLocale(), 'ar') ? 'درج الـ POS التلقائي:' : 'POS drawer:' }}</span>
+                                        <span class="font-semibold">{{ str_starts_with(app()->getLocale(), 'ar') ? 'درج النقدية اليومي (POS):' : 'Daily POS drawer:' }}</span>
                                         {{ \App\Support\HumanName::name($payNowActiveShift->cashDrawer) }} ({{ str_starts_with(app()->getLocale(), 'ar') ? 'وردية' : 'Shift' }} #{{ $payNowActiveShift->id }})
                                     </div>
                                     <details class="text-xs">
-                                        <summary class="cursor-pointer text-text-muted">{{ str_starts_with(app()->getLocale(), 'ar') ? 'اختيار خزينة رئيسية بدل الدرج' : 'Use treasury safe instead' }}</summary>
-                                        <div class="pt-1.5"><flux:select wire:model="payNowCashAccountId" :label="__('Cash account')"><flux:select.option value="">{{ str_starts_with(app()->getLocale(), 'ar') ? 'تلقائي (درج الوردية)' : 'Automatic (POS drawer)' }}</flux:select.option>@foreach($payNowCashAccounts as $cashAccount)<flux:select.option :value="$cashAccount->id">{{ str_starts_with(app()->getLocale(), 'ar') ? $cashAccount->name_ar : ($cashAccount->name_en ?: $cashAccount->name_ar) }}</flux:select.option>@endforeach</flux:select></div>
+                                        <summary class="cursor-pointer text-text-muted">{{ str_starts_with(app()->getLocale(), 'ar') ? 'خيار استثنائي: السداد من الخزينة الرئيسية بدل الدرج' : 'Exceptional: use treasury safe instead' }}</summary>
+                                        <div class="pt-1.5"><flux:select wire:model="payNowCashAccountId" :label="__('Cash account')"><flux:select.option value="">{{ str_starts_with(app()->getLocale(), 'ar') ? 'تلقائي (درج النقدية اليومي)' : 'Automatic (daily POS drawer)' }}</flux:select.option>@foreach($payNowCashAccounts as $cashAccount)<flux:select.option :value="$cashAccount->id">{{ str_starts_with(app()->getLocale(), 'ar') ? $cashAccount->name_ar : ($cashAccount->name_en ?: $cashAccount->name_ar) }}</flux:select.option>@endforeach</flux:select></div>
                                     </details>
-                                @elseif($payNowFallbackCashAccount !== null)
-                                    <div class="rounded-lg border border-amber-200 bg-amber-50/90 px-3 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100">
-                                        {{ str_starts_with(app()->getLocale(), 'ar') ? 'لا توجد وردية مفتوحة — الصرف تلقائيًا من:' : 'No open shift — pays from:' }} <strong>{{ \App\Support\HumanName::name($payNowFallbackCashAccount) }}</strong>
-                                    </div>
                                 @else
-                                    <flux:select wire:model="payNowCashAccountId" :label="__('Cash account')"><flux:select.option value="">{{ __('Select cash account') }}</flux:select.option>@foreach($payNowCashAccounts as $cashAccount)<flux:select.option :value="$cashAccount->id">{{ str_starts_with(app()->getLocale(), 'ar') ? $cashAccount->name_ar : ($cashAccount->name_en ?: $cashAccount->name_ar) }}</flux:select.option>@endforeach</flux:select>
+                                    <div class="rounded-lg border border-rose-200 bg-rose-50/90 px-3 py-2 text-xs text-rose-900 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-100">
+                                        {{ str_starts_with(app()->getLocale(), 'ar') ? 'لا توجد وردية مفتوحة لدرج النقدية اليومي — افتح وردية الـ POS أولًا.' : 'No open daily POS drawer shift — open a POS shift first.' }}
+                                        @if(Route::has('pos.shift'))
+                                            <a href="{{ route('pos.shift') }}" class="ms-1 font-semibold underline">{{ str_starts_with(app()->getLocale(), 'ar') ? 'فتح الوردية' : 'Open shift' }}</a>
+                                        @endif
+                                    </div>
+                                    <details class="text-xs">
+                                        <summary class="cursor-pointer text-text-muted">{{ str_starts_with(app()->getLocale(), 'ar') ? 'خيار استثنائي: السداد من الخزينة الرئيسية بدون وردية' : 'Exceptional: pay from a treasury safe' }}</summary>
+                                        <div class="pt-1.5"><flux:select wire:model="payNowCashAccountId" :label="__('Cash account')"><flux:select.option value="">{{ __('Select cash account') }}</flux:select.option>@foreach($payNowCashAccounts as $cashAccount)<flux:select.option :value="$cashAccount->id">{{ str_starts_with(app()->getLocale(), 'ar') ? $cashAccount->name_ar : ($cashAccount->name_en ?: $cashAccount->name_ar) }}</flux:select.option>@endforeach</flux:select></div>
+                                    </details>
                                 @endif
                             </div>
                         </div>
@@ -1326,19 +1326,24 @@ new #[Title('Purchase Invoices')] class extends Component
                         <div x-show="cashMethods.includes(String($wire.payNowMethodId))" x-cloak class="space-y-1.5">
                             @if($payNowActiveShift !== null)
                                 <div class="rounded-lg border border-sky-200 bg-white/80 px-3 py-2 text-xs text-sky-900 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-100">
-                                    <span class="font-semibold">{{ str_starts_with(app()->getLocale(), 'ar') ? 'درج الـ POS التلقائي:' : 'POS drawer:' }}</span>
+                                    <span class="font-semibold">{{ str_starts_with(app()->getLocale(), 'ar') ? 'درج النقدية اليومي (POS):' : 'Daily POS drawer:' }}</span>
                                     {{ \App\Support\HumanName::name($payNowActiveShift->cashDrawer) }} ({{ str_starts_with(app()->getLocale(), 'ar') ? 'وردية' : 'Shift' }} #{{ $payNowActiveShift->id }})
                                 </div>
                                 <details class="text-xs">
-                                    <summary class="cursor-pointer text-text-muted">{{ str_starts_with(app()->getLocale(), 'ar') ? 'اختيار خزينة رئيسية بدل الدرج' : 'Use treasury safe instead' }}</summary>
-                                    <div class="pt-1.5"><flux:select wire:model="payNowCashAccountId" :label="__('Cash account')"><flux:select.option value="">{{ str_starts_with(app()->getLocale(), 'ar') ? 'تلقائي (درج الوردية)' : 'Automatic (POS drawer)' }}</flux:select.option>@foreach($payNowCashAccounts as $cashAccount)<flux:select.option :value="$cashAccount->id">{{ str_starts_with(app()->getLocale(), 'ar') ? $cashAccount->name_ar : ($cashAccount->name_en ?: $cashAccount->name_ar) }}</flux:select.option>@endforeach</flux:select></div>
+                                    <summary class="cursor-pointer text-text-muted">{{ str_starts_with(app()->getLocale(), 'ar') ? 'خيار استثنائي: السداد من الخزينة الرئيسية بدل الدرج' : 'Exceptional: use treasury safe instead' }}</summary>
+                                    <div class="pt-1.5"><flux:select wire:model="payNowCashAccountId" :label="__('Cash account')"><flux:select.option value="">{{ str_starts_with(app()->getLocale(), 'ar') ? 'تلقائي (درج النقدية اليومي)' : 'Automatic (daily POS drawer)' }}</flux:select.option>@foreach($payNowCashAccounts as $cashAccount)<flux:select.option :value="$cashAccount->id">{{ str_starts_with(app()->getLocale(), 'ar') ? $cashAccount->name_ar : ($cashAccount->name_en ?: $cashAccount->name_ar) }}</flux:select.option>@endforeach</flux:select></div>
                                 </details>
-                            @elseif($payNowFallbackCashAccount !== null)
-                                <div class="rounded-lg border border-amber-200 bg-amber-50/90 px-3 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100">
-                                    {{ str_starts_with(app()->getLocale(), 'ar') ? 'لا توجد وردية مفتوحة — الصرف تلقائيًا من:' : 'No open shift — pays from:' }} <strong>{{ \App\Support\HumanName::name($payNowFallbackCashAccount) }}</strong>
-                                </div>
                             @else
-                                <flux:select wire:model="payNowCashAccountId" :label="__('Cash account')"><flux:select.option value="">{{ __('Select cash account') }}</flux:select.option>@foreach($payNowCashAccounts as $cashAccount)<flux:select.option :value="$cashAccount->id">{{ str_starts_with(app()->getLocale(), 'ar') ? $cashAccount->name_ar : ($cashAccount->name_en ?: $cashAccount->name_ar) }}</flux:select.option>@endforeach</flux:select>
+                                <div class="rounded-lg border border-rose-200 bg-rose-50/90 px-3 py-2 text-xs text-rose-900 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-100">
+                                    {{ str_starts_with(app()->getLocale(), 'ar') ? 'لا توجد وردية مفتوحة لدرج النقدية اليومي — افتح وردية الـ POS أولًا.' : 'No open daily POS drawer shift — open a POS shift first.' }}
+                                    @if(Route::has('pos.shift'))
+                                        <a href="{{ route('pos.shift') }}" class="ms-1 font-semibold underline">{{ str_starts_with(app()->getLocale(), 'ar') ? 'فتح الوردية' : 'Open shift' }}</a>
+                                    @endif
+                                </div>
+                                <details class="text-xs">
+                                    <summary class="cursor-pointer text-text-muted">{{ str_starts_with(app()->getLocale(), 'ar') ? 'خيار استثنائي: السداد من الخزينة الرئيسية بدون وردية' : 'Exceptional: pay from a treasury safe' }}</summary>
+                                    <div class="pt-1.5"><flux:select wire:model="payNowCashAccountId" :label="__('Cash account')"><flux:select.option value="">{{ __('Select cash account') }}</flux:select.option>@foreach($payNowCashAccounts as $cashAccount)<flux:select.option :value="$cashAccount->id">{{ str_starts_with(app()->getLocale(), 'ar') ? $cashAccount->name_ar : ($cashAccount->name_en ?: $cashAccount->name_ar) }}</flux:select.option>@endforeach</flux:select></div>
+                                </details>
                             @endif
                         </div>
                     </div>

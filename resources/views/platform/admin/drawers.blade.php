@@ -317,6 +317,16 @@ new #[Title('Cash Drawer Masters')] class extends Component
         }
 
         $drawers = $query->orderBy('branch_id')->orderBy('code')->paginate(15);
+        $openShiftsByDrawer = $drawers->isEmpty()
+            ? collect()
+            : \App\Modules\Retail\Models\PosShift::query()
+                ->whereIn('cash_drawer_id', $drawers->pluck('id'))
+                ->open()
+                ->with('cashier')
+                ->withCount('cashMovements')
+                ->get()
+                ->keyBy('cash_drawer_id');
+        $isDrawerAr = str_starts_with(app()->getLocale(), 'ar');
         $branches = Branch::visibleTo(auth()->user())->where('status', 'active')->with('activeSellingStoreMapping.store')->orderBy('name_en')->get();
         // Resolve the dependent option from the current Livewire branch value,
         // rather than relying on the eager-loaded branch collection surviving
@@ -355,8 +365,17 @@ new #[Title('Cash Drawer Masters')] class extends Component
         @if($drawers->count() > 0)
             <div class="grid gap-3 p-3 md:hidden">
                 @foreach($drawers as $drawer)
+                    @php $openShift = $openShiftsByDrawer->get($drawer->id); @endphp
                     <flux:card class="space-y-3 p-4">
                         <div class="flex items-start justify-between gap-3"><div><div class="font-semibold">{{ str_starts_with(app()->getLocale(), 'ar') ? $drawer->name_ar : $drawer->name_en }}</div><div class="text-xs text-text-muted">{{ str_starts_with(app()->getLocale(), 'ar') ? $drawer->name_en : $drawer->name_ar }}</div><span class="font-mono text-xs text-primary" dir="ltr">{{ $drawer->code }}</span></div><x-status.badge :status="$drawer->status === 'active' ? 'active' : ($drawer->status === 'maintenance' ? 'warning' : 'inactive')" :label="__($drawer->status === 'active' ? 'Active' : ($drawer->status === 'maintenance' ? 'Maintenance' : 'Inactive'))" /></div>
+                        @if($openShift)
+                            <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-xs text-emerald-900 dark:border-emerald-800/70 dark:bg-emerald-950/30 dark:text-emerald-200">
+                                <span class="font-semibold">{{ $isDrawerAr ? 'وردية مفتوحة #'.$openShift->id.' · '.$openShift->cash_movements_count.' حركة' : 'Open shift #'.$openShift->id.' · '.$openShift->cash_movements_count.' movements' }}</span>
+                                @can('shifts_cash_movements.view')
+                                    <a href="{{ route('pos.shifts.history', ['shift' => $openShift->id]) }}" wire:navigate class="font-semibold underline">{{ $isDrawerAr ? 'حركة الدرج الآن' : 'Live drawer movements' }}</a>
+                                @endcan
+                            </div>
+                        @endif
                         <dl class="grid gap-2 text-sm"><div><dt class="text-xs text-text-muted">{{ __('Branch → Sales Outlet → Cashier Till') }}</dt><dd>{{ $drawer->branch?->code ?? '—' }} → {{ $drawer->store?->code ?? '—' }} → <span dir="ltr">{{ $drawer->code }}</span></dd></div><div><dt class="text-xs text-text-muted">{{ __('Assigned Cashier / User') }}</dt><dd>{{ $drawer->eligibleCashiers->pluck('name')->join('، ') ?: ($drawer->assignedUser?->name ?? __('Unassigned')) }}</dd></div><div><dt class="text-xs text-text-muted">{{ __('Treasury cash account') }}</dt><dd>{{ $drawer->treasuryCashAccount?->name_en ?? __('Not configured') }}</dd></div></dl>
                         <div class="flex flex-wrap gap-2 border-t border-border pt-3">
                             @can('drawers_payments_tax_numbering_printers.edit')
@@ -376,7 +395,7 @@ new #[Title('Cash Drawer Masters')] class extends Component
                 @endforeach
             </div>
             <div class="hidden overflow-x-auto md:block">
-                <table class="data-table w-full min-w-[84rem] text-start text-sm">
+                <table class="data-table w-full text-start text-sm">
                     <thead class="border-b border-zinc-200 bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900/50 text-xs font-semibold text-zinc-600 dark:text-zinc-400">
                         <tr>
                             <th class="px-4 py-3 text-start">{{ __('Code') }}</th>
@@ -389,6 +408,7 @@ new #[Title('Cash Drawer Masters')] class extends Component
                     </thead>
                     <tbody class="divide-y divide-zinc-200 dark:divide-zinc-700">
                         @foreach($drawers as $drawer)
+                            @php $openShift = $openShiftsByDrawer->get($drawer->id); @endphp
                             <tr class="hover:bg-zinc-50/50 dark:hover:bg-zinc-700/30 transition-colors">
                                 <td class="px-4 py-3 font-mono text-xs font-bold text-primary">
                                     {{ $drawer->code }}
@@ -423,16 +443,28 @@ new #[Title('Cash Drawer Masters')] class extends Component
                                     @endif
                                 </td>
                                 <td class="px-4 py-3 whitespace-nowrap">
-                                    @if($drawer->status === 'active')
-                                        <x-status.badge status="active" :label="__('Active')" />
-                                    @elseif($drawer->status === 'maintenance')
-                                        <x-status.badge status="warning" :label="__('Maintenance')" />
-                                    @else
-                                        <x-status.badge status="inactive" :label="__('Inactive')" />
-                                    @endif
+                                    <div class="flex flex-col items-start gap-1">
+                                        @if($drawer->status === 'active')
+                                            <x-status.badge status="active" :label="__('Active')" />
+                                        @elseif($drawer->status === 'maintenance')
+                                            <x-status.badge status="warning" :label="__('Maintenance')" />
+                                        @else
+                                            <x-status.badge status="inactive" :label="__('Inactive')" />
+                                        @endif
+                                        @if($openShift)
+                                            <span class="inline-flex items-center rounded-md bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                                                {{ $isDrawerAr ? 'وردية مفتوحة #'.$openShift->id.' · '.$openShift->cash_movements_count.' حركة' : 'Open shift #'.$openShift->id.' · '.$openShift->cash_movements_count.' mv' }}
+                                            </span>
+                                        @endif
+                                    </div>
                                 </td>
                                 <td class="px-4 py-3 text-end">
                                     <div class="flex items-center justify-end gap-2">
+                                        @if($openShift)
+                                            @can('shifts_cash_movements.view')
+                                                <flux:button size="xs" variant="subtle" icon="banknotes" :href="route('pos.shifts.history', ['shift' => $openShift->id])" wire:navigate>{{ $isDrawerAr ? 'حركة الدرج الآن' : __('Live drawer movements') }}</flux:button>
+                                            @endcan
+                                        @endif
                                         @can('drawers_payments_tax_numbering_printers.edit')
                                             <x-actions.button semantic="edit" :label="__('Edit')" size="xs" variant="subtle" icon="pencil" wire:click="openEditDrawerModal({{ $drawer->id }})">{{ __('Edit') }}</x-actions.button>
                                             @if($drawer->status === 'active')
