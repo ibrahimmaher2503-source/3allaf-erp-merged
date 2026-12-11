@@ -78,7 +78,7 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router): void
     $router->post('inventory/opening', function (SaveAndPostOpeningInventoryAction $action) {
         $warehouse = app(DefaultOperatingContext::class)->requireConfiguredWarehouse(request()->user());
         request()->merge(['lines' => collect(request()->input('lines', []))->filter(fn (array $line): bool => collect($line)->contains(fn ($value): bool => filled($value)))->values()->all()]);
-        $data = request()->validate(['document_date' => ['nullable', 'date_format:Y-m-d'], 'notes' => ['nullable', 'string', 'max:2000'], 'lines' => ['required', 'array', 'min:1', 'max:100000'], 'lines.*.product_id' => ['required', 'integer'], 'lines.*.quantity' => ['required', 'integer', 'min:1'], 'lines.*.unit_cost' => ['nullable', 'numeric', 'min:0']]);
+        $data = request()->validate(['document_date' => ['nullable', 'date_format:Y-m-d'], 'notes' => ['nullable', 'string', 'max:2000'], 'lines' => ['required', 'array', 'min:1', 'max:100000'], 'lines.*.product_id' => ['required', 'integer'], 'lines.*.quantity' => ['required', 'decimal:0,6', 'gt:0'], 'lines.*.unit_cost' => ['nullable', 'numeric', 'min:0']]);
         $lines = array_map(fn (array $line) => [...$line, 'store_id' => $warehouse->id], $data['lines']);
         $document = $action->execute($lines, notes: $data['notes'] ?? null, companyId: (int) $warehouse->company_id, documentDate: $data['document_date'] ?? null);
         return redirect()->route('inventory.opening.show', $document)->with('success', __('Opening inventory saved and posted.'));

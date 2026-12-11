@@ -669,7 +669,7 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router, $rend
             'allow_negative' => ['nullable', 'boolean'],
             'lines' => ['required', 'array', 'min:1'],
             'lines.*.product_id' => ['required', 'integer'],
-            'lines.*.quantity_delta' => ['required', 'integer', 'not_in:0'],
+            'lines.*.quantity_delta' => ['required', 'decimal:0,6', 'not_in:0'],
             'lines.*.unit_cost' => ['nullable', 'numeric', 'min:0'],
         ]);
         try {

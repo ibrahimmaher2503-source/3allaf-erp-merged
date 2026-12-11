@@ -55,7 +55,7 @@ Route::middleware('auth')->group(function (): void {
         /** @var User $user */ $user = $request->user();
         $data = $request->validate([
             'source_sale_id' => ['nullable', 'integer'], 'source_gift_receipt_id' => ['nullable', 'integer'], 'source_gift_receipt_reference' => ['nullable', 'string', 'max:80'],
-            'sale_line_id' => ['required', 'integer'], 'quantity' => ['required', 'integer', 'min:1'],
+            'sale_line_id' => ['required', 'integer'], 'quantity' => ['required', 'decimal:0,6', 'gt:0'],
             'condition' => ['required', 'in:uninspected,sellable,non_sellable,damaged,manager_review'], 'disposition' => ['required', 'in:restock'],
             'settlement_type' => ['required', 'in:cash_refund,original_tender,gift_card,exchange'], 'original_payment_id' => ['nullable', 'integer'],
             'reason' => ['required', 'string', 'max:2000'], 'inspection_notes' => ['nullable', 'string', 'max:4000'], 'exchange_lines' => ['exclude_unless:settlement_type,exchange', 'nullable', 'array'],

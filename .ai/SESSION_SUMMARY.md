@@ -2649,3 +2649,17 @@ Verification actually run:
   - Rolled-back MariaDB verification (`verify_pos_drawer.php`) passed (`ALL_MARIADB_CHECKS_PASSED`): verified open-shift cash receipt (+500), supplier payment (-300), and expense (-100) create `CashMovement` rows and shift `expected_cash` delta (+100) with 0 treasury `CashTransaction` duplication, and verified all 3 actions reject cleanly when no shift is open and no explicit treasury safe is selected.
   - Arabic RTL browser verification on `http://127.0.0.1:8155` passed 6/6 pages (`/pos/shift`, `/pos/shift/3/cash-movement`, `/pos/shift/3/receipts`, `/pos/shifts/history`, `/admin/cash-drawers`, `/feed-store/operations`) with HTTP 200, 0 console errors, and 0 failed network requests.
 - **Status:** Code changed locally in `release/2026-12-03-single-warehouse` worktree; no automated PHPUnit/Playwright suite run; no commit or push yet (awaiting owner instruction to commit/push and deploy).
+
+## 2026-12-11 — Fractional Quantities on Stock Addition/Deduction Vouchers & Full Arabic Form Validation
+
+- **Task:** Fix stock addition/deduction vouchers rejecting decimal quantities (`1.3`, `1.5`, etc.) and ensure all form validation errors return pure Arabic messages without raw English attribute names or untranslated error strings.
+- **Work Completed:**
+  - `routes/inventory.php` (`POST inventory/documents/{documentType}`): changed `'lines.*.quantity_delta'` validation from `'integer'` to `'decimal:0,6'`.
+  - `routes/opening-inventory.php` (`POST inventory/opening`): changed `'lines.*.quantity'` validation from `'integer', 'min:1'` to `'decimal:0,6', 'gt:0'`.
+  - `routes/returns-gifts.php` (`POST returns`) & `routes/retail.php` (legacy cart & draft sales lines): changed `'quantity'` / `'lines.*.quantity'` from `'integer', 'min:1'` to `'decimal:0,6', 'gt:0'`.
+  - `lang/ar/validation.php` & `lang/ar-EG/validation.php`: added missing Laravel 11/12/13 validation rules, improved the `decimal` rule message, corrected `name_ar`/`name_en` labels, and expanded `attributes` by 150+ keys (including wildcard array attributes like `lines.*.quantity_delta`, `lines.*.product_id`, `lineItems.*`, `allocations.*`, `reason_code`, etc.) so raw English field names never leak into Arabic validation messages.
+  - `lang/ar.json` & `lang/ar-EG.json`: merged 146 missing Arabic translations for Action/Route validation & error messages across Inventory, POS, CashControl, Customer, and Purchasing.
+- **Verification:**
+  - `php -l` passed on all 6 modified PHP files; JSON validity confirmed on both `lang/ar.json` and `lang/ar-EG.json`.
+  - Rolled-back MariaDB & Validator verification (`verify_stock_voucher_fractions.php`) passed: verified `1.3` entry + `0.3` exit stock vouchers post exact `+1.000000` delta, and verified `ar` & `ar-EG` validation errors return 100% Arabic messages with zero leaked English attribute names.
+- **Status:** Local changes in `release/2026-12-03-single-warehouse` worktree; no commit or push yet.
