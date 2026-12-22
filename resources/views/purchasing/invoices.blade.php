@@ -99,7 +99,7 @@ new #[Title('Purchase Invoices')] class extends Component
 
     public array $lineItems = [];
     public string $itemEntry = '';
-    public bool $supplierProductsOnly = true;
+    public bool $supplierProductsOnly = false;
     public string $confirmedSupplierId = '';
     public string $pendingSupplierId = '';
     public bool $showSupplierChangeConfirmation = false;
@@ -176,7 +176,7 @@ new #[Title('Purchase Invoices')] class extends Component
         $this->payNowCashAccountId = '';
         $this->confirmedSupplierId = '';
         $this->pendingSupplierId = '';
-        $this->supplierProductsOnly = true;
+        $this->supplierProductsOnly = false;
         $actor = Auth::user();
         $warehouse = app(DefaultOperatingContext::class)->configuredWarehouse($actor);
         $this->invoiceForm['store_id'] = (string) ($warehouse?->id ?? '');
@@ -323,7 +323,7 @@ new #[Title('Purchase Invoices')] class extends Component
         ])->all();
         $this->lineItems = $this->lineItems ?: [$this->emptyLine()];
         $this->confirmedSupplierId = (string) $invoice->supplier_id;
-        $this->supplierProductsOnly = true;
+        $this->supplierProductsOnly = false;
         $this->showFormModal = true;
     }
 
@@ -338,19 +338,42 @@ new #[Title('Purchase Invoices')] class extends Component
             return;
         }
         $this->confirmedSupplierId = $supplierId;
-        $this->supplierProductsOnly = $supplierId !== '';
         $this->dispatch('purchasing-product-focus');
     }
 
-    public function confirmSupplierChange(): void
+    public function confirmSupplierChange(SupplierProductPrice $prices): void
     {
+        Gate::authorize('purchase_invoices.draft');
         $this->invoiceForm['supplier_id'] = $this->pendingSupplierId;
         $this->confirmedSupplierId = $this->pendingSupplierId;
         $this->pendingSupplierId = '';
-        $this->lineItems = [$this->emptyLine()];
-        $this->itemEntry = '';
         $this->invoiceForm['purchase_order_id'] = '';
-        $this->supplierProductsOnly = $this->confirmedSupplierId !== '';
+        $store = filled($this->invoiceForm['store_id'])
+            ? Store::query()->visibleTo(auth()->user())->find((int) $this->invoiceForm['store_id'])
+            : null;
+        $productIds = collect($this->lineItems)->pluck('product_id')->filter()->map(fn ($id): int => (int) $id)->unique()->all();
+        $productsById = $productIds === [] ? collect() : Product::query()->sellable()->with('productUnits.unit')->whereIn('id', $productIds)->get()->keyBy('id');
+        foreach ($this->lineItems as &$line) {
+            $line['purchase_order_line_id'] = '';
+            if (! filled($line['product_id'] ?? null) || ($line['price_source'] ?? '') === 'manual_authorized_cost') {
+                continue;
+            }
+            $product = $productsById->get((int) $line['product_id']);
+            if ($product === null || $store === null || blank($this->confirmedSupplierId)) {
+                continue;
+            }
+            $price = $prices->resolve($product, (int) $this->confirmedSupplierId, (int) $store->company_id, $this->invoiceForm['currency_code'] ?: null);
+            $unit = filled($line['product_unit_id'] ?? null) ? $product->productUnits->firstWhere('id', (int) $line['product_unit_id']) : null;
+            $factor = (string) ($unit?->conversion_factor ?? '1');
+            if (bccomp($factor, '0', 6) <= 0) {
+                $factor = '1';
+            }
+            $line['unit_cost'] = $price['unit_cost'] === null ? '' : bcmul((string) $price['unit_cost'], $factor, 4);
+            $line['price_source'] = $price['price_source'];
+            $line['price_date'] = $price['price_date'] ?? '';
+            $line['price_currency'] = $price['price_currency'] ?? '';
+        }
+        unset($line);
         $this->showSupplierChangeConfirmation = false;
         $this->dispatch('purchasing-product-focus');
     }
@@ -511,7 +534,12 @@ new #[Title('Purchase Invoices')] class extends Component
         $price ??= app(SupplierProductPrice::class)->resolve($product, (int) $this->invoiceForm['supplier_id'], (int) $store->company_id, $this->invoiceForm['currency_code'] ?: null);
         $product->loadMissing('productUnits.unit');
         $purchaseUnit = $product->productUnits->firstWhere('is_purchase_unit', true) ?? $product->productUnits->firstWhere('is_base_unit', true);
-        $productLine = [...$this->emptyLine(), 'product_id'=>(string)$product->id, 'product_unit_id'=>$purchaseUnit ? (string)$purchaseUnit->id : '', 'unit_cost'=>$price['unit_cost'] ?? '', 'base_consumer_price'=>(string)($product->sale_price ?? 0), 'price_source'=>$price['price_source'], 'price_date'=>$price['price_date'] ?? '', 'price_currency'=>$price['price_currency'] ?? ''];
+        $factor = (string) ($purchaseUnit?->conversion_factor ?? '1');
+        if (bccomp($factor, '0', 6) <= 0) {
+            $factor = '1';
+        }
+        $unitCost = $price['unit_cost'] === null ? '' : bcmul((string) $price['unit_cost'], $factor, 4);
+        $productLine = [...$this->emptyLine(), 'product_id'=>(string)$product->id, 'product_unit_id'=>$purchaseUnit ? (string)$purchaseUnit->id : '', 'unit_cost'=>$unitCost, 'base_consumer_price'=>(string)($product->sale_price ?? 0), 'price_source'=>$price['price_source'], 'price_date'=>$price['price_date'] ?? '', 'price_currency'=>$price['price_currency'] ?? ''];
         if ($targetIndex !== null && array_key_exists($targetIndex, $this->lineItems)) {
             $this->lineItems[$targetIndex] = [...$this->lineItems[$targetIndex], ...$productLine];
         } else {
@@ -1192,7 +1220,7 @@ new #[Title('Purchase Invoices')] class extends Component
                     <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                         <flux:heading size="base">{{ __('Invoice lines') }}</flux:heading>
                         <div class="flex flex-wrap items-center justify-end gap-3">
-                            <flux:checkbox wire:model.live="supplierProductsOnly" :label="__('Use supplier products only')" :disabled="blank($invoiceForm['supplier_id'])" />
+                            <flux:checkbox wire:model.live="supplierProductsOnly" :label="__('Filter to this supplier\'s products only')" :disabled="blank($invoiceForm['supplier_id'])" />
                             <flux:button type="button" size="xs" variant="subtle" icon="plus" wire:click="addLine" data-add-line :disabled="blank($invoiceForm['supplier_id'])">{{ __('Add item') }}</flux:button>
                             @can('products_categories_brands.create')
                                 <flux:button type="button" wire:click="openQuickProduct" size="xs" variant="primary" icon="plus" :disabled="blank($invoiceForm['supplier_id'])">{{ __('Create product') }}</flux:button>
@@ -1226,7 +1254,7 @@ new #[Title('Purchase Invoices')] class extends Component
                                 @endif
                                 <div class="col-span-4 sm:col-span-2 lg:col-auto" x-on:invoice-line-focus.window="if($event.detail.index==={{$index}})$nextTick(()=>$el.querySelector('input')?.focus())"><label class="text-xs font-semibold">{{ __('Quantity') }}</label><input wire:model.live.debounce.150ms="lineItems.{{ $index }}.quantity" data-line-quantity type="number" min="0.000001" step="any" class="mt-1 h-10 w-full rounded-lg border-zinc-300 text-sm dark:border-zinc-700 dark:bg-zinc-900" required /></div>
                                 <div class="col-span-4 sm:col-span-2 lg:col-auto"><label class="text-xs font-semibold" for="invoice-line-bonus-{{ $index }}">{{ __('Bonus (free)') }}</label><input id="invoice-line-bonus-{{ $index }}" wire:model.live.debounce.150ms="lineItems.{{ $index }}.bonus_quantity" data-line-step data-line-bonus type="number" min="0" step="any" title="{{ __('Free units from the supplier: they raise stock without raising the invoice total.') }}" class="mt-1 h-10 w-full rounded-lg border-zinc-300 text-sm dark:border-zinc-700 dark:bg-zinc-900" /></div>
-                                <div class="col-span-4 min-w-[7.5rem] sm:col-span-2 lg:col-auto"><label class="text-xs font-semibold">{{ __('Purchase unit cost (tax-inclusive)') }}</label><input wire:model.live="lineItems.{{ $index }}.unit_cost" wire:change="$set('lineItems.{{ $index }}.price_source','manual_authorized_cost')" data-line-price data-price-kind="cost" data-purchase-cost-input type="number" min="0" step="0.0001" placeholder="{{ __('Enter cost') }}" inputmode="decimal" class="mt-1 h-10 w-full rounded-lg border-zinc-300 text-sm dark:border-zinc-700 dark:bg-zinc-900" @disabled(!Gate::allows('purchase_invoices.change_cost')) required /></div>
+                                <div class="col-span-4 min-w-[7.5rem] sm:col-span-2 lg:col-auto"><label class="text-xs font-semibold">{{ __('Purchase unit cost (tax-inclusive)') }}</label><input wire:model.live="lineItems.{{ $index }}.unit_cost" wire:change="$set('lineItems.{{ $index }}.price_source','manual_authorized_cost')" data-line-price data-price-kind="cost" data-purchase-cost-input type="number" min="0" step="0.0001" placeholder="{{ __('Enter cost') }}" inputmode="decimal" class="mt-1 h-10 w-full rounded-lg border-zinc-300 text-sm dark:border-zinc-700 dark:bg-zinc-900" @disabled(!Gate::allows('purchase_invoices.change_cost')) required /><p class="mt-0.5 text-[10px] leading-tight text-zinc-500" data-price-source>{{ match($line['price_source'] ?? 'none') { 'last_supplier_price' => __('Last supplier price'), 'fallback_cost' => __('Current product cost'), 'saved_draft_cost' => __('Saved draft cost'), 'manual_authorized_cost' => __('Manually authorized cost'), default => __('No saved supplier price or fallback cost') } }}@if(filled($line['price_date'] ?? '')) · <span dir="ltr">{{ $line['price_date'] }}</span>@endif @if(filled($line['price_currency'] ?? '')) · <span dir="ltr">{{ $line['price_currency'] }}</span>@endif</p></div>
                                 <div class="col-span-4 sm:col-span-2 lg:col-auto"><label class="text-xs font-semibold">{{ __('Base Consumer Price List 0') }}</label><input wire:model.live.debounce.300ms="lineItems.{{ $index }}.base_consumer_price" data-line-step type="number" min="0" step="0.001" class="mt-1 h-10 w-full rounded-lg border-zinc-300 text-sm dark:border-zinc-700 dark:bg-zinc-900" @disabled(!Gate::allows('purchase_invoices.change_list0_price')) required /></div>
                                 <div class="col-span-6 sm:col-span-3 lg:col-auto"><label class="text-xs font-semibold">{{ __('Discount type') }}</label><select wire:model.live="lineItems.{{ $index }}.discount_type" data-line-discount-type data-line-step @disabled(filled($line['purchase_order_line_id'] ?? '')) title="{{ filled($line['purchase_order_line_id'] ?? '') ? __('Discount comes from the purchase order.') : '' }}" class="mt-1 h-10 w-full rounded-lg border-zinc-300 bg-white text-sm disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-900"><option value="">{{ __('None') }}</option><option value="percentage">{{ __('Percentage') }}</option><option value="amount">{{ __('Amount') }}</option></select></div>
                                 <div class="col-span-3 sm:col-span-2 lg:col-auto"><label class="text-xs font-semibold">{{ __('Discount') }}</label><input wire:model.live="lineItems.{{ $index }}.discount_value" data-line-discount data-line-step type="number" min="0" step="0.0001" @disabled(filled($line['purchase_order_line_id'] ?? '')) class="mt-1 h-10 w-full rounded-lg border-zinc-300 text-sm disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-900" />@if (filled($line['purchase_order_line_id'] ?? ''))<small class="mt-0.5 block text-[10px] leading-tight text-text-muted">{{ __('From the purchase order') }}</small>@endif</div>
@@ -1295,11 +1323,11 @@ new #[Title('Purchase Invoices')] class extends Component
 
     <flux:modal wire:model.self="showSupplierChangeConfirmation" class="md:max-w-lg">
         <div class="space-y-5">
-            <flux:heading size="lg">{{ __('Change supplier and clear product lines?') }}</flux:heading>
-            <flux:callout variant="warning">{{ __('Changing the supplier clears existing product lines and supplier prices so no price is retained for the wrong supplier.') }}</flux:callout>
+            <flux:heading size="lg">{{ __('Change supplier and refresh purchase prices?') }}</flux:heading>
+            <flux:callout variant="info">{{ __('Your entered product lines will be kept. Non-manual purchase prices will refresh to the latest approved price from the new supplier (or the current product cost if this is the first purchase from them).') }}</flux:callout>
             <div class="flex justify-end gap-2">
                 <flux:button type="button" variant="subtle" wire:click="cancelSupplierChange">{{ __('Keep current supplier') }}</flux:button>
-                <flux:button type="button" variant="danger" wire:click="confirmSupplierChange">{{ __('Change supplier and clear lines') }}</flux:button>
+                <flux:button type="button" variant="primary" wire:click="confirmSupplierChange">{{ __('Change supplier and keep lines') }}</flux:button>
             </div>
         </div>
     </flux:modal>

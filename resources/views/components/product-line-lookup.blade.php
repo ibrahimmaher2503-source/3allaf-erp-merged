@@ -9,7 +9,7 @@
     'purchasing' => false,
     'supplierReturn' => false,
     'supplierId' => '',
-    'supplierOnly' => true,
+    'supplierOnly' => false,
     'currencyCode' => '',
     'companyId' => '',
     'purchaseInvoiceId' => '',
@@ -46,6 +46,8 @@
     data-label-last-price="{{ __('Last supplier price') }}"
     data-label-fallback-price="{{ __('Current product cost') }}"
     data-label-no-price="{{ __('No current product cost') }}"
+    data-label-linked-supplier="{{ __('Linked to this supplier') }}"
+    data-label-new-supplier-product="{{ __('Will link to this supplier automatically') }}"
 >
     <label class="{{ $labelVisuallyHidden ? 'sr-only' : 'mb-1 block text-xs font-semibold' }}" data-product-label>{{ $label }}</label>
     <input

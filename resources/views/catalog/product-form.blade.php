@@ -62,6 +62,9 @@ new #[Title('Product Card')] class extends Component
     /** @var array<int, array{min_quantity: string, price_list_id: string}> */
     public array $quantityPriceRules = [];
 
+    /** @var array<int, array{supplier_id: string, supplier_item_code: string, is_preferred: bool, notes: string, last_purchase_price: ?string, last_purchase_date: ?string}> */
+    public array $supplierLinks = [];
+
     public array $productForm = [
         'item_code' => '',
         'barcode_registration_type' => 'international',
@@ -159,6 +162,99 @@ new #[Title('Product Card')] class extends Component
         $this->quantityPriceRules = array_values($this->quantityPriceRules);
     }
 
+    public function addSupplierLink(): void
+    {
+        $this->supplierLinks[] = [
+            'supplier_id' => '',
+            'supplier_item_code' => '',
+            'is_preferred' => false,
+            'notes' => '',
+            'last_purchase_price' => null,
+            'last_purchase_date' => null,
+        ];
+    }
+
+    public function removeSupplierLink(int $index): void
+    {
+        $removed = $this->supplierLinks[$index] ?? null;
+        unset($this->supplierLinks[$index]);
+        $this->supplierLinks = array_values($this->supplierLinks);
+
+        if (($removed['is_preferred'] ?? false) || (filled($removed['supplier_id'] ?? null) && (string) ($removed['supplier_id'] ?? '') === (string) ($this->productForm['preferred_supplier_id'] ?? ''))) {
+            $this->productForm['preferred_supplier_id'] = '';
+            $this->productForm['supplier_item_code'] = '';
+        }
+    }
+
+    public function setPreferredSupplierLink(int $index): void
+    {
+        if (! array_key_exists($index, $this->supplierLinks)) {
+            return;
+        }
+        $wasPreferred = (bool) ($this->supplierLinks[$index]['is_preferred'] ?? false);
+        foreach ($this->supplierLinks as $rowIndex => &$row) {
+            $row['is_preferred'] = ! $wasPreferred && $rowIndex === $index;
+        }
+        unset($row);
+
+        $preferredRow = collect($this->supplierLinks)->firstWhere('is_preferred', true);
+        $this->productForm['preferred_supplier_id'] = (string) ($preferredRow['supplier_id'] ?? '');
+        $this->productForm['supplier_item_code'] = (string) ($preferredRow['supplier_item_code'] ?? '');
+    }
+
+    public function updatedProductFormPreferredSupplierId(mixed $value): void
+    {
+        $supplierId = filled($value) ? (string) $value : '';
+        foreach ($this->supplierLinks as &$row) {
+            $row['is_preferred'] = false;
+        }
+        unset($row);
+
+        if ($supplierId === '') {
+            if ($this->autoLocalCode) {
+                $this->autoLocalCode = false;
+            }
+            $this->productForm['supplier_item_code'] = '';
+
+            return;
+        }
+
+        $matchIndex = null;
+        foreach ($this->supplierLinks as $rowIndex => $row) {
+            if ((string) ($row['supplier_id'] ?? '') === $supplierId) {
+                $matchIndex = $rowIndex;
+                break;
+            }
+        }
+
+        if ($matchIndex !== null) {
+            $this->supplierLinks[$matchIndex]['is_preferred'] = true;
+            $this->productForm['supplier_item_code'] = (string) ($this->supplierLinks[$matchIndex]['supplier_item_code'] ?? '');
+        } else {
+            $this->supplierLinks[] = [
+                'supplier_id' => $supplierId,
+                'supplier_item_code' => (string) ($this->productForm['supplier_item_code'] ?? ''),
+                'is_preferred' => true,
+                'notes' => '',
+                'last_purchase_price' => null,
+                'last_purchase_date' => null,
+            ];
+        }
+    }
+
+    public function updatedSupplierLinks(mixed $value, ?string $key = null): void
+    {
+        if ($key === null) {
+            return;
+        }
+        $preferredRow = collect($this->supplierLinks)->firstWhere('is_preferred', true);
+        if (str_ends_with($key, '.supplier_id') && $preferredRow !== null) {
+            $this->productForm['preferred_supplier_id'] = (string) ($preferredRow['supplier_id'] ?? '');
+        } elseif (str_ends_with($key, '.supplier_item_code') && $preferredRow !== null) {
+            $this->productForm['supplier_item_code'] = (string) ($preferredRow['supplier_item_code'] ?? '');
+        }
+    }
+
     public function localProductCodePreview(): ?string
     {
         if ($this->isEditing || ! $this->autoLocalCode || blank($this->productForm['preferred_supplier_id'])) {
@@ -243,10 +339,43 @@ new #[Title('Product Card')] class extends Component
                 FILTER_VALIDATE_BOOLEAN,
             );
             $needsBarcode = ! $saveAsDraft && ($this->productId === null || ! Product::query()->whereKey($this->productId)->whereHas('barcodes', fn ($query) => $query->where('status', 'active'))->exists());
-            $validated = $this->validate([
+            $validatedAll = $this->validate([
                 ...$this->rules($saveAsDraft),
                 'supplierBarcode' => ['nullable', 'string', 'max:64', 'regex:/^[0-9]+$/D', Rule::unique('barcodes', 'barcode')],
-            ], $this->productValidationMessages(), $this->productValidationAttributes())['productForm'];
+            ], $this->productValidationMessages(), $this->productValidationAttributes());
+            $validated = $validatedAll['productForm'];
+            $validatedSupplierLinks = collect($validatedAll['supplierLinks'] ?? [])
+                ->filter(fn (array $row): bool => filled($row['supplier_id'] ?? null))
+                ->map(fn (array $row): array => [
+                    'supplier_id' => (int) $row['supplier_id'],
+                    'supplier_item_code' => $row['supplier_item_code'] ?? null,
+                    'is_preferred' => filter_var($row['is_preferred'] ?? false, FILTER_VALIDATE_BOOLEAN),
+                    'notes' => $row['notes'] ?? null,
+                ])
+                ->values()
+                ->all();
+            if (filled($validated['preferred_supplier_id'] ?? null)) {
+                $prefId = (int) $validated['preferred_supplier_id'];
+                $prefIndex = null;
+                foreach ($validatedSupplierLinks as $rowIndex => &$row) {
+                    $row['is_preferred'] = $row['supplier_id'] === $prefId;
+                    if ($row['is_preferred']) {
+                        $prefIndex = $rowIndex;
+                    }
+                }
+                unset($row);
+                if ($prefIndex === null) {
+                    $validatedSupplierLinks[] = [
+                        'supplier_id' => $prefId,
+                        'supplier_item_code' => filled($validated['supplier_item_code'] ?? null) ? $validated['supplier_item_code'] : null,
+                        'is_preferred' => true,
+                        'notes' => null,
+                    ];
+                } elseif (filled($validated['supplier_item_code'] ?? null) && blank($validatedSupplierLinks[$prefIndex]['supplier_item_code'])) {
+                    $validatedSupplierLinks[$prefIndex]['supplier_item_code'] = $validated['supplier_item_code'];
+                }
+            }
+            $validated['supplier_links'] = $validatedSupplierLinks;
             $validated['_save_as_draft'] = $saveAsDraft;
             if (! $saveAsDraft && blank($validated['item_code'])) {
                 try {
@@ -416,7 +545,17 @@ new #[Title('Product Card')] class extends Component
 
     private function loadProduct(Product $product): void
     {
-        $product = $product->load(['category', 'brand', 'images.attachment', 'preferredProductSupplier', 'ages', 'characters', 'filterValues', 'productUnits.unit']);
+        $product = $product->load([
+            'category',
+            'brand',
+            'images.attachment',
+            'preferredProductSupplier',
+            'productSuppliers' => fn ($query) => $query->with('supplier')->orderByDesc('is_preferred')->orderByDesc('last_purchase_date')->orderBy('id'),
+            'ages',
+            'characters',
+            'filterValues',
+            'productUnits.unit',
+        ]);
         $this->productForm = [
             'item_code' => $product->item_code,
             'barcode_registration_type' => $product->barcode_registration_type ?? 'international',
@@ -460,8 +599,19 @@ new #[Title('Product Card')] class extends Component
             'supplier_item_code' => (string) ($product->preferredProductSupplier?->supplier_item_code ?? ''),
             'age_label_ids' => $product->ages->pluck('id')->map(fn ($id): string => (string) $id)->all(),
             'character_ids' => $product->characters->pluck('id')->map(fn ($id): string => (string) $id)->all(),
+            'filter_value_ids' => $product->filterValues->pluck('id')->map(fn ($id): string => (string) $id)->all(),
         ];
-        $this->productForm['filter_value_ids'] = $product->filterValues->pluck('id')->map(fn ($id): string => (string) $id)->all();
+        $this->supplierLinks = $product->productSuppliers
+            ->map(static fn ($link): array => [
+                'supplier_id' => (string) $link->supplier_id,
+                'supplier_item_code' => (string) ($link->supplier_item_code ?? ''),
+                'is_preferred' => (bool) $link->is_preferred,
+                'notes' => (string) ($link->notes ?? ''),
+                'last_purchase_price' => $link->last_purchase_price !== null ? (string) $link->last_purchase_price : null,
+                'last_purchase_date' => $link->last_purchase_date?->format('Y-m-d'),
+            ])
+            ->values()
+            ->all();
         $companyId = (int) app(AuthorizedCompanyContext::class)->resolveForPage(auth()->user(), request()->input('company_id'))->id;
         $this->quantityPriceRules = ProductQuantityPriceRule::query()
             ->where('company_id', $companyId)
@@ -484,9 +634,10 @@ new #[Title('Product Card')] class extends Component
         $companyId = (int) app(AuthorizedCompanyContext::class)->resolve(auth()->user(), request()->input('company_id'))->id;
         $savedLookups = $this->productId === null
             ? null
-            : Product::query()->with(['ages:id', 'characters:id'])->findOrFail($this->productId);
+            : Product::query()->with(['ages:id', 'characters:id', 'productSuppliers:id,product_id,supplier_id'])->findOrFail($this->productId);
         $savedAgeIds = $savedLookups?->ages->pluck('id')->all() ?? [];
         $savedCharacterIds = $savedLookups?->characters->pluck('id')->all() ?? [];
+        $savedSupplierIds = $savedLookups?->productSuppliers->pluck('supplier_id')->all() ?? [];
 
         return [
             'productForm.item_code' => [Rule::requiredIf(fn (): bool => ! $this->isEditing && ! $saveAsDraft && ! $this->autoLocalCode), 'nullable', 'string', 'max:50', 'regex:/^[A-Za-z0-9][A-Za-z0-9._\/-]*$/', Rule::unique('products', 'item_code')->ignore($this->productId)],
@@ -533,8 +684,13 @@ new #[Title('Product Card')] class extends Component
             'productForm.average_cost' => [Rule::excludeIf(! auth()->user()?->hasPermission('products_categories_brands.cost_view')), ...app(ProductPricingContract::class)->costRules()],
             'productForm.sale_price' => [$saveAsDraft ? 'nullable' : 'required', 'numeric', 'min:0.01'],
             'productForm.battery_required' => ['boolean'], 'productForm.battery_details' => ['nullable', 'string', 'max:255'],
-            'productForm.preferred_supplier_id' => [! $saveAsDraft && ! $this->isEditing ? 'required' : 'nullable', 'integer', Rule::exists('suppliers', 'id')->where('status', 'active')],
+            'productForm.preferred_supplier_id' => [Rule::requiredIf(fn (): bool => ! $saveAsDraft && ! $this->isEditing && $this->autoLocalCode), 'nullable', 'integer', Rule::exists('suppliers', 'id')->where(fn ($query) => $query->where('status', 'active')->orWhereIn('id', $savedSupplierIds))],
             'productForm.supplier_item_code' => ['nullable', 'string', 'max:100'],
+            'supplierLinks' => ['array'],
+            'supplierLinks.*.supplier_id' => ['nullable', 'integer', 'distinct', Rule::exists('suppliers', 'id')->where(fn ($query) => $query->where('status', 'active')->orWhereIn('id', $savedSupplierIds))],
+            'supplierLinks.*.supplier_item_code' => ['nullable', 'string', 'max:100'],
+            'supplierLinks.*.is_preferred' => ['boolean'],
+            'supplierLinks.*.notes' => ['nullable', 'string', 'max:1000'],
             'productForm.age_label_ids' => ['array'],
             'productForm.age_label_ids.*' => ['integer', 'distinct', Rule::exists('age_labels', 'id')->where(fn ($query) => $query->where('status', 'active')->orWhereIn('id', $savedAgeIds))],
             'productForm.character_ids' => ['array'],
@@ -565,6 +721,8 @@ new #[Title('Product Card')] class extends Component
         $messages['productForm.product_units.*.conversion_factor.required'] = 'أدخل معامل تحويل الوحدة.';
         $messages['productForm.product_units.*.conversion_factor.decimal'] = 'معامل التحويل يجب أن يكون رقمًا صحيحًا أو عشريًا صالحًا.';
         $messages['productForm.product_units.*.conversion_factor.gt'] = 'يجب أن يكون معامل التحويل أكبر من صفر.';
+        $messages['supplierLinks.*.supplier_id.distinct'] = str_starts_with(app()->getLocale(), 'ar') ? 'لا يمكن تكرار نفس المورد لنفس المنتج.' : 'Each supplier can only be linked once to the same product.';
+        $messages['supplierLinks.*.supplier_id.exists'] = str_starts_with(app()->getLocale(), 'ar') ? 'المورد المختار غير متاح أو غير نشط.' : 'The selected supplier is not active or does not exist.';
         $messages['supplierBarcode.regex'] = str_starts_with(app()->getLocale(), 'ar') ? 'يجب أن يحتوي الكود الموجود على أرقام فقط.' : 'The existing code must contain digits only.';
 
         return $messages;
@@ -587,6 +745,9 @@ new #[Title('Product Card')] class extends Component
                 'productForm.sale_price' => __('Base consumer selling price'),
                 'productForm.fractional_quantity' => __('Fractional quantity'),
                 'productForm.preferred_supplier_id' => __('Preferred supplier'),
+                'supplierLinks.*.supplier_id' => __('Supplier'),
+                'supplierLinks.*.supplier_item_code' => __('Supplier item code'),
+                'supplierLinks.*.notes' => __('Notes'),
                 'supplierBarcode' => str_starts_with(app()->getLocale(), 'ar') ? 'الكود الموجود' : 'Existing code',
             ];
         }
@@ -602,6 +763,9 @@ new #[Title('Product Card')] class extends Component
             'productForm.character_ids' => 'الشخصيات', 'productForm.character_ids.*' => 'الشخصيات',
             'productForm.product_units.*.unit_id' => 'وحدة المنتج',
             'productForm.product_units.*.conversion_factor' => 'معامل تحويل الوحدة',
+            'supplierLinks.*.supplier_id' => 'المورد',
+            'supplierLinks.*.supplier_item_code' => 'كود الصنف عند المورد',
+            'supplierLinks.*.notes' => 'ملاحظات المورد',
             'supplierBarcode' => 'الكود الموجود',
         ];
     }
@@ -667,6 +831,7 @@ new #[Title('Product Card')] class extends Component
             }
         }
 
+        $savedSupplierIds = $product?->productSuppliers->pluck('supplier_id')->all() ?? [];
         return view('catalog.product-form', [
             'companyId' => $companyId,
             'product' => $product,
@@ -678,7 +843,7 @@ new #[Title('Product Card')] class extends Component
             'categories' => Category::query()->active()->with('parent:id,code,name_ar,name_en')->orderBy('sort_order')->orderBy('code')->get(['id', 'parent_id', 'code', 'name_ar', 'name_en']),
             'brands' => Brand::query()->active()->orderBy('code')->get(['id', 'code', 'name_ar', 'name_en']),
             'taxSettings' => TaxSetting::query()->forCompany($companyId)->where('status', 'active')->where(fn ($query) => $query->whereNull('effective_from')->orWhere('effective_from', '<=', now()))->where(fn ($query) => $query->whereNull('effective_to')->orWhere('effective_to', '>=', now()))->orderBy('code')->get(['id', 'code', 'name_ar', 'name_en', 'rate']),
-            'suppliers' => Supplier::query()->where('status', 'active')->orderBy('code')->get(['id', 'code', 'name_ar', 'name_en']),
+            'suppliers' => Supplier::query()->where(fn ($query) => $query->where('status', 'active')->orWhereIn('id', $savedSupplierIds))->orderBy('code')->get(['id', 'code', 'name_ar', 'name_en', 'status']),
             'units' => Unit::query()->where('status', 'active')->orderBy('code')->get(),
             'filterGroups' => ProductOptionGroup::query()
                 ->where(fn ($query) => $query->where('status', 'active')->orWhereHas('values', fn ($values) => $values->whereIn('id', $savedFilterIds)))
@@ -723,7 +888,7 @@ new #[Title('Product Card')] class extends Component
     @endif
 
     <nav class="catalog-product-section-nav" aria-label="{{ __('Product sections') }}">
-        @foreach ([['#product-identity', __('Basic identity')], ['#product-classification', __('Classification and type')], ['#product-pricing', __('Commercial and descriptive master fields')]] as [$href, $label])
+        @foreach ([['#product-identity', __('Basic identity')], ['#product-classification', __('Classification and type')], ['#product-pricing', __('Commercial and descriptive master fields')], ['#product-suppliers', __('Product suppliers')]] as [$href, $label])
             <a href="{{ $href }}">{{ $label }}</a>
         @endforeach
     </nav>
@@ -735,12 +900,15 @@ new #[Title('Product Card')] class extends Component
                 <x-context-help :title="__('Product identity help')" :label="__('Open product identity help')"><ul class="list-disc space-y-2 ps-5"><li>{{ __('Complete barcode, model, identity, consumer price, category, product type, and the applicable supplier before activating the Product Card.') }}</li><li>{{ __('The internal item code remains permanent.') }}</li><li>{{ __('Supplier code, model, and barcode stay separate and are all searchable.') }}</li><li>{{ __('Scanner input works in any barcode search field; camera capture is not required.') }}</li></ul></x-context-help>
             </div>
             <div class="grid gap-4 md:grid-cols-2">
-                <flux:select wire:model.live="productForm.preferred_supplier_id" :label="__('Preferred supplier')" required>
-                    <flux:select.option value="">{{ __('Select supplier') }}</flux:select.option>
-                    @foreach ($suppliers as $supplier)
-                        <flux:select.option :value="$supplier->id">{{ $supplier->code }} · {{ str_starts_with(app()->getLocale(), 'ar') ? $supplier->name_ar : $supplier->name_en }}</flux:select.option>
-                    @endforeach
-                </flux:select>
+                <div>
+                    <flux:select wire:model.live="productForm.preferred_supplier_id" :label="__('Preferred supplier (optional)')" :required="$autoLocalCode">
+                        <flux:select.option value="">{{ __('No preferred supplier') }}</flux:select.option>
+                        @foreach ($suppliers as $supplier)
+                            <flux:select.option :value="$supplier->id">{{ $supplier->code }} · {{ str_starts_with(app()->getLocale(), 'ar') ? $supplier->name_ar : $supplier->name_en }}@if($supplier->status !== 'active') ({{ __('Inactive') }})@endif</flux:select.option>
+                        @endforeach
+                    </flux:select>
+                    <p class="mt-1 text-xs text-text-muted">{{ __('You can purchase this product from any supplier on any invoice. Choose a preferred supplier only as a default or when generating a local code.') }}</p>
+                </div>
                 <div class="min-w-0 space-y-2">
                     <x-product-line-lookup :catalog="true" :placeholder="str_starts_with(app()->getLocale(), 'ar') ? 'اكتب هنا - يتم التحقق من التكرار تلقائيًا' : 'Type here - duplicates are checked automatically'" :label="str_starts_with(app()->getLocale(), 'ar') ? 'كود الصنف' : 'Product code'" :display="$autoLocalCode ? ($this->localProductCodePreview() ?? '') : ($productForm['item_code'] ?? '')" :disabled="$autoLocalCode" :company-id="$companyId" x-on:input="if ($event.target.matches('[data-product-search]')) $wire.productForm.item_code = $event.target.value" x-on:product-selected="$wire.openExistingProduct($event.detail.id)" />
                     @if(! $isEditing)<flux:checkbox wire:model.live="autoLocalCode" :label="str_starts_with(app()->getLocale(), 'ar') ? 'إنشاء كود محلي تلقائيًا' : 'Generate a local code automatically'" />@endif
@@ -953,6 +1121,60 @@ new #[Title('Product Card')] class extends Component
                     <flux:button href="{{ route('pricing.index') }}" variant="subtle" size="sm" wire:navigate>{{ __('Open pricing') }}</flux:button>
                 @endcan
             </div>
+        </flux:card>
+
+        <flux:card id="product-suppliers" class="order-3 catalog-form-card space-y-4 p-4 sm:p-5" data-guide="product-form-suppliers">
+            <div class="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-3">
+                <div>
+                    <flux:heading size="lg">{{ __('Product suppliers') }}</flux:heading>
+                    <p class="mt-1 text-xs text-text-muted">{{ __('Link multiple suppliers to this product. Buying from any new supplier on a purchase invoice automatically links that supplier and records their latest price and date.') }}</p>
+                </div>
+                <flux:button type="button" size="sm" variant="subtle" icon="plus" wire:click="addSupplierLink">{{ __('Add supplier') }}</flux:button>
+            </div>
+            <div class="space-y-3">
+                @forelse ($supplierLinks as $sIndex => $sRow)
+                    <div wire:key="product-supplier-link-{{ $sIndex }}" class="rounded-xl border {{ ($sRow['is_preferred'] ?? false) ? 'border-amber-300 bg-amber-50/40 dark:border-amber-800/70 dark:bg-amber-950/20' : 'border-border bg-surface-muted/30' }} p-3">
+                        <div class="grid items-end gap-3 md:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1.2fr)_auto]">
+                            <div>
+                                <flux:select wire:model.live="supplierLinks.{{ $sIndex }}.supplier_id" :label="__('Supplier')">
+                                    <flux:select.option value="">{{ __('Select supplier') }}</flux:select.option>
+                                    @foreach ($suppliers as $supplier)
+                                        <flux:select.option :value="$supplier->id">{{ $supplier->code }} · {{ str_starts_with(app()->getLocale(), 'ar') ? $supplier->name_ar : $supplier->name_en }}@if($supplier->status !== 'active') ({{ __('Inactive') }})@endif</flux:select.option>
+                                    @endforeach
+                                </flux:select>
+                                <flux:error name="supplierLinks.{{ $sIndex }}.supplier_id" />
+                            </div>
+                            <div>
+                                <flux:input wire:model.live.blur="supplierLinks.{{ $sIndex }}.supplier_item_code" :label="__('Supplier item code')" dir="ltr" placeholder="SKU-123" />
+                                <flux:error name="supplierLinks.{{ $sIndex }}.supplier_item_code" />
+                            </div>
+                            <div>
+                                <flux:input wire:model.blur="supplierLinks.{{ $sIndex }}.notes" :label="__('Notes')" :placeholder="__('Optional supplier notes')" />
+                                <flux:error name="supplierLinks.{{ $sIndex }}.notes" />
+                            </div>
+                            <div class="flex items-center justify-end gap-2">
+                                <flux:button type="button" size="sm" :variant="($sRow['is_preferred'] ?? false) ? 'primary' : 'subtle'" wire:click="setPreferredSupplierLink({{ $sIndex }})">
+                                    {{ ($sRow['is_preferred'] ?? false) ? __('Preferred') : __('Set preferred') }}
+                                </flux:button>
+                                <flux:button type="button" size="sm" variant="ghost" icon="trash" class="text-rose-600" wire:click="removeSupplierLink({{ $sIndex }})" :aria-label="__('Remove')" />
+                            </div>
+                        </div>
+                        @if (($sRow['last_purchase_price'] ?? null) !== null || filled($sRow['last_purchase_date'] ?? null))
+                            <div class="mt-2 flex flex-wrap items-center gap-3 text-xs text-text-muted">
+                                @if (($sRow['last_purchase_price'] ?? null) !== null)
+                                    <span>{{ __('Last purchase price') }}: <strong class="font-mono text-text-primary" dir="ltr">{{ number_format((float) $sRow['last_purchase_price'], 2) }}</strong></span>
+                                @endif
+                                @if (filled($sRow['last_purchase_date'] ?? null))
+                                    <span>{{ __('Last purchase date') }}: <strong class="font-mono text-text-primary" dir="ltr">{{ $sRow['last_purchase_date'] }}</strong></span>
+                                @endif
+                            </div>
+                        @endif
+                    </div>
+                @empty
+                    <p class="rounded-lg border border-dashed border-border p-4 text-center text-xs text-text-muted">{{ __('No suppliers linked yet. You can still buy this product from any supplier in a purchase invoice, or click “Add supplier” above.') }}</p>
+                @endforelse
+            </div>
+            <flux:error name="supplierLinks" />
         </flux:card>
 
         @if($isEditing)

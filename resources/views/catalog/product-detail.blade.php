@@ -20,7 +20,7 @@ new #[Title('Product Details')] class extends Component {
             'brand',
             'barcodes' => fn ($query) => $query->orderByDesc('is_primary')->orderBy('barcode'),
             'images.attachment',
-            'productSuppliers.supplier',
+            'productSuppliers' => fn ($query) => $query->with('supplier')->orderByDesc('is_preferred')->orderByDesc('last_purchase_date')->orderBy('id'),
         ]);
     }
 
@@ -132,9 +132,14 @@ new #[Title('Product Details')] class extends Component {
             </flux:card>
 
             <flux:card class="space-y-5 p-5 sm:p-6" data-guide="product-detail-suppliers">
-                <div class="flex items-center justify-between gap-3">
+                <div class="flex flex-wrap items-center justify-between gap-3">
                     <flux:heading size="lg">{{ __('Suppliers & Preference') }}</flux:heading>
-                    <flux:badge size="sm" color="sky">{{ $product->productSuppliers->count() }} {{ __('Linked') }}</flux:badge>
+                    <div class="flex items-center gap-2">
+                        <flux:badge size="sm" color="sky">{{ $product->productSuppliers->count() }} {{ __('Linked') }}</flux:badge>
+                        @if ($canEdit)
+                            <flux:button href="{{ route('catalog.products.edit', ['product' => $product]) }}#product-suppliers" size="sm" variant="subtle" icon="pencil">{{ __('Manage suppliers') }}</flux:button>
+                        @endif
+                    </div>
                 </div>
                 <div class="space-y-3">
                     @forelse ($product->productSuppliers as $ps)
@@ -150,9 +155,15 @@ new #[Title('Product Details')] class extends Component {
                                 @if ($ps->supplier_item_code)
                                     <div class="mt-1 text-xs text-text-muted">{{ __('Supplier Item Code') }}: <span class="font-mono">{{ $ps->supplier_item_code }}</span></div>
                                 @endif
+                                @if ($ps->notes)
+                                    <div class="mt-1 text-xs text-text-muted">{{ $ps->notes }}</div>
+                                @endif
                             </div>
                             <div class="text-xs text-text-muted text-end">
                                 <div>{{ __('Last Price') }}: @if ($ps->last_purchase_price !== null)<x-money :amount="$ps->last_purchase_price" />@else — @endif</div>
+                                @if ($ps->last_purchase_date)
+                                    <div class="mt-0.5 font-mono" dir="ltr">{{ $ps->last_purchase_date->format('Y-m-d') }}</div>
+                                @endif
                             </div>
                         </div>
                     @empty

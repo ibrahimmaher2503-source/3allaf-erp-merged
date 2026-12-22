@@ -100,14 +100,45 @@ class SaveProductAction
                 }
 
                 $supplierId = (int) ($data['preferred_supplier_id'] ?? 0);
+                $hasSupplierLinks = array_key_exists('supplier_links', $data);
+                $normalizedSupplierLinks = [];
+                if ($hasSupplierLinks) {
+                    $normalizedSupplierLinks = $this->normalizeSupplierLinks((array) $data['supplier_links']);
+                }
+                $preferredRow = collect($normalizedSupplierLinks)->firstWhere('is_preferred', true);
+                $effectiveSupplierId = $supplierId;
+                if ($hasSupplierLinks) {
+                    $effectiveSupplierId = $preferredRow !== null
+                        ? (int) $preferredRow['supplier_id']
+                        : ($supplierId > 0 ? $supplierId : (int) ($normalizedSupplierLinks[0]['supplier_id'] ?? 0));
+                }
+
+                $product = $id === null ? null : Product::query()->lockForUpdate()->findOrFail($id);
+                $existingSupplierIds = $product === null ? [] : $product->productSuppliers()->pluck('supplier_id')->map(fn ($value): int => (int) $value)->all();
+
                 $supplier = $supplierId > 0
-                    ? Supplier::query()->whereKey($supplierId)->where('status', 'active')->first()
-                    : null;
+                    ? Supplier::query()->whereKey($supplierId)->where(fn ($query) => $query->where('status', 'active')->orWhereIn('id', $existingSupplierIds))->first()
+                    : ($effectiveSupplierId > 0 ? Supplier::query()->whereKey($effectiveSupplierId)->where(fn ($query) => $query->where('status', 'active')->orWhereIn('id', $existingSupplierIds))->first() : null);
                 if ($supplierId > 0 && $supplier === null) {
                     throw new InvalidArgumentException(__('The selected supplier must exist and be active.'));
                 }
 
-                $product = $id === null ? null : Product::query()->lockForUpdate()->findOrFail($id);
+                if ($hasSupplierLinks) {
+                    $requestedSupplierIds = array_column($normalizedSupplierLinks, 'supplier_id');
+                    $newSupplierIds = array_values(array_diff($requestedSupplierIds, $existingSupplierIds));
+                    if ($newSupplierIds !== []) {
+                        $activeCount = Supplier::query()->whereIn('id', $newSupplierIds)->where('status', 'active')->count();
+                        if ($activeCount !== count($newSupplierIds)) {
+                            throw new InvalidArgumentException(__('Each newly linked supplier must exist and be active.'));
+                        }
+                    }
+                    if ($requestedSupplierIds !== []) {
+                        $foundCount = Supplier::query()->whereIn('id', $requestedSupplierIds)->count();
+                        if ($foundCount !== count($requestedSupplierIds)) {
+                            throw new InvalidArgumentException(__('One or more selected suppliers could not be found.'));
+                        }
+                    }
+                }
 
                 if ($product?->isVariant()) {
                     throw new InvalidArgumentException(__('Variation descriptive fields are owned by the family. Open the family variation matrix to manage this SKU.'));
@@ -142,10 +173,10 @@ class SaveProductAction
 
                 $identity = null;
                 if ($itemCode !== null && $product === null) {
-                    $identity = app(ReserveProductIdentityAction::class)->reserve($itemCode, $supplierId ?: null);
+                    $identity = app(ReserveProductIdentityAction::class)->reserve($itemCode, $effectiveSupplierId ?: null);
                     $itemCode = $identity['item_code'];
                 } elseif ($itemCode === null && ! $saveAsDraft) {
-                    $identity = app(ReserveProductIdentityAction::class)->reserve(null, $supplierId ?: null);
+                    $identity = app(ReserveProductIdentityAction::class)->reserve(null, $effectiveSupplierId ?: null);
                     $itemCode = $identity['item_code'];
                 }
 
@@ -170,7 +201,7 @@ class SaveProductAction
                     'category_id' => (int) $data['category_id'],
                     'brand_id' => ! empty($data['brand_id']) ? (int) $data['brand_id'] : null,
                     'tax_setting_id' => $taxSettingId,
-                    'originating_supplier_id' => $supplierId > 0 ? $supplierId : null,
+                    'originating_supplier_id' => $product?->originating_supplier_id ?? ($effectiveSupplierId > 0 ? $effectiveSupplierId : null),
                     'barcode_registration_type' => $this->nullableString($data['barcode_registration_type'] ?? null),
                     'status' => $status,
                     'reorder_threshold' => in_array($productType, ['service', 'digital'], true) ? null : $this->nullableNumeric($data['reorder_threshold'] ?? null),
@@ -224,7 +255,7 @@ class SaveProductAction
                             unset($attributes[$optionalField]);
                         }
                     }
-                    if (! array_key_exists('preferred_supplier_id', $data)) {
+                    if ($product !== null && ! array_key_exists('preferred_supplier_id', $data) && ! $hasSupplierLinks) {
                         unset($attributes['originating_supplier_id']);
                     }
                 }
@@ -262,7 +293,9 @@ class SaveProductAction
                 if (array_key_exists('filter_value_ids', $data)) {
                     $this->syncFilters($product, $data['filter_value_ids']);
                 }
-                if (array_key_exists('preferred_supplier_id', $data)) {
+                if ($hasSupplierLinks) {
+                    $this->syncProductSuppliers($product, $normalizedSupplierLinks, (int) $actor->id);
+                } elseif (array_key_exists('preferred_supplier_id', $data)) {
                     $previousPreferred = $product->productSuppliers()
                         ->where('is_preferred', true)
                         ->lockForUpdate()
@@ -418,6 +451,135 @@ class SaveProductAction
         }
 
         return bcadd((string) $value, '0', 2);
+    }
+
+    /**
+     * @param  array<int, mixed>  $rows
+     * @return list<array{supplier_id: int, supplier_item_code: ?string, is_preferred: bool, notes: ?string}>
+     */
+    private function normalizeSupplierLinks(array $rows): array
+    {
+        $normalized = [];
+        $seenSupplierIds = [];
+        $preferredCount = 0;
+
+        foreach ($rows as $row) {
+            if (! is_array($row)) {
+                continue;
+            }
+            $rawSupplierId = $row['supplier_id'] ?? null;
+            if (blank($rawSupplierId)) {
+                continue;
+            }
+            $supplierId = (int) $rawSupplierId;
+            if ($supplierId < 1) {
+                continue;
+            }
+            if (isset($seenSupplierIds[$supplierId])) {
+                throw new InvalidArgumentException(__('Each supplier can only be linked once to the same product.'));
+            }
+            $seenSupplierIds[$supplierId] = true;
+            $isPreferred = filter_var($row['is_preferred'] ?? false, FILTER_VALIDATE_BOOLEAN);
+            if ($isPreferred) {
+                $preferredCount++;
+                if ($preferredCount > 1) {
+                    throw new InvalidArgumentException(__('Only one supplier can be marked as preferred for a product.'));
+                }
+            }
+
+            $normalized[] = [
+                'supplier_id' => $supplierId,
+                'supplier_item_code' => $this->nullableString($row['supplier_item_code'] ?? null),
+                'is_preferred' => $isPreferred,
+                'notes' => $this->nullableString($row['notes'] ?? null),
+            ];
+        }
+
+        return $normalized;
+    }
+
+    /** @param list<array{supplier_id: int, supplier_item_code: ?string, is_preferred: bool, notes: ?string}> $rows */
+    private function syncProductSuppliers(Product $product, array $rows, int $actorId): void
+    {
+        $existing = $product->productSuppliers()->lockForUpdate()->get()->keyBy('supplier_id');
+        $submittedBySupplier = collect($rows)->keyBy('supplier_id');
+
+        foreach ($existing as $existingSupplierId => $relation) {
+            $submitted = $submittedBySupplier->get($existingSupplierId);
+            if ($relation->is_preferred && ($submitted === null || ! $submitted['is_preferred'])) {
+                $before = $relation->only(['product_id', 'supplier_id', 'supplier_item_code', 'is_preferred', 'notes']);
+                $relation->update(['is_preferred' => false, 'updated_by' => $actorId]);
+                app(RecordAuditEvent::class)->execute(
+                    category: 'master_data',
+                    event: 'change_product_supplier_preference',
+                    source: $relation,
+                    before: $before,
+                    after: $relation->fresh()->only(['product_id', 'supplier_id', 'supplier_item_code', 'is_preferred', 'notes']),
+                    metadata: ['source' => 'product_card'],
+                );
+            }
+        }
+
+        foreach ($rows as $row) {
+            $relation = $existing->get($row['supplier_id']);
+            if ($relation === null) {
+                $created = $product->productSuppliers()->create([
+                    'supplier_id' => $row['supplier_id'],
+                    'supplier_item_code' => $row['supplier_item_code'],
+                    'is_preferred' => $row['is_preferred'],
+                    'notes' => $row['notes'],
+                    'created_by' => $actorId,
+                    'updated_by' => $actorId,
+                ]);
+                app(RecordAuditEvent::class)->execute(
+                    category: 'master_data',
+                    event: $row['is_preferred'] ? 'change_product_supplier_preference' : 'create_product_supplier',
+                    source: $created,
+                    before: null,
+                    after: $created->only(['product_id', 'supplier_id', 'supplier_item_code', 'is_preferred', 'notes']),
+                    metadata: ['source' => 'product_card'],
+                );
+
+                continue;
+            }
+
+            $before = $relation->only(['product_id', 'supplier_id', 'supplier_item_code', 'is_preferred', 'notes']);
+            $changed = $before['supplier_item_code'] !== $row['supplier_item_code']
+                || (bool) $before['is_preferred'] !== $row['is_preferred']
+                || $before['notes'] !== $row['notes'];
+
+            if ($changed) {
+                $relation->update([
+                    'supplier_item_code' => $row['supplier_item_code'],
+                    'is_preferred' => $row['is_preferred'],
+                    'notes' => $row['notes'],
+                    'updated_by' => $actorId,
+                ]);
+                app(RecordAuditEvent::class)->execute(
+                    category: 'master_data',
+                    event: (bool) $before['is_preferred'] !== $row['is_preferred'] ? 'change_product_supplier_preference' : 'update_product_supplier',
+                    source: $relation,
+                    before: $before,
+                    after: $relation->fresh()->only(['product_id', 'supplier_id', 'supplier_item_code', 'is_preferred', 'notes']),
+                    metadata: ['source' => 'product_card'],
+                );
+            }
+        }
+
+        foreach ($existing as $existingSupplierId => $relation) {
+            if (! $submittedBySupplier->has($existingSupplierId)) {
+                $before = $relation->only(['product_id', 'supplier_id', 'supplier_item_code', 'is_preferred', 'notes', 'last_purchase_price', 'last_purchase_date']);
+                app(RecordAuditEvent::class)->execute(
+                    category: 'master_data',
+                    event: 'delete_product_supplier',
+                    source: $relation,
+                    before: $before,
+                    after: null,
+                    metadata: ['source' => 'product_card'],
+                );
+                $relation->delete();
+            }
+        }
     }
 
     /** @param array<int, mixed> $rows */

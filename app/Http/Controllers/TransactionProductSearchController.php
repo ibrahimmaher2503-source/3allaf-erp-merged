@@ -65,7 +65,7 @@ final class TransactionProductSearchController extends Controller
         $purchasing = $request->query('context') === 'purchasing' || $supplierReturnLookup;
         $transferLookup = $request->query('context') === 'transfer';
         $supplierId = $bagStore === null ? $request->integer('supplier_id') : 0;
-        $supplierOnly = $purchasing && $request->boolean('supplier_only', true);
+        $supplierOnly = $purchasing && $request->boolean('supplier_only', $supplierReturnLookup);
         $currencyCode = trim((string) $request->query('currency_code', '')) ?: null;
         $sourceInvoiceId = $bagStore === null ? $request->integer('purchase_invoice_id') : 0;
         $sourceStore = null;
@@ -177,7 +177,17 @@ final class TransactionProductSearchController extends Controller
         $uniqueExactProductId = $exactProductIds->count() === 1 ? (int) $exactProductIds->first() : null;
 
         $products = $productsQuery
-            ->orderByRaw('CASE WHEN item_code = ? OR model_number = ? OR EXISTS (SELECT 1 FROM barcodes WHERE barcodes.product_id = products.id AND barcodes.status = ? AND barcodes.barcode = ?) THEN 0 WHEN item_code LIKE ? OR model_number LIKE ? THEN 1 ELSE 2 END', [$term, $term, 'active', $term, $prefix, $prefix])
+            ->when(
+                $supplierId > 0 && ! $supplierOnly,
+                fn ($query) => $query->orderByRaw(
+                    'CASE WHEN item_code = ? OR model_number = ? OR EXISTS (SELECT 1 FROM barcodes WHERE barcodes.product_id = products.id AND barcodes.status = ? AND barcodes.barcode = ?) THEN 0 WHEN item_code LIKE ? OR model_number LIKE ? THEN 1 WHEN EXISTS (SELECT 1 FROM product_suppliers WHERE product_suppliers.product_id = products.id AND product_suppliers.supplier_id = ?) THEN 2 ELSE 3 END',
+                    [$term, $term, 'active', $term, $prefix, $prefix, $supplierId],
+                ),
+                fn ($query) => $query->orderByRaw(
+                    'CASE WHEN item_code = ? OR model_number = ? OR EXISTS (SELECT 1 FROM barcodes WHERE barcodes.product_id = products.id AND barcodes.status = ? AND barcodes.barcode = ?) THEN 0 WHEN item_code LIKE ? OR model_number LIKE ? THEN 1 ELSE 2 END',
+                    [$term, $term, 'active', $term, $prefix, $prefix],
+                ),
+            )
             ->orderBy('item_code')
             ->limit(20)
             ->get();
@@ -207,6 +217,9 @@ final class TransactionProductSearchController extends Controller
                 'barcodes' => $barcodes,
                 'unit_of_measure' => $product->unit_of_measure,
                 'supplier_item_code' => $supplierProduct?->supplier_item_code,
+                'is_linked_supplier' => $supplierProduct !== null,
+                'supplier_last_price' => $supplierProduct?->last_purchase_price !== null ? (string) $supplierProduct->last_purchase_price : null,
+                'supplier_last_date' => $supplierProduct?->last_purchase_date?->toDateString(),
                 'unit_cost' => $price['unit_cost'],
                 'price_source' => $price['price_source'],
                 'price_date' => $price['price_date'],

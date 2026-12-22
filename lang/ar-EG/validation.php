@@ -337,5 +337,10 @@ return [
         'orderForm.supplier_id' => 'المورد',
         'orderForm.branch_id' => 'الفرع',
         'productLinkForm.product_id' => 'المنتج',
+        'supplierLinks' => 'موردين الصنف',
+        'supplierLinks.*.supplier_id' => 'المورد',
+        'supplierLinks.*.supplier_item_code' => 'كود الصنف عند المورد',
+        'supplierLinks.*.is_preferred' => 'المورد المفضل',
+        'supplierLinks.*.notes' => 'ملاحظات المورد',
     ],
 ];

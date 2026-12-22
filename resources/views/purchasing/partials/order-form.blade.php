@@ -53,7 +53,7 @@
                 </x-context-help>
             </div>
             <div class="flex flex-wrap items-center gap-3 sm:justify-end">
-                <flux:checkbox wire:model.live="supplierProductsOnly" :label="__('Use supplier products only')" :disabled="blank($orderForm['supplier_id'])" />
+                <flux:checkbox wire:model.live="supplierProductsOnly" :label="__('Filter to this supplier\'s products only')" :disabled="blank($orderForm['supplier_id'])" />
                 <flux:button type="button" size="xs" variant="subtle" icon="arrow-up-tray" wire:click="$set('showImportPreview', true)" :disabled="blank($orderForm['supplier_id']) || blank($orderForm['branch_id'])">{{ str_starts_with(app()->getLocale(), 'ar') ? 'استيراد من Excel' : 'Import from Excel' }}</flux:button>
                 <flux:button size="xs" variant="subtle" icon="arrow-down-tray" href="{{ route('purchasing.orders.import-template') }}">{{ str_starts_with(app()->getLocale(), 'ar') ? 'تحميل نموذج Excel' : 'Download Excel template' }}</flux:button>
                 <flux:button type="button" size="xs" variant="subtle" icon="plus" wire:click="addLine" data-add-line :disabled="blank($orderForm['supplier_id'])">{{ __('Add item') }}</flux:button>

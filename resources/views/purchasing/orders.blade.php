@@ -72,7 +72,7 @@ new #[Title('Purchase Orders')] class extends Component
 
     public bool $syncingPaymentTerms = false;
 
-    public bool $supplierProductsOnly = true;
+    public bool $supplierProductsOnly = false;
 
     public string $confirmedSupplierId = '';
 
@@ -152,7 +152,7 @@ new #[Title('Purchase Orders')] class extends Component
         $this->lineItems = [$this->emptyOrderLine()];
         $this->confirmedSupplierId = '';
         $this->pendingSupplierId = '';
-        $this->supplierProductsOnly = true;
+        $this->supplierProductsOnly = false;
 
         $actor = auth()->user();
         $warehouse = app(DefaultOperatingContext::class)->configuredWarehouse($actor, requiresBranch: true);
@@ -219,7 +219,7 @@ new #[Title('Purchase Orders')] class extends Component
 
         $this->confirmedSupplierId = (string) $order->supplier_id;
         $this->pendingSupplierId = '';
-        $this->supplierProductsOnly = true;
+        $this->supplierProductsOnly = false;
     }
 
     public function updatedOrderFormSupplierId($supplierId): void
@@ -234,7 +234,6 @@ new #[Title('Purchase Orders')] class extends Component
         }
 
         $this->confirmedSupplierId = $supplierId;
-        $this->supplierProductsOnly = $supplierId !== '';
         $this->applySupplierPaymentTerms($supplierId);
         $this->dispatch('purchasing-product-focus');
     }
@@ -262,7 +261,6 @@ new #[Title('Purchase Orders')] class extends Component
             $line['price_currency'] = $price['price_currency'] ?? '';
         }
         unset($line);
-        $this->supplierProductsOnly = $this->confirmedSupplierId !== '';
         $this->showSupplierChangeConfirmation = false;
         $this->paymentTermsManuallyEdited = false;
         $this->applySupplierPaymentTerms($this->confirmedSupplierId);
@@ -923,7 +921,7 @@ new #[Title('Purchase Orders')] class extends Component
                 <div class="flex items-center justify-between">
                     <h3 class="text-sm font-bold text-zinc-900 dark:text-white">{{ __('Order Line Items') }}</h3>
                     <div class="flex flex-wrap items-center justify-end gap-3">
-                        <flux:checkbox wire:model.live="supplierProductsOnly" :label="__('Use supplier products only')" :disabled="blank($orderForm['supplier_id'])" />
+                        <flux:checkbox wire:model.live="supplierProductsOnly" :label="__('Filter to this supplier\'s products only')" :disabled="blank($orderForm['supplier_id'])" />
                         <flux:button type="button" size="xs" variant="subtle" icon="plus" wire:click="addLine" data-add-line :disabled="blank($orderForm['supplier_id'])">{{ __('Add item') }}</flux:button>
                     </div>
                 </div>

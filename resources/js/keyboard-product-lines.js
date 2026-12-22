@@ -181,7 +181,21 @@ class ProductLookup {
                     .map((value) => String(value || '').trim())
                     .filter((value, position, values) => value && values.indexOf(value) === position);
                 if (this.root.dataset.resultPresentation === 'name-code' || this.root.dataset.context === 'catalog') {
-                    return `<button type="button" role="option" id="${this.listId}-${index}" aria-selected="false" data-result-index="${index}" class="block w-full border-b border-zinc-100 p-3 text-start text-sm last:border-0 hover:bg-cyan-50 focus:bg-cyan-50 dark:border-zinc-800 dark:hover:bg-cyan-950/30"><strong class="block">${escapeHtml(primaryName)}</strong>${identifiers.length ? `<small class="mt-1 block font-mono text-zinc-500" dir="ltr">${identifiers.map(escapeHtml).join(' / ')}</small>` : ''}</button>`;
+                    let purchasingMeta = '';
+                    if (this.root.dataset.context === 'purchasing') {
+                        const sourceLabel = item.price_source === 'last_supplier_price'
+                            ? this.root.dataset.labelLastPrice
+                            : (item.price_source === 'fallback_cost' ? this.root.dataset.labelFallbackPrice : this.root.dataset.labelNoPrice);
+                        const priceText = item.unit_cost === null
+                            ? ''
+                            : `${sourceLabel}: ${item.unit_cost}${item.price_currency ? ` ${item.price_currency}` : ''}${item.price_date ? ` · ${item.price_date}` : ''}`;
+                        if (item.is_linked_supplier) {
+                            purchasingMeta = `<span class="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]"><span class="rounded bg-emerald-50 px-1.5 py-0.5 font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">${escapeHtml(this.root.dataset.labelLinkedSupplier || '')}</span>${priceText ? `<span class="font-medium text-cyan-700 dark:text-cyan-300">${escapeHtml(priceText)}</span>` : ''}</span>`;
+                        } else {
+                            purchasingMeta = `<span class="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400"><span>${escapeHtml(priceText || this.root.dataset.labelNewSupplierProduct || '')}</span>${priceText && this.root.dataset.labelNewSupplierProduct ? `<span>· ${escapeHtml(this.root.dataset.labelNewSupplierProduct)}</span>` : ''}</span>`;
+                        }
+                    }
+                    return `<button type="button" role="option" id="${this.listId}-${index}" aria-selected="false" data-result-index="${index}" class="block w-full border-b border-zinc-100 p-3 text-start text-sm last:border-0 hover:bg-cyan-50 focus:bg-cyan-50 dark:border-zinc-800 dark:hover:bg-cyan-950/30"><strong class="block">${escapeHtml(primaryName)}</strong>${identifiers.length ? `<small class="mt-1 block font-mono text-zinc-500" dir="ltr">${identifiers.map(escapeHtml).join(' / ')}</small>` : ''}${purchasingMeta}</button>`;
                 }
                 const identity = `${names}<small class="mt-1 block font-mono text-zinc-500" dir="ltr">${escapeHtml(item.item_code)} · ${escapeHtml(item.model_number || '—')} · ${escapeHtml(item.barcodes?.[0] || '—')}</small>`;
                 if (this.root.dataset.context !== 'purchasing') {
@@ -192,7 +206,10 @@ class ProductLookup {
                     : (item.price_source === 'fallback_cost' ? this.root.dataset.labelFallbackPrice : this.root.dataset.labelNoPrice);
                 const price = item.unit_cost === null ? source : `${source}: ${item.unit_cost}${item.price_currency ? ` ${item.price_currency}` : ''}${item.price_date ? ` · ${item.price_date}` : ''}`;
                 const supplierCode = item.supplier_item_code ? ` · ${this.root.dataset.labelSupplierCode}: ${item.supplier_item_code}` : '';
-                return `<button type="button" role="option" id="${this.listId}-${index}" aria-selected="false" data-result-index="${index}" class="block w-full border-b border-zinc-100 p-3 text-start text-sm last:border-0 hover:bg-cyan-50 focus:bg-cyan-50 dark:border-zinc-800 dark:hover:bg-cyan-950/30">${identity}<small class="mt-1 block text-zinc-600 dark:text-zinc-300">${escapeHtml(this.root.dataset.labelUnit)}: ${escapeHtml(item.unit_of_measure || '—')}${escapeHtml(supplierCode)}</small><small class="mt-1 block font-semibold text-cyan-700 dark:text-cyan-300">${escapeHtml(price)}</small></button>`;
+                const linkBadge = item.is_linked_supplier
+                    ? `<span class="me-1.5 inline-block rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">${escapeHtml(this.root.dataset.labelLinkedSupplier || '')}</span>`
+                    : `<span class="me-1.5 inline-block rounded bg-zinc-100 px-1.5 py-0.5 text-[11px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">${escapeHtml(this.root.dataset.labelNewSupplierProduct || '')}</span>`;
+                return `<button type="button" role="option" id="${this.listId}-${index}" aria-selected="false" data-result-index="${index}" class="block w-full border-b border-zinc-100 p-3 text-start text-sm last:border-0 hover:bg-cyan-50 focus:bg-cyan-50 dark:border-zinc-800 dark:hover:bg-cyan-950/30">${identity}<small class="mt-1 block text-zinc-600 dark:text-zinc-300">${linkBadge}${escapeHtml(this.root.dataset.labelUnit)}: ${escapeHtml(item.unit_of_measure || '—')}${escapeHtml(supplierCode)}</small><small class="mt-1 block font-semibold text-cyan-700 dark:text-cyan-300">${escapeHtml(price)}</small></button>`;
             }).join('');
             this.results.querySelectorAll('[data-result-index]').forEach((button) => {
                 button.addEventListener('mousedown', (event) => event.preventDefault());
