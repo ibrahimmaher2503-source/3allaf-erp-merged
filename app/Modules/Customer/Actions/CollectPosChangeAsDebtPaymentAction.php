@@ -7,14 +7,12 @@ namespace App\Modules\Customer\Actions;
 use App\Models\User;
 use App\Modules\Customer\Models\Customer;
 use App\Modules\Customer\Models\CustomerReceipt;
-use App\Modules\Customer\Models\CustomerReceiptAllocation;
 use App\Modules\Customer\Support\CustomerBalance;
 use App\Modules\Platform\Actions\RecordAuditEvent;
 use App\Modules\Retail\Models\CashMovement;
 use App\Modules\Retail\Models\PosShift;
 use App\Modules\Retail\Models\Sale;
 use App\Modules\Retail\Models\SalePayment;
-use App\Support\OldestOutstandingAllocator;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 
@@ -24,8 +22,7 @@ use InvalidArgumentException;
  *
  * The sale itself is posted unchanged. Afterwards, the kept amount — never more than the change and
  * never more than the customer's debt — becomes:
- *  - an approved customer receipt allocated oldest-first to open sale invoices (any remainder stays
- *    unallocated and reduces manual debt through the customer balance), and
+ *  - an approved customer receipt recorded directly on the customer's running account (no allocations), and
  *  - a cash-in movement on the same shift, so the shift's expected cash equals the cash that really
  *    stayed in the drawer (sale applied amount + kept change).
  * Both are idempotent per sale and append-only.
@@ -76,12 +73,6 @@ final class CollectPosChangeAsDebtPaymentAction
                 return null; // change only exists for cash
             }
 
-            $company = $sale->store->company;
-            $invoices = $balance->outstandingInvoices($customer, $actor, $company, (string) $sale->currency_code)
-                ->reject(fn (Sale $open): bool => (int) $open->id === (int) $sale->id)
-                ->map(fn (Sale $open): array => ['id' => (int) $open->id, 'outstanding' => (string) $open->current_outstanding]);
-            $allocations = app(OldestOutstandingAllocator::class)->allocate($invoices, $amountCents);
-
             $key = $this->receiptIdempotencyKey($sale);
             $receipt = CustomerReceipt::query()->create([
                 'customer_id' => $customer->id,
@@ -99,11 +90,8 @@ final class CollectPosChangeAsDebtPaymentAction
                 'approved_by' => $actor->id,
                 'approved_at' => now(),
                 'idempotency_key' => $key,
-                'payload_hash' => hash('sha256', $key.'|'.$amountCents.'|'.json_encode($allocations)),
+                'payload_hash' => hash('sha256', $key.'|'.$amountCents.'|[]'),
             ]);
-            foreach ($allocations as $saleId => $allocated) {
-                CustomerReceiptAllocation::query()->create(['customer_receipt_id' => $receipt->id, 'sale_id' => $saleId, 'amount' => $allocated]);
-            }
 
             CashMovement::query()->create([
                 'shift_id' => $shift->getKey(),
@@ -121,10 +109,10 @@ final class CollectPosChangeAsDebtPaymentAction
             ]);
 
             app(RecordAuditEvent::class)->execute('customer_value', 'pos_change_kept_as_debt_payment', $receipt,
-                after: ['sale_id' => $sale->id, 'customer_id' => $customer->id, 'change' => $change, 'debt_before' => $debt, 'amount' => $amountCents, 'allocations' => $allocations],
+                after: ['sale_id' => $sale->id, 'customer_id' => $customer->id, 'change' => $change, 'debt_before' => $debt, 'amount' => $amountCents, 'allocations' => []],
                 branchId: $sale->branch_id, storeId: $sale->store_id, metadata: ['actor_id' => $actor->id, 'idempotency_key' => $key]);
 
-            return $receipt->load('allocations');
+            return $receipt;
         }, 5);
     }
 

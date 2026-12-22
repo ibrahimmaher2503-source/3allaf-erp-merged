@@ -22,8 +22,18 @@ final class RetailRefundCalculator
     /** @return array{debt_reduction: numeric-string, gift_card_amount: numeric-string} */
     public function giftCardSettlement(Sale $sale, string $entitlement): array
     {
-        // Return settlement records have two decimal places. Never clear more than the outstanding balance.
-        $outstanding = bcadd(app(CustomerBalance::class)->outstandingForSale($sale), '0', 2);
+        // Return settlement records have two decimal places. Never clear more than the outstanding
+        // sale amount or the customer's actual net running balance (since receipts are unallocated).
+        $balanceService = app(CustomerBalance::class);
+        $outstanding = bcadd($balanceService->outstandingForSale($sale), '0', 2);
+        $sale->loadMissing('customer');
+        if ($sale->customer !== null) {
+            $customerDebt = bcadd($balanceService->for($sale->customer, (string) ($sale->currency_code ?: 'EGP')), '0', 2);
+            $customerCap = bccomp($customerDebt, '0.00', 2) > 0 ? $customerDebt : '0.00';
+            if (bccomp($customerCap, $outstanding, 2) < 0) {
+                $outstanding = $customerCap;
+            }
+        }
         $debtReduction = bccomp($outstanding, $entitlement, 2) > 0 ? $entitlement : $outstanding;
 
         return [

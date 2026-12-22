@@ -655,12 +655,33 @@ new #[Title('Supplier Masters')] class extends Component
             $productNames = $viewingSupplier?->productSuppliers->mapWithKeys(fn (ProductSupplier $relation): array => [
                 (int) $relation->product_id => \App\Support\HumanName::name($relation->product, fallback: $relation->product?->item_code ?: '#'.$relation->product_id),
             ]) ?? collect();
+            $supplierPayments = collect();
+            $supplierAccount = null;
             if ($viewingSupplier && $this->activeCompanyId && auth()->user()) {
                 $company = Company::query()->find($this->activeCompanyId);
                 if ($company) {
                     $supplierCurrency = strtoupper((string) $company->currency_code);
-                    $supplierInvoices = app(SupplierBalance::class)->outstandingInvoices($viewingSupplier, auth()->user(), $company, $supplierCurrency);
-                    $supplierPayable = $supplierInvoices->reduce(fn (string $total, $invoice): string => bcadd($total, (string) $invoice->current_outstanding, 4), '0.0000');
+                    $supplierAccount = app(SupplierBalance::class)->accountSummary($viewingSupplier, $supplierCurrency);
+                    $supplierPayable = $supplierAccount['balance'];
+                    $storeIdsForCompany = \App\Modules\Platform\Models\Store::query()->visibleTo(auth()->user())->where('company_id', $company->id)->select('id');
+                    $supplierInvoices = \App\Modules\Purchasing\Models\PurchaseInvoice::query()
+                        ->where('supplier_id', $viewingSupplier->id)
+                        ->whereIn('store_id', $storeIdsForCompany)
+                        ->where('status', 'approved')
+                        ->where(fn ($query) => $query->where('currency_code', $supplierCurrency)->when($supplierCurrency === 'EGP', fn ($currency) => $currency->orWhereNull('currency_code')))
+                        ->latest('invoice_date')
+                        ->latest('id')
+                        ->limit(15)
+                        ->get();
+                    $supplierPayments = \App\Modules\Purchasing\Models\SupplierPayment::query()
+                        ->with(['paymentMethod', 'shift.cashDrawer', 'cashAccount'])
+                        ->where('supplier_id', $viewingSupplier->id)
+                        ->where('currency_code', $supplierCurrency)
+                        ->where('status', 'approved')
+                        ->latest('payment_date')
+                        ->latest('id')
+                        ->limit(15)
+                        ->get();
                 }
             }
             if ($this->showLinkProductModal) {
@@ -675,6 +696,8 @@ new #[Title('Supplier Masters')] class extends Component
             'supplierHistory' => $supplierHistory ?? collect(),
             'productNames' => $productNames ?? collect(),
             'supplierInvoices' => $supplierInvoices,
+            'supplierPayments' => $supplierPayments ?? collect(),
+            'supplierAccount' => $supplierAccount ?? null,
             'supplierPayable' => $supplierPayable,
             'supplierCurrency' => $supplierCurrency,
             'settlementMethods' => SupplierSettlementMethod::options(),
@@ -1149,27 +1172,54 @@ new #[Title('Supplier Masters')] class extends Component
                 @elseif ($detailTab === 'payables')
                     <div class="space-y-4">
                         <div class="flex flex-wrap items-start justify-between gap-3">
-                            <div><flux:heading size="sm">{{ __('Accounts Payable / Supplier Account') }}</flux:heading><flux:text class="text-sm">{{ __('Payable is derived from approved purchase invoices, returns, allocations, and approved adjustments.') }}</flux:text></div>
-                            @can('purchase_invoices.approve')
-                                <flux:button href="{{ route('feed-store.operations', ['operation' => 'supplier_payment', 'supplier_id' => $viewingSupplier->id, 'company_id' => $activeCompanyId, 'currency_code' => $supplierCurrency]).'#supplier-payment' }}" variant="primary" size="sm" icon="banknotes">{{ __('Pay supplier') }}</flux:button>
-                            @endcan
+                            <div>
+                                <flux:heading size="sm">{{ __('Accounts Payable / Supplier Account') }}</flux:heading>
+                                <flux:text class="text-sm">{{ __('Supplier net balance is calculated directly from approved purchase invoices, returns, payments, and approved adjustments.') }}</flux:text>
+                            </div>
+                            <div class="flex flex-wrap items-center gap-2">
+                                @if(Route::has('reports.debts') && auth()->user()?->can('dashboard_reports.view'))
+                                    <flux:button href="{{ route('reports.debts', ['tab' => 'suppliers', 'detail' => $viewingSupplier->id, 'filter' => 'all', 'period' => 'all']) }}" variant="subtle" size="sm" icon="document-text">{{ __('Supplier account statement') }}</flux:button>
+                                @endif
+                                @can('purchase_invoices.approve')
+                                    <flux:button href="{{ route('feed-store.operations', ['operation' => 'supplier_payment', 'supplier_id' => $viewingSupplier->id, 'company_id' => $activeCompanyId, 'currency_code' => $supplierCurrency]).'#supplier-payment' }}" variant="primary" size="sm" icon="banknotes">{{ __('Pay supplier') }}</flux:button>
+                                @endcan
+                            </div>
                         </div>
-                        <div class="grid gap-3 sm:grid-cols-3">
+                        <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                             <div class="catalog-detail-field"><div class="catalog-detail-label">{{ __('Supplier') }}</div><div class="mt-1 font-semibold">{{ $viewingSupplier->code }} · {{ str_starts_with(app()->getLocale(), 'ar') ? $viewingSupplier->name_ar : $viewingSupplier->name_en }}</div><div class="text-xs" dir="ltr">{{ $viewingSupplier->phone ?: '—' }}</div></div>
-                            <div class="catalog-detail-field"><div class="catalog-detail-label">{{ __('Current payable') }}</div><div class="mt-1 font-mono font-semibold" dir="ltr">{{ $supplierPayable }} {{ $supplierCurrency }}</div></div>
-                            <div class="catalog-detail-field"><div class="catalog-detail-label">{{ __('Outstanding invoices') }}</div><div class="mt-1 font-semibold">{{ $supplierInvoices->count() }}</div></div>
+                            <div class="catalog-detail-field"><div class="catalog-detail-label">{{ __('Current payable') }}</div><div class="mt-1 font-mono font-bold {{ bccomp((string) $supplierPayable, '0', 4) > 0 ? 'text-orange-700 dark:text-orange-300' : 'text-emerald-700 dark:text-emerald-300' }}" dir="ltr">{{ number_format((float) $supplierPayable, 2) }} {{ $supplierCurrency }}</div></div>
+                            <div class="catalog-detail-field"><div class="catalog-detail-label">{{ __('Total approved purchases') }}</div><div class="mt-1 font-mono font-semibold" dir="ltr">{{ number_format((float) ($supplierAccount['invoices'] ?? 0), 2) }} {{ $supplierCurrency }}</div></div>
+                            <div class="catalog-detail-field"><div class="catalog-detail-label">{{ __('Total payments and returns') }}</div><div class="mt-1 font-mono font-semibold" dir="ltr">{{ number_format((float) bcadd((string) ($supplierAccount['payments'] ?? 0), (string) ($supplierAccount['returns'] ?? 0), 4), 2) }} {{ $supplierCurrency }}</div></div>
                         </div>
-                        <div class="overflow-x-auto rounded-lg border border-border">
-                            <table class="min-w-full divide-y divide-border text-sm">
-                                <thead class="bg-zinc-50 dark:bg-zinc-900/50"><tr><th class="px-3 py-2 text-start">{{ __('Purchase invoice') }}</th><th class="px-3 py-2 text-start">{{ __('Date') }}</th><th class="px-3 py-2 text-start">{{ __('Due date') }}</th><th class="px-3 py-2 text-end">{{ __('Invoice total') }}</th><th class="px-3 py-2 text-end">{{ __('Paid amount') }}</th><th class="px-3 py-2 text-end">{{ __('Outstanding') }}</th><th class="px-3 py-2 text-start">{{ __('Payment status') }}</th></tr></thead>
-                                <tbody class="divide-y divide-border">
-                                    @forelse($supplierInvoices as $invoice)
-                                        <tr><td class="px-3 py-2 font-mono">{{ $invoice->invoice_number }}</td><td class="px-3 py-2">{{ $invoice->invoice_date?->format('Y-m-d') }}</td><td class="px-3 py-2">{{ $invoice->due_date?->format('Y-m-d') ?: '—' }}</td><td class="px-3 py-2 text-end font-mono">{{ $invoice->total_amount }}</td><td class="px-3 py-2 text-end font-mono">{{ $invoice->current_paid }}</td><td class="px-3 py-2 text-end font-mono">{{ $invoice->current_outstanding }}</td><td class="px-3 py-2"><x-status.badge :status="$invoice->current_payment_status" />@can('purchase_invoices.approve')<a href="{{ route('feed-store.operations', ['operation' => 'supplier_payment', 'supplier_id' => $viewingSupplier->id, 'company_id' => $activeCompanyId, 'currency_code' => $supplierCurrency, 'pay_invoice_id' => $invoice->id, 'amount' => bcadd((string) $invoice->current_outstanding, '0', 2)]) }}#supplier-payment" class="ms-2 inline-flex items-center gap-1 rounded-md bg-primary px-2 py-1 text-xs font-bold text-white hover:opacity-90" title="{{ __('Pay this invoice') }}">{{ __('Pay') }}</a>@endcan</td></tr>
-                                    @empty
-                                        <tr><td colspan="7" class="px-3 py-6"><x-state.empty :title="__('No outstanding supplier invoices.')" /></td></tr>
-                                    @endforelse
-                                </tbody>
-                            </table>
+                        <div class="space-y-2">
+                            <flux:heading size="sm">{{ __('Recent approved purchase invoices') }}</flux:heading>
+                            <div class="overflow-x-auto rounded-lg border border-border">
+                                <table class="min-w-full divide-y divide-border text-sm">
+                                    <thead class="bg-zinc-50 dark:bg-zinc-900/50"><tr><th class="px-3 py-2 text-start">{{ __('Purchase invoice') }}</th><th class="px-3 py-2 text-start">{{ __('Date') }}</th><th class="px-3 py-2 text-start">{{ __('Due date') }}</th><th class="px-3 py-2 text-end">{{ __('Invoice total') }}</th></tr></thead>
+                                    <tbody class="divide-y divide-border">
+                                        @forelse($supplierInvoices as $invoice)
+                                            <tr><td class="px-3 py-2 font-mono">{{ $invoice->invoice_number }}</td><td class="px-3 py-2 whitespace-nowrap">{{ $invoice->invoice_date?->format('Y-m-d') }}</td><td class="px-3 py-2 whitespace-nowrap">{{ $invoice->due_date?->format('Y-m-d') ?: '—' }}</td><td class="px-3 py-2 text-end font-mono" dir="ltr">{{ number_format((float) $invoice->total_amount, 2) }}</td></tr>
+                                        @empty
+                                            <tr><td colspan="4" class="px-3 py-6"><x-state.empty :title="__('No approved purchase invoices yet.')" /></td></tr>
+                                        @endforelse
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                        <div class="space-y-2">
+                            <flux:heading size="sm">{{ __('Recent supplier payments') }}</flux:heading>
+                            <div class="overflow-x-auto rounded-lg border border-border">
+                                <table class="min-w-full divide-y divide-border text-sm">
+                                    <thead class="bg-zinc-50 dark:bg-zinc-900/50"><tr><th class="px-3 py-2 text-start">{{ __('Date') }}</th><th class="px-3 py-2 text-start">{{ __('Payment method') }}</th><th class="px-3 py-2 text-start">{{ __('Reference') }}</th><th class="px-3 py-2 text-end">{{ __('Amount') }}</th></tr></thead>
+                                    <tbody class="divide-y divide-border">
+                                        @forelse($supplierPayments as $payment)
+                                            <tr><td class="px-3 py-2 whitespace-nowrap">{{ $payment->payment_date?->format('Y-m-d') }}</td><td class="px-3 py-2">{{ $payment->paymentMethod ? (str_starts_with(app()->getLocale(), 'ar') ? $payment->paymentMethod->name_ar : $payment->paymentMethod->name_en) : '—' }}</td><td class="px-3 py-2">{{ $payment->reference ?: ($payment->notes ?: '—') }}</td><td class="px-3 py-2 text-end font-mono text-emerald-700 dark:text-emerald-300" dir="ltr">{{ number_format((float) $payment->amount, 2) }}</td></tr>
+                                        @empty
+                                            <tr><td colspan="4" class="px-3 py-6"><x-state.empty :title="__('No supplier payments yet.')" /></td></tr>
+                                        @endforelse
+                                    </tbody>
+                                </table>
+                            </div>
                         </div>
                     </div>
                 @elseif ($detailTab === 'contacts')

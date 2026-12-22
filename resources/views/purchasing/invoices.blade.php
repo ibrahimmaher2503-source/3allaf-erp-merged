@@ -794,10 +794,18 @@ new #[Title('Purchase Invoices')] class extends Component
                 if ($payNow && ! $wasApproved) {
                     $method = \App\Modules\Platform\Models\PaymentMethod::query()->where('status', 'active')->findOrFail((int) $this->payNowMethodId);
                     $company = \App\Modules\Platform\Models\Company::query()->findOrFail((int) $approved->store->company_id);
-                    app(\App\Modules\Purchasing\Actions\RecordSupplierPaymentWithExcessAction::class)->execute(
-                        Auth::user(), $approved->supplier, $company, $method, bcadd($this->payNowAmount, '0', 2), [(int) $approved->id => bcadd($this->payNowAmount, '0', 2)],
-                        'PURCHASE-INVOICE-PAY-NOW:'.$approved->id, now()->toDateString(), strtoupper((string) ($approved->currency_code ?: 'EGP')),
-                        $this->payNowCashAccountId !== '' ? (int) $this->payNowCashAccountId : null, $approved->invoice_number,
+                    app(\App\Modules\Purchasing\Actions\RecordSupplierPaymentAction::class)->execute(
+                        Auth::user(),
+                        $approved->supplier,
+                        $method,
+                        bcadd($this->payNowAmount, '0', 2),
+                        [],
+                        'PURCHASE-INVOICE-PAY-NOW:'.$approved->id,
+                        now()->toDateString(),
+                        strtoupper((string) ($approved->currency_code ?: 'EGP')),
+                        $this->payNowCashAccountId !== '' ? (int) $this->payNowCashAccountId : null,
+                        $approved->invoice_number,
+                        company: $company,
                     );
                 }
             });
@@ -864,7 +872,6 @@ new #[Title('Purchase Invoices')] class extends Component
         $invoices = PurchaseInvoice::query()
             ->whereIn('store_id', $visibleStoreIds)
             ->with(['supplier', 'store', 'lines.distributions', 'distributions.destination'])
-            ->tap(fn ($query) => \App\Modules\Purchasing\Support\SupplierBalance::withInvoiceSums($query))
             ->when($this->search !== '', fn ($query) => $query->where(function ($query): void {
                 $query->where('supplier_reference', 'like', '%'.$this->search.'%')
                     ->orWhere('invoice_number', 'like', '%'.$this->search.'%');
@@ -1056,7 +1063,7 @@ new #[Title('Purchase Invoices')] class extends Component
     @endif
     <flux:card id="purchase-invoices-filters" class="scroll-mt-24">
         <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-            <div class="min-w-64 flex-1">
+            <div class="min-w-0">
                 <flux:label>{{ __('Search') }}</flux:label>
                 <flux:input wire:model.live.debounce.300ms="search" placeholder="{{ __('Invoice number or supplier reference') }}" />
             </div>
@@ -1126,13 +1133,8 @@ new #[Title('Purchase Invoices')] class extends Component
                                 @endcan
                             @elseif ($invoice->status === 'approved')
                                 @can('purchase_invoices.approve')
-                                    {{-- Pay shortcut: opens the supplier payment form with this invoice and its outstanding amount filled in. --}}
-                                    @php($invoiceDue = app(\App\Modules\Purchasing\Support\SupplierBalance::class)->outstandingForInvoice($invoice))
-                                    @if (bccomp($invoiceDue, '0', 2) > 0)
-                                        <flux:button size="sm" variant="primary" icon="banknotes" :href="route('feed-store.operations', ['operation' => 'supplier_payment', 'supplier_id' => $invoice->supplier_id, 'company_id' => $invoice->store?->company_id, 'currency_code' => $invoice->currency_code ?: 'EGP', 'pay_invoice_id' => $invoice->id, 'amount' => bcadd($invoiceDue, '0', 2)]).'#supplier-payment'" :title="__('Pay this invoice')">{{ __('Pay') }} <span dir="ltr" class="tabular-nums">{{ number_format((float) $invoiceDue, 2) }}</span></flux:button>
-                                    @else
-                                        <span class="rounded bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">{{ __('Paid') }}</span>
-                                    @endif
+                                    {{-- Direct supplier payment shortcut: settles against the supplier running account (no allocation). --}}
+                                    <flux:button size="sm" variant="primary" icon="banknotes" :href="route('feed-store.operations', ['operation' => 'supplier_payment', 'supplier_id' => $invoice->supplier_id, 'company_id' => $invoice->store?->company_id, 'currency_code' => $invoice->currency_code ?: 'EGP', 'amount' => bcadd((string) $invoice->total_amount, '0', 2)]).'#supplier-payment'" :title="__('Pay supplier')">{{ __('Pay supplier') }}</flux:button>
                                 @endcan
                             @endif
                             <flux:dropdown position="bottom" align="end">
@@ -1279,7 +1281,7 @@ new #[Title('Purchase Invoices')] class extends Component
                 @can('purchase_invoices.approve')
                     {{-- Owner-approved: optional supplier payment recorded in the same step as posting. --}}
                     <section class="space-y-3 rounded-lg border border-sky-200 bg-sky-50/60 p-3 dark:border-sky-900 dark:bg-sky-950/30" data-pay-now x-data="{ cashMethods: @js($payNowMethods->filter->isCash()->pluck('id')->map(fn ($id) => (string) $id)->values()) }">
-                        <div><flux:heading size="sm">{{ __('Pay the supplier now (optional)') }}</flux:heading><flux:text class="text-xs">{{ __('Leave empty to keep the whole invoice as supplier debt. Any amount above this invoice pays older invoices first, then old supplier debt, then stays as an advance.') }}</flux:text></div>
+                        <div><flux:heading size="sm">{{ __('Pay the supplier now (optional)') }}</flux:heading><flux:text class="text-xs">{{ __('Leave empty to add the whole invoice to the supplier account, or enter the amount paid now to deduct it directly from the supplier running balance.') }}</flux:text></div>
                         <div class="grid gap-3 sm:grid-cols-3">
                             <flux:input wire:model.live.debounce.300ms="payNowAmount" type="number" min="0.01" step="0.01" :label="__('Paid now')" :placeholder="__('e.g. :amount', ['amount' => number_format((float) $invoicePreview['total'], 2, '.', '')])" />
                             <flux:select wire:model.live="payNowMethodId" :label="__('Payment method')"><flux:select.option value="">{{ __('Select payment method') }}</flux:select.option>@foreach($payNowMethods as $payMethod)<flux:select.option :value="$payMethod->id">{{ str_starts_with(app()->getLocale(), 'ar') ? $payMethod->name_ar : $payMethod->name_en }}</flux:select.option>@endforeach</flux:select>
@@ -1347,7 +1349,7 @@ new #[Title('Purchase Invoices')] class extends Component
                 <flux:error name="approval" />
                 {{-- Owner-approved: optional supplier payment recorded in the same step as the approval. --}}
                 <section class="space-y-3 rounded-lg border border-sky-200 bg-sky-50/60 p-3 dark:border-sky-900 dark:bg-sky-950/30" data-pay-now x-data="{ cashMethods: @js($payNowMethods->filter->isCash()->pluck('id')->map(fn ($id) => (string) $id)->values()) }">
-                    <div><flux:heading size="sm">{{ __('Pay the supplier now (optional)') }}</flux:heading><flux:text class="text-xs">{{ __('Leave empty to keep the whole invoice as supplier debt. Any amount above this invoice pays older invoices first, then old supplier debt, then stays as an advance.') }}</flux:text></div>
+                    <div><flux:heading size="sm">{{ __('Pay the supplier now (optional)') }}</flux:heading><flux:text class="text-xs">{{ __('Leave empty to add the whole invoice to the supplier account, or enter the amount paid now to deduct it directly from the supplier running balance.') }}</flux:text></div>
                     <div class="grid gap-3 sm:grid-cols-3">
                         <flux:input wire:model.live.debounce.300ms="payNowAmount" type="number" min="0.01" step="0.01" :label="__('Paid now')" :placeholder="__('e.g. :amount', ['amount' => number_format((float) $receivingInvoice->total_amount, 2, '.', '')])" />
                         <flux:select wire:model.live="payNowMethodId" :label="__('Payment method')"><flux:select.option value="">{{ __('Select payment method') }}</flux:select.option>@foreach($payNowMethods as $payMethod)<flux:select.option :value="$payMethod->id">{{ str_starts_with(app()->getLocale(), 'ar') ? $payMethod->name_ar : $payMethod->name_en }}</flux:select.option>@endforeach</flux:select>

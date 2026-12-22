@@ -13,13 +13,10 @@
         </flux:callout>
     @endif
     @if($errors->any())<flux:callout variant="danger" icon="exclamation-triangle">{{ $errors->first() }}</flux:callout>@endif
-    @if($proposalError)<flux:callout variant="danger" icon="exclamation-triangle">{{ $proposalError }}</flux:callout>@endif
 
     @php
         $isArabic = str_starts_with(app()->getLocale(), 'ar');
         $localizedName = fn ($record) => $record ? ($isArabic ? ($record->name_ar ?: $record->name_en) : ($record->name_en ?: $record->name_ar)) : '—';
-        $customerValues = old('form_context') === 'customer' ? old('allocations', []) : $customerAllocations;
-        $supplierValues = old('form_context') === 'supplier' ? old('allocations', []) : $supplierAllocations;
         $cashMethodIds = $methods->filter->isCash()->pluck('id')->map(fn ($id) => (string) $id)->values();
         $defaultCashMethodId = (string) ($methods->first(fn ($m) => $m->isCash())?->id ?? '');
     @endphp
@@ -44,7 +41,7 @@
             <div class="border-b border-emerald-200/70 bg-emerald-50/70 p-5 dark:border-emerald-900/60 dark:bg-emerald-950/20">
                 <div class="flex items-start gap-3">
                     <span class="flex size-10 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-sm"><flux:icon name="banknotes" class="size-5" /></span>
-                    <div><flux:heading size="lg">{{ __('Customer receipt') }}</flux:heading><flux:text>{{ __('Apply one receipt to several approved invoices, or leave it as customer credit.') }}</flux:text></div>
+                    <div><flux:heading size="lg">{{ __('Customer receipt') }}</flux:heading><flux:text>{{ $isArabic ? 'سجّل تحصيل العميل مباشرةً في حسابه الجاري، ليُخصم فورًا من صافي رصيده.' : 'Record a customer receipt directly on the customer running account.' }}</flux:text></div>
                 </div>
             </div>
                 <form method="GET" action="{{ route('feed-store.operations') }}#customer-receipt" class="m-5 rounded-xl border border-border bg-surface-muted/30 p-4">
@@ -58,13 +55,25 @@
                 $custFormMethod = old('form_context') === 'customer' ? (string) old('payment_method_id', $defaultCashMethodId) : (string) request('payment_method_id', $defaultCashMethodId);
                 $custFormCashAcc = old('form_context') === 'customer' ? (string) old('cash_account_id', '') : (string) request('cash_account_id', '');
             @endphp
-            <form method="POST" action="{{ route('feed-store.customer-receipts.store') }}" class="grid gap-4 p-5 sm:grid-cols-2" x-data="{ customerId: @js((string) old('customer_id', request('customer_id', ''))), storeId: @js((string) old('collection_store_id', request('collection_store_id', $defaultStore?->id))), amount: @js((string) old('amount', request('amount', ''))), methodId: @js($custFormMethod), cashAccountId: @js($custFormCashAcc), cashMethods: @js($cashMethodIds), allocations: @js(collect($customerValues)->map(fn($value) => (string) $value)->all()), isCash() { return this.cashMethods.includes(String(this.methodId)); }, total() { return Object.values(this.allocations).reduce((sum, value) => sum + (Number(value) || 0), 0) } }" x-effect="if (methodId && !isCash()) { cashAccountId = ''; }">@csrf
+            <form method="POST" action="{{ route('feed-store.customer-receipts.store') }}" class="grid gap-4 p-5 sm:grid-cols-2" x-data="{ methodId: @js($custFormMethod), cashAccountId: @js($custFormCashAcc), cashMethods: @js($cashMethodIds), isCash() { return this.cashMethods.includes(String(this.methodId)); } }" x-effect="if (methodId && !isCash()) { cashAccountId = ''; }">@csrf
                 <input type="hidden" name="form_context" value="customer">
                 <input type="hidden" name="idempotency_key" value="{{ (string) Illuminate\Support\Str::uuid() }}">
-                <flux:select name="customer_id" x-model="customerId" :label="__('Customer')" required><option value="">{{ __('Select customer') }}</option>@foreach($customers as $customer)<option value="{{ $customer->id }}" @selected((string) old('customer_id', request('customer_id')) === (string) $customer->id)>{{ $localizedName($customer) }} · {{ $customer->phone_display }} · {{ __(['cash' => 'Cash customer', 'credit' => 'Credit customer', 'both' => 'Cash and credit customer'][$customer->customer_type] ?? 'Not specified') }}</option>@endforeach</flux:select>
-                @if($stores->count() === 1)<input type="hidden" name="collection_store_id" x-model="storeId" value="{{ $stores->first()->id }}">@else<flux:select name="collection_store_id" x-model="storeId" :label="__('Collection store')" required><option value="">{{ __('Select store') }}</option>@foreach($stores as $store)<option value="{{ $store->id }}" @selected((string) old('collection_store_id', request('collection_store_id', $defaultStore?->id ?: $selectedCustomer?->created_store_id)) === (string) $store->id)>{{ $localizedName($store) }}{{ $defaultStore?->is($store) ? ' · '.__('Primary') : '' }}</option>@endforeach</flux:select>@endif
+                <flux:select name="customer_id" :label="__('Customer')" required><option value="">{{ __('Select customer') }}</option>@foreach($customers as $customer)<option value="{{ $customer->id }}" @selected((string) old('customer_id', request('customer_id')) === (string) $customer->id)>{{ $localizedName($customer) }} · {{ $customer->phone_display }} · {{ __(['cash' => 'Cash customer', 'credit' => 'Credit customer', 'both' => 'Cash and credit customer'][$customer->customer_type] ?? 'Not specified') }}</option>@endforeach</flux:select>
+                @if($stores->count() === 1)<input type="hidden" name="collection_store_id" value="{{ $stores->first()->id }}">@else<flux:select name="collection_store_id" :label="__('Collection store')" required><option value="">{{ __('Select store') }}</option>@foreach($stores as $store)<option value="{{ $store->id }}" @selected((string) old('collection_store_id', request('collection_store_id', $defaultStore?->id ?: $selectedCustomer?->created_store_id)) === (string) $store->id)>{{ $localizedName($store) }}{{ $defaultStore?->is($store) ? ' · '.__('Primary') : '' }}</option>@endforeach</flux:select>@endif
                 <input type="hidden" name="currency_code" value="{{ old('currency_code', request('currency_code', $selectedStore?->company?->currency_code ?: 'EGP')) }}">
-                <flux:input name="amount" x-model="amount" type="number" min="0.01" step="0.01" :label="__('Amount')" required />
+                @if($selectedCustomer && $selectedCustomerBalance !== null)
+                    <div class="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 text-sm dark:border-emerald-900/60 dark:bg-emerald-950/25">
+                        <div>
+                            <span class="block text-xs text-text-muted">{{ __('Customer net balance') }} ({{ $localizedName($selectedCustomer) }})</span>
+                            <strong dir="ltr" class="tabular-nums text-base {{ bccomp($selectedCustomerBalance, '0', 4) > 0 ? 'text-rose-700 dark:text-rose-300' : (bccomp($selectedCustomerBalance, '0', 4) < 0 ? 'text-emerald-700 dark:text-emerald-300' : 'text-text-primary') }}">{{ number_format((float) $selectedCustomerBalance, 2) }} {{ $customerCurrency }}</strong>
+                            <span class="ms-2 text-xs text-text-muted">{{ bccomp($selectedCustomerBalance, '0', 4) > 0 ? __('Positive means the customer owes us.') : (bccomp($selectedCustomerBalance, '0', 4) < 0 ? __('Customer credit balance') : __('Account settled')) }}</span>
+                        </div>
+                        @if(Route::has('reports.debts') && auth()->user()?->can('dashboard_reports.view'))
+                            <flux:button size="xs" variant="subtle" icon="document-text" :href="route('reports.debts', ['tab' => 'customers', 'detail' => $selectedCustomer->id, 'filter' => 'all', 'period' => 'all'])">{{ __('Customer account statement') }}</flux:button>
+                        @endif
+                    </div>
+                @endif
+                <flux:input name="amount" type="number" min="0.01" step="0.01" :value="old('amount', request('amount', ''))" :label="__('Amount')" required />
                 <flux:input name="date" type="date" :value="old('date', request('date', now()->toDateString()))" :label="__('Date')" required />
                 <flux:select name="payment_method_id" x-model="methodId" :label="__('Payment method')" required><option value="">{{ __('Select payment method') }}</option>@foreach($methods as $method)<option value="{{ $method->id }}" @selected($custFormMethod === (string) $method->id)>{{ $localizedName($method) }}</option>@endforeach</flux:select>
                 <div class="grid gap-2" x-show="!methodId || isCash()" x-cloak>
@@ -91,21 +100,6 @@
                         </details>
                     @endif
                 </div>
-                <div class="sm:col-span-2 rounded-lg border border-zinc-200 dark:border-zinc-700">
-                    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 px-3 py-2 dark:border-zinc-700">
-                        <span class="text-sm font-medium">{{ __('Approved invoices to allocate (optional)') }}</span>
-                        <flux:button type="submit" size="xs" variant="subtle" name="suggest_customer" value="1" formmethod="GET" formaction="{{ route('feed-store.operations') }}" formnovalidate x-bind:disabled="!customerId || !storeId || !(Number(amount) > 0)">{{ __('Suggest oldest first') }}</flux:button>
-                    </div>
-                    @forelse($sales as $sale)
-                        <label class="flex items-center gap-3 border-b border-zinc-100 px-3 py-2 text-sm last:border-0 dark:border-zinc-800">
-                            <input type="number" name="allocations[{{ $sale->id }}]" x-model="allocations[@js((string) $sale->id)]" min="0" max="{{ $sale->current_outstanding }}" step="0.0001" class="order-2 w-32 rounded-md border-zinc-300 text-sm" placeholder="0.0000">
-                            <span class="flex-1">{{ $sale->document_number }} · {{ $sale->approved_at?->format('Y-m-d') }} · {{ $sale->current_outstanding }} {{ $sale->currency_code }}</span>
-                        </label>
-                    @empty
-                        <p class="p-3 text-sm text-zinc-500">{{ $selectedCustomer ? __('No approved outstanding customer invoices.') : __('Select a customer to load outstanding invoices.') }}</p>
-                    @endforelse
-                </div>
-                <div class="sm:col-span-2 grid gap-2 rounded-lg bg-zinc-50 p-3 text-sm dark:bg-zinc-900 sm:grid-cols-2"><span>{{ __('Allocation total') }}: <strong dir="ltr" class="inline-block tabular-nums" x-text="total().toFixed(4)"></strong></span><span>{{ __('Unapplied customer credit') }}: <strong dir="ltr" class="inline-block tabular-nums" x-text="Math.max((Number(amount) || 0) - total(), 0).toFixed(4)"></strong></span></div>
                 <details class="sm:col-span-2 rounded-lg border border-border bg-surface-muted/30 px-3 py-2">
                     <summary class="cursor-pointer text-sm font-medium">{{ __('Additional details') }}</summary>
                     <div class="grid gap-4 pb-2 pt-4 sm:grid-cols-2">
@@ -114,7 +108,10 @@
                         <flux:input name="notes" :value="old('notes', request('notes'))" :label="__('Notes')" />
                     </div>
                 </details>
-                <div class="sm:col-span-2 text-end"><flux:button type="submit" variant="primary">{{ __('Record receipt') }}</flux:button></div>
+                <div class="sm:col-span-2 flex flex-wrap justify-end gap-2">
+                    <flux:button type="submit" variant="subtle" formmethod="GET" formaction="{{ route('feed-store.operations') }}#customer-receipt" formnovalidate icon="calculator">{{ __('Show balance') }}</flux:button>
+                    <flux:button type="submit" variant="primary">{{ __('Record receipt') }}</flux:button>
+                </div>
             </form>
         </flux:card>
         @endcan
@@ -124,14 +121,14 @@
             <div class="border-b border-sky-200/70 bg-sky-50/70 p-5 dark:border-sky-900/60 dark:bg-sky-950/20">
                 <div class="flex items-start gap-3">
                     <span class="flex size-10 shrink-0 items-center justify-center rounded-xl bg-sky-600 text-white shadow-sm"><flux:icon name="truck" class="size-5" /></span>
-                    <div><flux:heading size="lg">{{ __('Supplier payment') }}</flux:heading><flux:text>{{ __('Allocate one payment across approved purchase invoices. Supplier advances are not supported.') }}</flux:text></div>
+                    <div><flux:heading size="lg">{{ __('Supplier payment') }}</flux:heading><flux:text>{{ $isArabic ? 'سجّل سداد المورد مباشرةً على حسابه الجاري (يغطي فواتير الشراء والمديونيات السابقة وأي دفعة مقدمة).' : 'Record a supplier payment directly on the supplier running account.' }}</flux:text></div>
                 </div>
             </div>
             @php
                 $supFormMethod = old('form_context') === 'supplier' ? (string) old('payment_method_id', $defaultCashMethodId) : (string) request('payment_method_id', $defaultCashMethodId);
                 $supFormCashAcc = old('form_context') === 'supplier' ? (string) old('cash_account_id', '') : (string) request('cash_account_id', '');
             @endphp
-            <form method="POST" action="{{ route('feed-store.supplier-payments.store') }}" class="grid gap-4 p-5 sm:grid-cols-2" x-data="{ amount: @js((string) old('amount', request('amount', ''))), methodId: @js($supFormMethod), cashAccountId: @js($supFormCashAcc), cashMethods: @js($cashMethodIds), allocations: @js(collect($supplierValues)->map(fn($value) => (string) $value)->all()), isCash() { return this.cashMethods.includes(String(this.methodId)); }, total() { return Object.values(this.allocations).reduce((sum, value) => sum + (Number(value) || 0), 0) } }" x-effect="if (methodId && !isCash()) { cashAccountId = ''; }">@csrf
+            <form method="POST" action="{{ route('feed-store.supplier-payments.store') }}" class="grid gap-4 p-5 sm:grid-cols-2" x-data="{ methodId: @js($supFormMethod), cashAccountId: @js($supFormCashAcc), cashMethods: @js($cashMethodIds), isCash() { return this.cashMethods.includes(String(this.methodId)); } }" x-effect="if (methodId && !isCash()) { cashAccountId = ''; }">@csrf
                 <input type="hidden" name="form_context" value="supplier">
                 <input type="hidden" name="idempotency_key" value="{{ (string) Illuminate\Support\Str::uuid() }}">
                 <flux:select name="supplier_id" :label="__('Supplier')" required><option value="">{{ __('Select supplier') }}</option>@foreach($suppliers as $supplier)<option value="{{ $supplier->id }}" @selected((string) old('supplier_id', request('supplier_id')) === (string) $supplier->id)>{{ $localizedName($supplier) }}</option>@endforeach</flux:select>
@@ -147,7 +144,19 @@
                     </label>
                 @endif
                 <input type="hidden" name="currency_code" value="{{ old('currency_code', request('currency_code', $selectedCompany?->currency_code ?: 'EGP')) }}">
-                <flux:input name="amount" x-model="amount" type="number" min="0.01" step="0.01" :label="__('Amount')" required />
+                @if($selectedSupplier && $selectedSupplierBalance !== null)
+                    <div class="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-200 bg-sky-50/70 p-3 text-sm dark:border-sky-900/60 dark:bg-sky-950/25">
+                        <div>
+                            <span class="block text-xs text-text-muted">{{ __('Current payable') }} ({{ $localizedName($selectedSupplier) }})</span>
+                            <strong dir="ltr" class="tabular-nums text-base {{ bccomp($selectedSupplierBalance, '0', 4) > 0 ? 'text-orange-700 dark:text-orange-300' : (bccomp($selectedSupplierBalance, '0', 4) < 0 ? 'text-emerald-700 dark:text-emerald-300' : 'text-text-primary') }}">{{ number_format((float) $selectedSupplierBalance, 2) }} {{ $supplierCurrency }}</strong>
+                            <span class="ms-2 text-xs text-text-muted">{{ bccomp($selectedSupplierBalance, '0', 4) > 0 ? __('Positive means we owe the supplier.') : (bccomp($selectedSupplierBalance, '0', 4) < 0 ? __('Advance credit with the supplier') : __('Account settled')) }}</span>
+                        </div>
+                        @if(Route::has('reports.debts') && auth()->user()?->can('dashboard_reports.view'))
+                            <flux:button size="xs" variant="subtle" icon="document-text" :href="route('reports.debts', ['tab' => 'suppliers', 'detail' => $selectedSupplier->id, 'filter' => 'all', 'period' => 'all'])">{{ __('Supplier account statement') }}</flux:button>
+                        @endif
+                    </div>
+                @endif
+                <flux:input name="amount" type="number" min="0.01" step="0.01" :value="old('amount', request('amount', ''))" :label="__('Amount')" required />
                 <flux:input name="date" type="date" :value="old('date', request('date', now()->toDateString()))" :label="__('Date')" required />
                 <flux:select name="payment_method_id" x-model="methodId" :label="__('Payment method')" required><option value="">{{ __('Select payment method') }}</option>@foreach($methods as $method)<option value="{{ $method->id }}" @selected($supFormMethod === (string) $method->id)>{{ $localizedName($method) }}</option>@endforeach</flux:select>
                 <div class="grid gap-2" x-show="!methodId || isCash()" x-cloak>
@@ -174,15 +183,6 @@
                         </details>
                     @endif
                 </div>
-                <div class="sm:col-span-2 rounded-lg border border-zinc-200 dark:border-zinc-700">
-                    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 px-3 py-2 dark:border-zinc-700"><span class="text-sm font-medium">{{ __('Approved purchase invoices') }}</span><flux:button type="submit" size="xs" variant="subtle" name="suggest_supplier" value="1" formmethod="GET" formaction="{{ route('feed-store.operations') }}" formnovalidate>{{ __('Suggest oldest first') }}</flux:button></div>
-                    @forelse($invoices as $invoice)
-                        <label class="flex items-center gap-3 border-b border-zinc-100 px-3 py-2 text-sm last:border-0 dark:border-zinc-800"><input type="number" name="allocations[{{ $invoice->id }}]" x-model="allocations[@js((string) $invoice->id)]" min="0" max="{{ $invoice->current_outstanding }}" step="0.0001" class="order-2 w-32 rounded-md border-zinc-300 text-sm" placeholder="0.0000"><span class="flex-1">{{ $invoice->invoice_number }} · {{ $invoice->due_date?->format('Y-m-d') ?: $invoice->invoice_date?->format('Y-m-d') }} · {{ $invoice->current_outstanding }} {{ $invoice->currency_code }}</span></label>
-                    @empty
-                        <p class="p-3 text-sm text-zinc-500">{{ $selectedSupplier ? __('No approved outstanding supplier invoices.') : __('Select a supplier to load outstanding invoices.') }}</p>
-                    @endforelse
-                </div>
-                <div class="sm:col-span-2 rounded-lg bg-zinc-50 p-3 text-sm dark:bg-zinc-900">{{ __('Allocated to the selected invoices') }}: <strong dir="ltr" class="inline-block tabular-nums" x-text="total().toFixed(2)"></strong> / <strong dir="ltr" class="inline-block tabular-nums" x-text="(Number(amount) || 0).toFixed(2)"></strong><p x-show="(Number(amount) || 0) > total() + 0.00001" x-cloak class="mt-1 font-semibold text-sky-800 dark:text-sky-200">{{ __('Extra') }} <span dir="ltr" class="tabular-nums" x-text="((Number(amount) || 0) - total()).toFixed(2)"></span>: {{ __('pays the oldest open invoices first, then old supplier debt; anything left stays as an advance with the supplier.') }}</p></div>
                 <details class="sm:col-span-2 rounded-lg border border-border bg-surface-muted/30 px-3 py-2">
                     <summary class="cursor-pointer text-sm font-medium">{{ __('Additional details') }}</summary>
                     <div class="grid gap-4 pb-2 pt-4 sm:grid-cols-2">
@@ -191,7 +191,10 @@
                         <flux:input name="notes" :value="old('notes', request('notes'))" :label="__('Notes')" />
                     </div>
                 </details>
-                <div class="sm:col-span-2 text-end"><flux:button type="submit" variant="primary">{{ __('Record payment') }}</flux:button></div>
+                <div class="sm:col-span-2 flex flex-wrap justify-end gap-2">
+                    <flux:button type="submit" variant="subtle" formmethod="GET" formaction="{{ route('feed-store.operations') }}#supplier-payment" formnovalidate icon="calculator">{{ __('Show balance') }}</flux:button>
+                    <flux:button type="submit" variant="primary">{{ __('Record payment') }}</flux:button>
+                </div>
             </form>
         </flux:card>
         @endcan
@@ -268,7 +271,6 @@
                 <flux:input name="date" type="date" :value="old('date', now()->toDateString())" max="{{ now()->toDateString() }}" :label="__('Date')" required />
                 <flux:input name="reference" :value="old('reference')" :label="__('Reference')" />
                 <div class="sm:col-span-2"><flux:textarea name="reason" rows="2" :label="__('Reason')" :placeholder="__('Example: opening balance before using the system')" required>{{ old('reason') }}</flux:textarea></div>
-                <p class="sm:col-span-2 rounded-lg bg-amber-50 p-3 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">{{ __('Supplier payment currently settles purchase invoices only. A manual supplier debt is reduced here with a reason, not from Supplier payment.') }}</p>
                 <div class="sm:col-span-2 flex flex-wrap justify-end gap-2">
                     <flux:button type="submit" variant="subtle" formmethod="GET" formaction="{{ route('feed-store.operations') }}#supplier-debt" formnovalidate icon="calculator">{{ __('Show balance') }}</flux:button>
                     <flux:button type="submit" variant="primary">{{ __('Record debt') }}</flux:button>

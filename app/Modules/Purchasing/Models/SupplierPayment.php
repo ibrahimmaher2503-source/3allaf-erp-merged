@@ -7,6 +7,7 @@ namespace App\Modules\Purchasing\Models;
 use App\Models\User;
 use App\Modules\CashControl\Models\CashAccount;
 use App\Modules\Catalog\Models\Supplier;
+use App\Modules\Platform\Models\Company;
 use App\Modules\Platform\Models\PaymentMethod;
 use App\Modules\Retail\Models\PosShift;
 use Illuminate\Database\Eloquent\Model;
@@ -16,12 +17,13 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 final class SupplierPayment extends Model
 {
     protected $fillable = [
-        'supplier_id', 'payment_method_id', 'cash_account_id', 'shift_id', 'payment_date', 'currency_code',
+        'supplier_id', 'company_id', 'payment_method_id', 'cash_account_id', 'shift_id', 'payment_date', 'currency_code',
         'amount', 'reference', 'evidence_reference', 'notes', 'status', 'idempotency_key',
         'payload_hash', 'created_by', 'approved_by', 'approved_at',
     ];
 
     protected $casts = [
+        'company_id' => 'integer',
         'cash_account_id' => 'integer',
         'shift_id' => 'integer',
         'payment_date' => 'date',
@@ -30,6 +32,8 @@ final class SupplierPayment extends Model
     ];
 
     public function supplier(): BelongsTo { return $this->belongsTo(Supplier::class); }
+
+    public function company(): BelongsTo { return $this->belongsTo(Company::class); }
 
     public function paymentMethod(): BelongsTo { return $this->belongsTo(PaymentMethod::class); }
 

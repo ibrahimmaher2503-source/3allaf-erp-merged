@@ -13,7 +13,7 @@ use App\Modules\Platform\Models\Store;
 use App\Modules\Purchasing\Models\PurchaseInvoice;
 use App\Modules\Purchasing\Models\PurchaseReturn;
 use App\Modules\Purchasing\Models\SupplierAccountAdjustment;
-use App\Modules\Purchasing\Models\SupplierPaymentAllocation;
+use App\Modules\Purchasing\Models\SupplierPayment;
 use App\Modules\Retail\Models\RetailReturn;
 use App\Modules\Retail\Models\Sale;
 use App\Modules\Retail\Models\SalePayment;
@@ -255,13 +255,12 @@ final class DebtsReport
         );
 
         $paymentsAgg = $this->groupedPeriodTotals(
-            SupplierPaymentAllocation::query()
-                ->join('supplier_payments', 'supplier_payments.id', '=', 'supplier_payment_allocations.supplier_payment_id')
-                ->whereIn('supplier_payments.supplier_id', $supplierIds)
-                ->where('supplier_payments.currency_code', $currencyCode)
-                ->where('supplier_payments.status', 'approved'),
+            SupplierPayment::query()
+                ->whereIn('supplier_id', $supplierIds)
+                ->where('currency_code', $currencyCode)
+                ->where('status', 'approved'),
             'supplier_payments.supplier_id',
-            'supplier_payment_allocations.amount',
+            'supplier_payments.amount',
             $paymentDateExpr,
             $fromDate,
             $toDate
@@ -598,9 +597,9 @@ final class DebtsReport
                 $toDate
             );
             $paymentsAgg = $this->groupedPeriodTotals(
-                SupplierPaymentAllocation::query()->join('supplier_payments', 'supplier_payments.id', '=', 'supplier_payment_allocations.supplier_payment_id')->where('supplier_payments.supplier_id', $supplier->id)->where('supplier_payments.currency_code', $currencyCode)->where('supplier_payments.status', 'approved'),
+                SupplierPayment::query()->where('supplier_id', $supplier->id)->where('currency_code', $currencyCode)->where('status', 'approved'),
                 'supplier_payments.supplier_id',
-                'supplier_payment_allocations.amount',
+                'supplier_payments.amount',
                 $paymentDateExpr,
                 $fromDate,
                 $toDate
@@ -666,18 +665,16 @@ final class DebtsReport
             ];
         }
 
-        $paymentsQuery = SupplierPaymentAllocation::query()
-            ->join('supplier_payments', 'supplier_payments.id', '=', 'supplier_payment_allocations.supplier_payment_id')
-            ->where('supplier_payments.supplier_id', $supplier->id)
-            ->where('supplier_payments.currency_code', $currencyCode)
-            ->where('supplier_payments.status', 'approved');
+        $paymentsQuery = SupplierPayment::query()
+            ->where('supplier_id', $supplier->id)
+            ->where('currency_code', $currencyCode)
+            ->where('status', 'approved');
         $this->applyDateWindow($paymentsQuery, $paymentDateExpr, $fromDate, $toDate);
         $paymentRows = $paymentsQuery
-            ->selectRaw("supplier_payments.id, supplier_payments.reference, supplier_payments.notes, {$paymentDateExpr} AS doc_date, COALESCE(supplier_payments.approved_at, supplier_payments.created_at) AS sort_ts, SUM(supplier_payment_allocations.amount) AS allocated_total")
-            ->groupBy('supplier_payments.id', 'supplier_payments.reference', 'supplier_payments.notes', 'supplier_payments.payment_date', 'supplier_payments.approved_at', 'supplier_payments.created_at')
+            ->selectRaw("supplier_payments.id, supplier_payments.reference, supplier_payments.notes, supplier_payments.amount, {$paymentDateExpr} AS doc_date, COALESCE(supplier_payments.approved_at, supplier_payments.created_at) AS sort_ts")
             ->get();
         foreach ($paymentRows as $payment) {
-            if (bccomp((string) $payment->allocated_total, '0', 4) === 0) {
+            if (bccomp((string) $payment->amount, '0', 4) === 0) {
                 continue;
             }
             $entries[] = [
@@ -688,7 +685,7 @@ final class DebtsReport
                 'reference' => (string) ($payment->reference ?: '#'.$payment->id),
                 'notes' => (string) ($payment->notes ?? ''),
                 'debit' => '0.0000',
-                'credit' => bcadd((string) $payment->allocated_total, '0', 4),
+                'credit' => bcadd((string) $payment->amount, '0', 4),
             ];
         }
 

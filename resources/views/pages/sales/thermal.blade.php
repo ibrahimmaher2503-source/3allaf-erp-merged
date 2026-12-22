@@ -29,9 +29,6 @@
         <div class="rule"></div>
         @php($keptFromChange = app(\App\Modules\Customer\Actions\CollectPosChangeAsDebtPaymentAction::class)->keptFor($sale))
         @if (bccomp($keptFromChange, '0', 2) > 0)<div class="row bold"><span>{{ __('Paid toward old debt from the change') }}</span><span><x-money :amount="$keptFromChange" /> {{ $sale->currency_code }}</span></div><div class="row"><span>{{ __('Change handed back') }}</span><span><x-money :amount="bcsub((string) $sale->change_total, $keptFromChange, 2)" /></span></div>@endif
-        @if (bccomp($settlement['receipt_allocations'], '0', 2) > 0)
-            <div class="row"><span>{{ __('Later receipts applied to this invoice') }}</span><span><x-money :amount="$settlement['receipt_allocations']" /> {{ $sale->currency_code }}</span></div>
-        @endif
         @if (bccomp($settlement['return_credits'], '0', 2) > 0)
             <div class="row"><span>{{ __('Returns credited to this invoice') }}</span><span><x-money :amount="$settlement['return_credits']" /> {{ $sale->currency_code }}</span></div>
         @endif

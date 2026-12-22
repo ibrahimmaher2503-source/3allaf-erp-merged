@@ -64,10 +64,18 @@ final class SaveAndPostPurchaseInvoiceAction
                 $method = PaymentMethod::query()->where('status', 'active')->findOrFail($payNow['method_id']);
                 $company = Company::query()->findOrFail((int) $posted->store->company_id);
                 $amount = bcadd($payNow['amount'], '0', 2);
-                app(RecordSupplierPaymentWithExcessAction::class)->execute(
-                    $actor, $posted->supplier, $company, $method, $amount, [(int) $posted->id => $amount],
-                    'PURCHASE-INVOICE-PAY-NOW:'.$posted->id, now()->toDateString(), strtoupper((string) ($posted->currency_code ?: 'EGP')),
-                    $payNow['cash_account_id'], $posted->invoice_number,
+                app(RecordSupplierPaymentAction::class)->execute(
+                    $actor,
+                    $posted->supplier,
+                    $method,
+                    $amount,
+                    [],
+                    'PURCHASE-INVOICE-PAY-NOW:'.$posted->id,
+                    now()->toDateString(),
+                    strtoupper((string) ($posted->currency_code ?: 'EGP')),
+                    $payNow['cash_account_id'],
+                    $posted->invoice_number,
+                    company: $company,
                 );
             }
 

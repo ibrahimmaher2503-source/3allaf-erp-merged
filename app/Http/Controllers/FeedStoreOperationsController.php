@@ -26,8 +26,6 @@ use App\Modules\Platform\Models\PaymentMethod;
 use App\Modules\Platform\Models\Store;
 use App\Modules\Purchasing\Actions\PostSupplierAccountAdjustmentAction;
 use App\Modules\Purchasing\Actions\RecordSupplierPaymentAction;
-use App\Modules\Purchasing\Actions\RecordSupplierPaymentWithExcessAction;
-use App\Modules\Purchasing\Models\PurchaseInvoice;
 use App\Modules\Purchasing\Models\SupplierAccountAdjustment;
 use App\Modules\Purchasing\Models\SupplierPayment;
 use App\Modules\Purchasing\Support\SupplierBalance;
@@ -43,7 +41,7 @@ use Throwable;
 
 final class FeedStoreOperationsController extends Controller
 {
-    public function index(Request $request, RecordCustomerReceiptAction $customerReceipts, RecordSupplierPaymentAction $supplierPayments): View
+    public function index(Request $request): View
     {
         $actor = $this->actor($request);
         Gate::forUser($actor)->authorize('access-feed-store-operations');
@@ -69,40 +67,13 @@ final class FeedStoreOperationsController extends Controller
             : null;
         $selectedStore = $selectedCustomer === null ? null : $stores->firstWhere('id', $request->integer('collection_store_id') ?: $defaultStore?->id ?: $selectedCustomer->created_store_id);
         $customerCurrency = strtoupper((string) ($request->string('currency_code')->value() ?: $selectedStore?->company?->currency_code ?: 'EGP'));
-        $sales = $selectedCustomer && $selectedStore
-            ? app(CustomerBalance::class)->outstandingInvoices($selectedCustomer, $actor, $selectedStore->company, $customerCurrency)
-            : collect();
-        $customerAllocations = [];
 
-        $selectedSupplier = $canSupplierPayments && $request->integer('supplier_id') > 0
-            ? Supplier::query()->where('status', 'active')->find($request->integer('supplier_id'))
+        $requestedSupplierId = $request->hasSession() ? (int) $request->old('supplier_id', $request->input('supplier_id')) : $request->integer('supplier_id');
+        $selectedSupplier = $canSupplierPayments && $requestedSupplierId > 0
+            ? Supplier::query()->where('status', 'active')->find($requestedSupplierId)
             : null;
         $selectedCompany = $paymentCompanies->firstWhere('id', $request->integer('company_id')) ?? ($selectedSupplier ? $paymentCompanies->first() : null);
         $supplierCurrency = strtoupper((string) ($request->string('currency_code')->value() ?: $selectedCompany?->currency_code ?: 'EGP'));
-        $invoices = $selectedSupplier && $selectedCompany
-            ? app(SupplierBalance::class)->outstandingInvoices($selectedSupplier, $actor, $selectedCompany, $supplierCurrency)
-            : collect();
-        $supplierAllocations = [];
-        $proposalError = null;
-
-        try {
-            if ($request->boolean('suggest_customer') && $selectedCustomer && $selectedStore && $this->isPositiveMoney((string) $request->input('amount'))) {
-                $customerAllocations = $customerReceipts->proposeAllocations($actor, $selectedCustomer, $selectedStore, $customerCurrency, (string) $request->input('amount'));
-            }
-            if ($request->boolean('suggest_supplier') && $selectedSupplier && $selectedCompany && $this->isPositiveMoney((string) $request->input('amount'))) {
-                $supplierAllocations = $supplierPayments->proposeAllocations($actor, $selectedSupplier, $selectedCompany, $supplierCurrency, (string) $request->input('amount'));
-            }
-            // "Pay" shortcut from a purchase invoice or the supplier account: pre-select that invoice.
-            if ($request->integer('pay_invoice_id') > 0 && $selectedSupplier && $this->isPositiveMoney((string) $request->input('amount'))) {
-                $payInvoice = PurchaseInvoice::query()->whereIn('store_id', Store::query()->visibleTo($actor)->select('id'))
-                    ->where('supplier_id', $selectedSupplier->id)->where('status', 'approved')->find($request->integer('pay_invoice_id'));
-                if ($payInvoice !== null) {
-                    $supplierAllocations = [(int) $payInvoice->id => (string) $request->input('amount')];
-                }
-            }
-        } catch (Throwable $exception) {
-            $proposalError = UserSafeError::message($exception);
-        }
 
         $request->validate(['customer_search' => ['nullable', 'string', 'max:100']]);
         $customerSearch = trim((string) $request->input('customer_search', ''));
@@ -131,7 +102,7 @@ final class FeedStoreOperationsController extends Controller
         }
 
         $canCustomerDebts = $canCustomerReceipts && Gate::forUser($actor)->allows('customers.sensitive');
-        $selectedCustomerBalance = $canCustomerDebts && $selectedCustomer ? app(CustomerBalance::class)->for($selectedCustomer, $customerCurrency) : null;
+        $selectedCustomerBalance = $selectedCustomer ? app(CustomerBalance::class)->for($selectedCustomer, $customerCurrency) : null;
         $selectedSupplierBalance = $selectedSupplier ? app(SupplierBalance::class)->for($selectedSupplier, $supplierCurrency) : null;
 
         $drawerResolver = app(ActivePosDrawerResolver::class);
@@ -167,25 +138,20 @@ final class FeedStoreOperationsController extends Controller
             'customers' => $customers,
             'customerSearch' => $customerSearch,
             'stores' => $canCustomerReceipts ? $stores : collect(),
-            'sales' => $sales,
             'selectedCustomer' => $selectedCustomer,
             'selectedStore' => $selectedStore,
             'defaultStore' => $defaultStore,
             'selectedSupplier' => $selectedSupplier,
             'selectedCompany' => $selectedCompany,
             'suppliers' => $suppliers,
-            'invoices' => $invoices,
             'paymentCompanies' => $paymentCompanies,
-            'customerAllocations' => $customerAllocations,
-            'supplierAllocations' => $supplierAllocations,
-            'proposalError' => $proposalError,
             'methods' => PaymentMethod::query()->where('status', 'active')->orderBy('name_ar')->get(),
             'accounts' => CashAccount::query()->whereIn('company_id', $companyIds)->where('status', 'active')->orderBy('name_ar')->get(),
             'companies' => $companiesCollection,
             'categories' => $canCashControl ? ExpenseCategory::query()->whereIn('company_id', $companyIds)->where('active', true)->orderBy('name_ar')->get() : collect(),
             'products' => $canBatchMaintenance ? Product::query()->where('status', 'active')->where('track_batches', true)->orderBy('name_ar')->limit(100)->get() : collect(),
             'receipts' => $canCustomerReceipts ? CustomerReceipt::query()->with(['customer', 'shift.cashDrawer', 'cashAccount'])->whereIn('customer_id', $visibleCustomerIds)->latest()->limit(25)->get() : collect(),
-            'payments' => $canSupplierPayments ? SupplierPayment::query()->with(['supplier', 'shift.cashDrawer', 'cashAccount'])->whereHas('allocations.purchaseInvoice', fn ($query) => $query->whereIn('store_id', $storeIds))->latest()->limit(25)->get() : collect(),
+            'payments' => $canSupplierPayments ? SupplierPayment::query()->with(['supplier', 'shift.cashDrawer', 'cashAccount'])->where(fn ($query) => $query->whereIn('company_id', $companyIds)->orWhereHas('allocations.purchaseInvoice', fn ($sub) => $sub->whereIn('store_id', $storeIds)))->latest()->limit(25)->get() : collect(),
             'expenses' => $canCashControl ? Expense::query()->with(['category', 'shift.cashDrawer', 'cashAccount'])->whereIn('company_id', $companyIds)->latest('expense_date')->limit(25)->get() : collect(),
             'transactions' => $canCashControl ? CashTransaction::query()->with('cashAccount')->whereIn('cash_account_id', CashAccount::query()->whereIn('company_id', $companyIds)->select('id'))->latest('transaction_date')->limit(25)->get() : collect(),
             'batches' => $canBatchMaintenance ? InventoryBatch::query()->with('product')->whereHas('product', fn ($query) => $query->where('status', 'active')->where('track_batches', true))->latest()->limit(25)->get() : collect(),
@@ -199,8 +165,6 @@ final class FeedStoreOperationsController extends Controller
             'customer_id' => 'required|integer',
             'collection_store_id' => 'required|integer',
             'currency_code' => 'required|alpha:ascii|size:3',
-            'allocations' => 'nullable|array',
-            'allocations.*' => 'nullable|decimal:0,4|gt:0',
             'payment_method_id' => 'required|integer',
             'cash_account_id' => 'nullable|integer',
             'amount' => 'required|decimal:0,4|gt:0',
@@ -213,8 +177,7 @@ final class FeedStoreOperationsController extends Controller
         try {
             $customer = Customer::query()->visibleTo($actor)->findOrFail($data['customer_id']);
             $collectionStore = Store::query()->visibleTo($actor)->where('status', 'active')->findOrFail($data['collection_store_id']);
-            $allocations = collect($data['allocations'] ?? [])->filter(fn ($value): bool => filled($value) && bccomp((string) $value, '0', 4) > 0)->all();
-            $receipt = $action->execute($actor, $customer, PaymentMethod::query()->findOrFail($data['payment_method_id']), $data['amount'], $allocations, $data['idempotency_key'], $data['date'], $data['reference'] ?? null, $data['notes'] ?? null, $data['evidence_reference'] ?? null, filled($data['cash_account_id'] ?? null) ? (int) $data['cash_account_id'] : null, $collectionStore, strtoupper($data['currency_code']));
+            $receipt = $action->execute($actor, $customer, PaymentMethod::query()->findOrFail($data['payment_method_id']), $data['amount'], [], $data['idempotency_key'], $data['date'], $data['reference'] ?? null, $data['notes'] ?? null, $data['evidence_reference'] ?? null, filled($data['cash_account_id'] ?? null) ? (int) $data['cash_account_id'] : null, $collectionStore, strtoupper($data['currency_code']));
 
             $response = back()->with('success', __('Customer receipt recorded successfully.'));
             if ($receipt->shift_id !== null) {
@@ -227,54 +190,27 @@ final class FeedStoreOperationsController extends Controller
         }
     }
 
-    public function supplierPayment(Request $request, RecordSupplierPaymentAction $action, RecordSupplierPaymentWithExcessAction $excess): RedirectResponse
+    public function supplierPayment(Request $request, RecordSupplierPaymentAction $action): RedirectResponse
     {
         $actor = $this->actor($request);
         $data = $request->validate([
             'supplier_id' => 'required|integer',
             'company_id' => 'nullable|integer',
-            'allocations' => 'nullable|array',
-            'allocations.*' => 'nullable|decimal:0,4|gt:0',
-            'purchase_invoice_id' => 'nullable|required_without:allocations|integer',
             ...$this->paymentRules(),
         ]);
         try {
-            $visibleStores = Store::query()->visibleTo($actor)->select('id');
+            $visibleCompanyIds = Store::query()->visibleTo($actor)->whereNotNull('company_id')->pluck('company_id')->unique();
+            $company = filled($data['company_id'] ?? null)
+                ? Company::query()->whereIn('id', $visibleCompanyIds)->where('status', 'active')->findOrFail((int) $data['company_id'])
+                : ($visibleCompanyIds->count() === 1 ? Company::query()->where('status', 'active')->find($visibleCompanyIds->first()) : null);
+            if ($company === null) {
+                throw new \InvalidArgumentException(__('Select a company for the supplier payment.'));
+            }
             $supplier = Supplier::query()->findOrFail($data['supplier_id']);
-            $requested = collect($data['allocations'] ?? [])->filter(fn ($value): bool => filled($value) && bccomp((string) $value, '0', 4) > 0);
-            if ($requested->isEmpty() && filled($data['purchase_invoice_id'] ?? null)) {
-                $requested = collect([(int) $data['purchase_invoice_id'] => $data['amount']]);
-            }
-            $invoiceIds = $requested->keys()->map(fn ($id): int => (int) $id);
-            $invoices = PurchaseInvoice::query()->whereIn('store_id', $visibleStores)->whereIn('id', $invoiceIds)->get()->keyBy('id');
-            if ($invoices->count() !== $invoiceIds->count()) {
-                abort(404);
-            }
-            if (filled($data['company_id'] ?? null)) {
-                $companyId = (int) $data['company_id'];
-                abort_unless($invoices->every(fn (PurchaseInvoice $invoice): bool => (int) $invoice->store()->value('company_id') === $companyId), 404);
-            }
-            $allocations = $requested->map(fn ($value, $id): array => ['purchase_invoice_id' => (int) $id, 'amount' => (string) $value])->values()->all();
             $method = PaymentMethod::query()->findOrFail($data['payment_method_id']);
-            $currencyCode = strtoupper((string) ($data['currency_code'] ?? 'EGP'));
+            $currencyCode = strtoupper((string) ($data['currency_code'] ?? $company->currency_code ?? 'EGP'));
             $cashAccountId = filled($data['cash_account_id'] ?? null) ? (int) $data['cash_account_id'] : null;
-            $requestedTotal = $requested->reduce(fn (string $sum, $value): string => bcadd($sum, (string) $value, 4), '0.0000');
-            $singleInvoiceOverpaid = $invoices->count() === 1 && bccomp((string) $data['amount'], app(SupplierBalance::class)->outstandingForInvoice($invoices->first()), 4) > 0;
-            if (bccomp((string) $data['amount'], $requestedTotal, 4) > 0 || $singleInvoiceOverpaid) {
-                // Owner-approved: the excess settles other open invoices oldest first, then old manual debt, then stays as an advance.
-                $company = Company::query()->findOrFail((int) Store::query()->whereKey($invoices->first()?->store_id)->value('company_id'));
-                $result = $excess->execute($actor, $supplier, $company, $method, (string) $data['amount'], $requested->mapWithKeys(fn ($value, $id): array => [(int) $id => (string) $value])->all(), $data['idempotency_key'], $data['date'], $currencyCode, $cashAccountId, $data['reference'] ?? null, $data['evidence_reference'] ?? null, $data['notes'] ?? null);
-
-                $response = back()->with('success', bccomp($result['leftover'], '0', 4) > 0
-                    ? __('Supplier payment recorded. :amount went to old supplier debt or an advance with the supplier.', ['amount' => number_format((float) $result['leftover'], 2)])
-                    : __('Supplier payment recorded and spread over the oldest open invoices.'));
-                if ($result['payment']?->shift_id !== null) {
-                    $response->with('drawer_movement_shift_id', (int) $result['payment']->shift_id);
-                }
-
-                return $response;
-            }
-            $payment = $action->execute($actor, $supplier, $method, $data['amount'], $allocations, $data['idempotency_key'], $data['date'], currencyCode: $currencyCode, cashAccountId: $cashAccountId, reference: $data['reference'] ?? null, evidenceReference: $data['evidence_reference'] ?? null, notes: $data['notes'] ?? null);
+            $payment = $action->execute($actor, $supplier, $method, (string) $data['amount'], [], $data['idempotency_key'], $data['date'], currencyCode: $currencyCode, cashAccountId: $cashAccountId, reference: $data['reference'] ?? null, evidenceReference: $data['evidence_reference'] ?? null, notes: $data['notes'] ?? null, company: $company);
 
             $response = back()->with('success', __('Supplier payment recorded successfully.'));
             if ($payment->shift_id !== null) {
@@ -396,11 +332,5 @@ final class FeedStoreOperationsController extends Controller
     private function paymentRules(): array
     {
         return ['payment_method_id' => 'required|integer', 'cash_account_id' => 'nullable|integer', 'currency_code' => 'nullable|alpha:ascii|size:3', 'amount' => 'required|decimal:0,4|gt:0', 'date' => 'required|date', 'reference' => 'nullable|string|max:190', 'evidence_reference' => 'nullable|string|max:190', 'notes' => 'nullable|string|max:1000', 'idempotency_key' => 'required|uuid'];
-    }
-
-    private function isPositiveMoney(string $value): bool
-    {
-        return preg_match('/^(?:0|[1-9]\d*)(?:\.\d{1,4})?$/', trim($value)) === 1
-            && bccomp($value, '0', 4) > 0;
     }
 }

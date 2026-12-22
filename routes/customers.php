@@ -587,10 +587,20 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         }
         $currencyCode = strtoupper((string) $store->company?->currency_code);
         $customerBalance = app(CustomerBalance::class);
-        $arInvoices = $customerBalance->outstandingInvoices($customer, $user, $store->company, $currencyCode);
-        $arOutstanding = $arInvoices->reduce(fn (string $total, Sale $sale): string => bcadd($total, (string) $sale->current_outstanding, 4), '0.0000');
-        $unappliedCredit = $customerBalance->unappliedCreditFor($customer, $store->company, $currencyCode);
         $currentBalance = $customerBalance->for($customer, $currencyCode);
+        $canViewCustomerSalesSummary = $user->can('customers.view') && $user->can('pos_sales.view') && $user->can('pos_sales.payment_view');
+        $customerSummary = $canViewCustomerSalesSummary
+            ? $customerBalance->summaryForCustomers([$customer->id], $user, $currencyCode)->get($customer->id, ['purchased' => '0.0000', 'paid' => '0.0000', 'balance' => $currentBalance])
+            : null;
+        $recentReceipts = \App\Modules\Customer\Models\CustomerReceipt::query()
+            ->where('customer_id', $customer->id)
+            ->where('currency_code', $currencyCode)
+            ->where('status', 'approved')
+            ->with(['paymentMethod', 'shift.cashDrawer', 'cashAccount'])
+            ->latest('receipt_date')
+            ->latest('id')
+            ->limit(20)
+            ->get();
         $availableCredit = $customer->credit_limit === null
             ? null
             : bcsub((string) $customer->credit_limit, bccomp($currentBalance, '0', 4) > 0 ? $currentBalance : '0.0000', 4);
@@ -624,7 +634,7 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         })->values();
         $customerDebtsTotal = $debtEntries->reduce(fn (string $total, CustomerAccountAdjustment $entry): string => bcadd($total, (string) $entry->amount, 4), '0.0000');
 
-        return view('pages.customers.show', compact('customer', 'store', 'salesAnalysis', 'salesStores', 'salesProducts', 'salesCategories', 'salesPaymentMethods', 'partyBookings', 'balance', 'dueExpiry', 'adjustments', 'consents', 'productWalletBalance', 'partyWalletBalance', 'groupOptions', 'currencyCode', 'arInvoices', 'arOutstanding', 'unappliedCredit', 'currentBalance', 'availableCredit', 'priceLists', 'effectiveGroupPriceList', 'specialPrices', 'sellingUnits', 'customerDebts', 'customerDebtsTotal'));
+        return view('pages.customers.show', compact('customer', 'store', 'salesAnalysis', 'salesStores', 'salesProducts', 'salesCategories', 'salesPaymentMethods', 'partyBookings', 'balance', 'dueExpiry', 'adjustments', 'consents', 'productWalletBalance', 'partyWalletBalance', 'groupOptions', 'currencyCode', 'customerSummary', 'recentReceipts', 'currentBalance', 'availableCredit', 'priceLists', 'effectiveGroupPriceList', 'specialPrices', 'sellingUnits', 'customerDebts', 'customerDebtsTotal'));
     })->middleware('can:customers.view')->name('customers.show');
 
     Route::post('customers/{customerId}/debts', function (Request $request, int $customerId, PostCustomerAccountAdjustmentAction $action) {

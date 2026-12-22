@@ -11,7 +11,7 @@ use App\Modules\Platform\Models\Store;
 use App\Modules\Purchasing\Models\PurchaseInvoice;
 use App\Modules\Purchasing\Models\PurchaseReturn;
 use App\Modules\Purchasing\Models\SupplierAccountAdjustment;
-use App\Modules\Purchasing\Models\SupplierPaymentAllocation;
+use App\Modules\Purchasing\Models\SupplierPayment;
 use Illuminate\Support\Collection;
 use InvalidArgumentException;
 
@@ -20,14 +20,25 @@ final class SupplierBalance
     /** @return numeric-string */
     public function for(Supplier $supplier, string $currencyCode = 'EGP'): string
     {
-        $currencyCode = $this->currency($currencyCode);
-        $invoices = PurchaseInvoice::query()->where('supplier_id', $supplier->id)->where('status', 'approved')->where($this->invoiceCurrency($currencyCode))->sum('total_amount');
-        $returns = PurchaseReturn::query()->where('supplier_id', $supplier->id)->where('status', 'approved')->whereHas('purchaseInvoice', fn ($query) => $query->where($this->invoiceCurrency($currencyCode)))->sum('total_amount');
-        $payments = SupplierPaymentAllocation::query()->whereHas('payment', fn ($query) => $query->where('supplier_id', $supplier->id)->where('currency_code', $currencyCode)->where('status', 'approved'))->sum('amount');
-        $debits = SupplierAccountAdjustment::query()->where('supplier_id', $supplier->id)->where('currency_code', $currencyCode)->where('status', 'approved')->where('direction', 'debit')->sum('amount');
-        $credits = SupplierAccountAdjustment::query()->where('supplier_id', $supplier->id)->where('currency_code', $currencyCode)->where('status', 'approved')->where('direction', 'credit')->sum('amount');
+        return $this->accountSummary($supplier, $currencyCode)['balance'];
+    }
 
-        return bcsub(bcadd(bcsub((string) $invoices, (string) $returns, 4), (string) $debits, 4), bcadd((string) $payments, (string) $credits, 4), 4);
+    /**
+     * Direct running-balance account totals for a supplier without requiring invoice allocations.
+     *
+     * @return array{invoices: numeric-string, returns: numeric-string, payments: numeric-string, debits: numeric-string, credits: numeric-string, balance: numeric-string}
+     */
+    public function accountSummary(Supplier $supplier, string $currencyCode = 'EGP'): array
+    {
+        $currencyCode = $this->currency($currencyCode);
+        $invoices = bcadd((string) PurchaseInvoice::query()->where('supplier_id', $supplier->id)->where('status', 'approved')->where($this->invoiceCurrency($currencyCode))->sum('total_amount'), '0', 4);
+        $returns = bcadd((string) PurchaseReturn::query()->where('supplier_id', $supplier->id)->where('status', 'approved')->whereHas('purchaseInvoice', fn ($query) => $query->where($this->invoiceCurrency($currencyCode)))->sum('total_amount'), '0', 4);
+        $payments = bcadd((string) SupplierPayment::query()->where('supplier_id', $supplier->id)->where('currency_code', $currencyCode)->where('status', 'approved')->sum('amount'), '0', 4);
+        $debits = bcadd((string) SupplierAccountAdjustment::query()->where('supplier_id', $supplier->id)->where('currency_code', $currencyCode)->where('status', 'approved')->where('direction', 'debit')->sum('amount'), '0', 4);
+        $credits = bcadd((string) SupplierAccountAdjustment::query()->where('supplier_id', $supplier->id)->where('currency_code', $currencyCode)->where('status', 'approved')->where('direction', 'credit')->sum('amount'), '0', 4);
+        $balance = bcsub(bcadd(bcsub($invoices, $returns, 4), $debits, 4), bcadd($payments, $credits, 4), 4);
+
+        return compact('invoices', 'returns', 'payments', 'debits', 'credits', 'balance');
     }
 
     /**

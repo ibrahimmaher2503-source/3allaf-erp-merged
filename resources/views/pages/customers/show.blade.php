@@ -31,10 +31,25 @@
             </div>
         </div>
 
-        <section class="grid gap-3 sm:grid-cols-2 xl:grid-cols-5" aria-label="{{ str_starts_with(app()->getLocale(), 'ar') ? 'ملخص حساب العميل' : 'Customer account summary' }}">
-            <div class="rounded-xl border p-4 {{ bccomp((string) $currentBalance, '0', 4) > 0 ? 'border-amber-300 bg-amber-50 dark:border-amber-800 dark:bg-amber-950/20' : 'border-border bg-surface' }}"><div class="text-xs text-text-muted">{{ __('Total owed by the customer') }}</div><div class="mt-1 text-xl font-black tabular-nums" dir="ltr">{{ number_format((float) $currentBalance, 2) }} {{ $currencyCode }}</div><div class="text-xs text-text-muted">{{ __('Open invoices') }}: <span dir="ltr">{{ number_format((float) $arOutstanding, 2) }}</span> ({{ $arInvoices->count() }}) · {{ __('Manual debts') }}: <span dir="ltr">{{ number_format((float) $customerDebtsTotal, 2) }}</span></div><a href="#customer-debts" class="mt-1 inline-block text-xs font-semibold text-rose-700 underline dark:text-rose-300">{{ __('Add or edit a debt') }}</a></div>
+        <section class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-label="{{ str_starts_with(app()->getLocale(), 'ar') ? 'ملخص حساب العميل' : 'Customer account summary' }}">
+            <div class="rounded-xl border p-4 {{ bccomp((string) $currentBalance, '0', 4) > 0 ? 'border-amber-300 bg-amber-50 dark:border-amber-800 dark:bg-amber-950/20' : (bccomp((string) $currentBalance, '0', 4) < 0 ? 'border-emerald-300 bg-emerald-50 dark:border-emerald-800 dark:bg-emerald-950/20' : 'border-border bg-surface') }}">
+                <div class="text-xs text-text-muted">{{ __('Customer net balance') }}</div>
+                <div class="mt-1 text-xl font-black tabular-nums" dir="ltr">{{ number_format((float) $currentBalance, 2) }} {{ $currencyCode }}</div>
+                <div class="text-xs font-medium {{ bccomp((string) $currentBalance, '0', 4) > 0 ? 'text-rose-700 dark:text-rose-300' : (bccomp((string) $currentBalance, '0', 4) < 0 ? 'text-emerald-700 dark:text-emerald-300' : 'text-text-muted') }}">{{ bccomp((string) $currentBalance, '0', 4) > 0 ? __('Positive means the customer owes us.') : (bccomp((string) $currentBalance, '0', 4) < 0 ? __('Customer credit balance') : __('Account settled')) }}</div>
+                <div class="mt-1 text-xs text-text-muted">
+                    @if($customerSummary)
+                        {{ __('Total sales') }}: <span dir="ltr">{{ number_format((float) $customerSummary['purchased'], 2) }}</span> · {{ __('Total paid and collected') }}: <span dir="ltr">{{ number_format((float) $customerSummary['paid'], 2) }}</span> ·
+                    @endif
+                    {{ __('Manual debts') }}: <span dir="ltr">{{ number_format((float) $customerDebtsTotal, 2) }}</span>
+                </div>
+                <div class="mt-1.5 flex flex-wrap items-center gap-3 text-xs font-semibold">
+                    @if(Route::has('reports.debts') && auth()->user()?->can('dashboard_reports.view'))
+                        <a href="{{ route('reports.debts', ['tab' => 'customers', 'detail' => $customer->id, 'filter' => 'all', 'period' => 'all']) }}" class="text-cyan-700 underline dark:text-cyan-300">{{ __('Customer account statement') }}</a>
+                    @endif
+                    <a href="#customer-debts" class="text-rose-700 underline dark:text-rose-300">{{ __('Add or edit a debt') }}</a>
+                </div>
+            </div>
             <div class="rounded-xl border border-border bg-surface p-4"><div class="text-xs text-text-muted">{{ __('Credit limit') }}</div><div class="mt-1 text-xl font-black tabular-nums" dir="ltr">{{ $customer->credit_limit !== null ? $customer->credit_limit.' '.$currencyCode : '—' }}</div><div class="text-xs text-text-muted">{{ __('Available credit') }}: <span dir="ltr">{{ $availableCredit ?? '—' }}</span></div></div>
-            <div class="rounded-xl border border-border bg-surface p-4"><div class="text-xs text-text-muted">{{ __('Unapplied customer credit') }}</div><div class="mt-1 text-xl font-black tabular-nums" dir="ltr">{{ $unappliedCredit }} {{ $currencyCode }}</div></div>
             @can('loyalty.view')<div class="rounded-xl border border-border bg-surface p-4"><div class="text-xs text-text-muted">{{ __('Shared balance') }}</div><div class="mt-1 text-xl font-black tabular-nums" dir="ltr">{{ number_format($balance) }}</div><div class="text-xs text-text-muted">{{ __('Points across the customer ledger') }}</div></div>@endcan
             @can('product_wallet.view')<div class="rounded-xl border border-border bg-surface p-4"><div class="text-xs text-text-muted">{{ __('Product Wallet') }}</div><div class="mt-1 break-all text-xl font-black tabular-nums" dir="ltr">{{ $productWalletBalance }}</div></div>@endcan
         </section>
@@ -165,30 +180,56 @@
             <div class="flex flex-wrap items-start justify-between gap-3 border-b border-amber-100 px-5 py-4 dark:border-amber-900">
                 <div>
                     <flux:heading id="customer-ar-heading" size="lg">{{ __('Accounts Receivable / Customer Account') }}</flux:heading>
-                    <flux:text class="mt-1 text-sm">{{ __('Balances are derived from approved sales, payments, returns, receipts, and approved adjustments.') }}</flux:text>
+                    <flux:text class="mt-1 text-sm">{{ __('Balances are derived directly from approved sales, payments, returns, receipts, and approved adjustments.') }}</flux:text>
                 </div>
-                @can('customers.edit')
-                    <flux:button href="{{ route('feed-store.operations', ['operation' => 'customer_receipt', 'customer_id' => $customer->id, 'collection_store_id' => $store->id, 'currency_code' => $currencyCode]).'#customer-receipt' }}" variant="primary" icon="banknotes">{{ __('Receive Payment / تحصيل مبلغ') }}</flux:button>
-                @endcan
+                <div class="flex flex-wrap items-center gap-2">
+                    @if(Route::has('reports.debts') && auth()->user()?->can('dashboard_reports.view'))
+                        <flux:button href="{{ route('reports.debts', ['tab' => 'customers', 'detail' => $customer->id, 'filter' => 'all', 'period' => 'all']) }}" variant="subtle" icon="document-text">{{ __('Customer account statement') }}</flux:button>
+                    @endif
+                    @can('customers.edit')
+                        <flux:button href="{{ route('feed-store.operations', ['operation' => 'customer_receipt', 'customer_id' => $customer->id, 'collection_store_id' => $store->id, 'currency_code' => $currencyCode]).'#customer-receipt' }}" variant="primary" icon="banknotes">{{ __('Receive Payment / تحصيل مبلغ') }}</flux:button>
+                    @endcan
+                </div>
             </div>
             <div class="grid gap-3 p-5 sm:grid-cols-2 xl:grid-cols-5">
                 <div class="rounded-xl bg-zinc-50 p-3 dark:bg-zinc-950"><div class="text-xs text-text-muted">{{ __('Customer') }}</div><div class="mt-1 font-semibold">{{ $displayName }}</div><div class="text-xs font-mono" dir="ltr">{{ $customer->customer_code }} · {{ $customer->phone_display }}</div></div>
                 <div class="rounded-xl bg-zinc-50 p-3 dark:bg-zinc-950"><div class="text-xs text-text-muted">{{ __('Credit enabled') }}</div><div class="mt-1 font-semibold">{{ in_array($customer->customer_type, ['credit', 'both'], true) ? __('Yes') : __('No') }}</div><div class="text-xs">{{ __('Credit limit') }}: <span class="font-mono" dir="ltr">{{ $customer->credit_limit ?? '—' }} {{ $currencyCode }}</span></div></div>
-                <div class="rounded-xl bg-zinc-50 p-3 dark:bg-zinc-950"><div class="text-xs text-text-muted">{{ __('Current outstanding balance') }}</div><div class="mt-1 font-mono font-semibold" dir="ltr">{{ $arOutstanding }} {{ $currencyCode }}</div><div class="text-xs">{{ __('Net customer balance') }}: {{ $currentBalance }}</div></div>
+                <div class="rounded-xl bg-zinc-50 p-3 dark:bg-zinc-950"><div class="text-xs text-text-muted">{{ __('Customer net balance') }}</div><div class="mt-1 font-mono font-bold {{ bccomp((string) $currentBalance, '0', 4) > 0 ? 'text-rose-700 dark:text-rose-300' : (bccomp((string) $currentBalance, '0', 4) < 0 ? 'text-emerald-700 dark:text-emerald-300' : 'text-text-primary') }}" dir="ltr">{{ number_format((float) $currentBalance, 2) }} {{ $currencyCode }}</div><div class="text-xs text-text-muted">{{ bccomp((string) $currentBalance, '0', 4) > 0 ? __('Positive means the customer owes us.') : (bccomp((string) $currentBalance, '0', 4) < 0 ? __('Customer credit balance') : __('Account settled')) }}</div></div>
                 <div class="rounded-xl bg-zinc-50 p-3 dark:bg-zinc-950"><div class="text-xs text-text-muted">{{ __('Available credit') }}</div><div class="mt-1 font-mono font-semibold" dir="ltr">{{ $availableCredit ?? '—' }} {{ $currencyCode }}</div></div>
-                <div class="rounded-xl bg-zinc-50 p-3 dark:bg-zinc-950"><div class="text-xs text-text-muted">{{ __('Unapplied customer credit') }}</div><div class="mt-1 font-mono font-semibold" dir="ltr">{{ $unappliedCredit }} {{ $currencyCode }}</div></div>
+                <div class="rounded-xl bg-zinc-50 p-3 dark:bg-zinc-950"><div class="text-xs text-text-muted">{{ __('Total paid and collected') }}</div><div class="mt-1 font-mono font-semibold text-emerald-700 dark:text-emerald-300" dir="ltr">{{ $customerSummary ? number_format((float) $customerSummary['paid'], 2).' '.$currencyCode : '—' }}</div></div>
             </div>
-            <div class="overflow-x-auto border-t border-amber-100 dark:border-amber-900">
-                <table class="min-w-full text-start text-sm">
-                    <thead class="bg-amber-50/60 text-xs uppercase tracking-wide text-text-muted dark:bg-amber-950/20"><tr><th class="px-5 py-3">{{ __('Invoice') }}</th><th class="px-5 py-3">{{ __('Date') }}</th><th class="px-5 py-3 text-end">{{ __('Original total') }}</th><th class="px-5 py-3 text-end">{{ __('Paid amount') }}</th><th class="px-5 py-3 text-end">{{ __('Outstanding') }}</th><th class="px-5 py-3">{{ __('Payment status') }}</th></tr></thead>
-                    <tbody class="divide-y divide-amber-100 dark:divide-amber-900">
-                        @forelse($arInvoices as $invoice)
-                            <tr><td class="px-5 py-3 font-mono">{{ $invoice->document_number ?? '#'.$invoice->id }}</td><td class="px-5 py-3">{{ $invoice->approved_at?->format('Y-m-d') }}</td><td class="px-5 py-3 text-end font-mono" dir="ltr">{{ $invoice->payable_total }}</td><td class="px-5 py-3 text-end font-mono" dir="ltr">{{ $invoice->current_paid }}</td><td class="px-5 py-3 text-end font-mono" dir="ltr">{{ $invoice->current_outstanding }}</td><td class="px-5 py-3"><x-status.badge :status="$invoice->current_payment_status" /></td></tr>
-                        @empty
-                            <tr><td colspan="6" class="px-5 py-8"><x-state.empty :title="__('No outstanding customer invoices.')" /></td></tr>
-                        @endforelse
-                    </tbody>
-                </table>
+            <div class="border-t border-amber-100 dark:border-amber-900">
+                <div class="flex flex-wrap items-center justify-between gap-2 px-5 py-3">
+                    <flux:heading size="sm">{{ __('Recent customer receipts') }}</flux:heading>
+                    @if(Route::has('reports.debts') && auth()->user()?->can('dashboard_reports.view'))
+                        <a href="{{ route('reports.debts', ['tab' => 'customers', 'detail' => $customer->id, 'filter' => 'all', 'period' => 'all']) }}" class="text-xs font-semibold text-cyan-700 underline dark:text-cyan-300">{{ __('Customer account statement') }}</a>
+                    @endif
+                </div>
+                <div class="overflow-x-auto">
+                    <table class="min-w-full text-start text-sm">
+                        <thead class="bg-amber-50/60 text-xs uppercase tracking-wide text-text-muted dark:bg-amber-950/20"><tr><th class="px-5 py-3">{{ __('Date') }}</th><th class="px-5 py-3">{{ __('Reference') }}</th><th class="px-5 py-3">{{ __('Payment method') }}</th><th class="px-5 py-3">{{ __('Drawer / Safe') }}</th><th class="px-5 py-3 text-end">{{ __('Amount') }}</th><th class="px-5 py-3">{{ __('Notes') }}</th></tr></thead>
+                        <tbody class="divide-y divide-amber-100 dark:divide-amber-900">
+                            @forelse($recentReceipts as $receipt)
+                                @php
+                                    $isArReceipt = str_starts_with(app()->getLocale(), 'ar');
+                                    $receiptChannel = $receipt->shift_id
+                                        ? ($isArReceipt ? ($receipt->shift?->cashDrawer?->name_ar ?: $receipt->shift?->cashDrawer?->name_en ?: 'درج') : ($receipt->shift?->cashDrawer?->name_en ?: $receipt->shift?->cashDrawer?->name_ar ?: 'Drawer')).' · #'.$receipt->shift_id
+                                        : ($receipt->cash_account_id ? ($isArReceipt ? ($receipt->cashAccount?->name_ar ?: $receipt->cashAccount?->name_en) : ($receipt->cashAccount?->name_en ?: $receipt->cashAccount?->name_ar)) : '—');
+                                @endphp
+                                <tr>
+                                    <td class="px-5 py-3 whitespace-nowrap">{{ $receipt->receipt_date?->format('Y-m-d') }}</td>
+                                    <td class="px-5 py-3 font-mono">{{ $receipt->reference ?: '#'.$receipt->id }}</td>
+                                    <td class="px-5 py-3">{{ $receipt->paymentMethod ? ($isArReceipt ? $receipt->paymentMethod->name_ar : $receipt->paymentMethod->name_en) : '—' }}</td>
+                                    <td class="px-5 py-3 text-xs text-text-muted">{{ $receiptChannel }}</td>
+                                    <td class="px-5 py-3 text-end font-mono font-semibold text-emerald-700 dark:text-emerald-300" dir="ltr">{{ number_format((float) $receipt->amount, 2) }} {{ $receipt->currency_code }}</td>
+                                    <td class="px-5 py-3 text-xs text-text-muted">{{ $receipt->notes ?: '—' }}</td>
+                                </tr>
+                            @empty
+                                <tr><td colspan="6" class="px-5 py-8"><x-state.empty :title="__('No customer receipts yet.')" /></td></tr>
+                            @endforelse
+                        </tbody>
+                    </table>
+                </div>
             </div>
         </section>
 
