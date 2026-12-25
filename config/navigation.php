@@ -66,9 +66,10 @@ return [
     ]],
     ['key' => 'reports', 'icon' => 'chart-bar', 'label' => ['ar' => 'التقارير والتصدير', 'en' => 'Reports & exports'], 'items' => [
         ['route' => 'reports.index', 'permission' => 'dashboard_reports.view', 'icon' => 'squares-2x2', 'label' => ['ar' => 'مركز التقارير والتصدير', 'en' => 'Reports and Export Center']],
-        ['type' => 'heading', 'label' => ['ar' => 'تقارير المديونيات والمصروفات', 'en' => 'Debt & Expense reports']],
+        ['type' => 'heading', 'label' => ['ar' => 'تقارير المديونيات والمصروفات والنقدية', 'en' => 'Debt, Expense & Cash reports']],
         ['route' => 'reports.debts', 'permission' => 'dashboard_reports.view', 'icon' => 'scale', 'label' => ['ar' => 'تقرير مديونيات العملاء والموردين', 'en' => 'Customer & Supplier Debts']],
         ['route' => 'reports.expenses', 'permission' => 'dashboard_reports.view', 'permissions' => ['dashboard_reports.view', 'shifts_cash_movements.view'], 'icon' => 'receipt-percent', 'label' => ['ar' => 'تقرير المصروفات بالتفصيل', 'en' => 'Detailed Expenses Report']],
+        ['route' => 'reports.cash-flows', 'permission' => 'dashboard_reports.view', 'permissions' => ['dashboard_reports.view', 'shifts_cash_movements.view'], 'icon' => 'arrows-up-down', 'label' => ['ar' => 'تقرير السحب والإيداع النقدي', 'en' => 'Cash Withdrawals & Deposits']],
         ['type' => 'heading', 'label' => ['ar' => 'تقارير المبيعات', 'en' => 'Sales reports']],
         ['route' => 'reports.sales-summary', 'permission' => 'dashboard_reports.view', 'permissions' => ['dashboard_reports.view', 'pos_sales.view', 'pos_sales.payment_view'], 'icon' => 'chart-bar-square', 'label' => ['ar' => 'ملخص المبيعات', 'en' => 'Sales Summary']],
         ['route' => 'reports.sales-by-product', 'permission' => 'dashboard_reports.view', 'permissions' => ['dashboard_reports.view', 'pos_sales.view', 'pos_sales.payment_view'], 'icon' => 'cube', 'label' => ['ar' => 'المبيعات حسب الصنف', 'en' => 'Sales by Product']],

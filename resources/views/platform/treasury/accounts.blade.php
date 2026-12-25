@@ -416,7 +416,7 @@ new #[Title('Treasury accounts')] class extends Component
         return match ($type) {
             'opening_balance' => __('Opening balance'),
             'manual_deposit' => $isArabic ? 'إيداع مباشر' : __('Manual deposit'),
-            'manual_withdrawal' => $isArabic ? 'سحب مباشر / مصروف' : __('Manual withdrawal'),
+            'manual_withdrawal' => $isArabic ? 'سحب نقدي مباشر' : __('Manual withdrawal'),
             'transfer_in' => __('Transfer in'),
             'transfer_out' => __('Transfer out'),
             'shift_treasury_transfer' => __('POS shift cash'),

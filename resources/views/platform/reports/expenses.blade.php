@@ -476,6 +476,7 @@ new class extends Component
             'hasActiveNarrowing' => $hasActiveNarrowing,
             'hasShiftsHistoryRoute' => Route::has('pos.shifts.history'),
             'hasTreasuryRoute' => Route::has('treasury.accounts'),
+            'hasCashFlowsRoute' => Route::has('reports.cash-flows'),
         ];
     }
 }; ?>
@@ -492,14 +493,6 @@ new class extends Component
         'shift_petty' => [
             $tr('نثريات درج الكاشير', 'POS petty expense'),
             'bg-orange-100 text-orange-800 dark:bg-orange-950/60 dark:text-orange-300',
-        ],
-        'treasury_withdrawal' => [
-            $tr('سحب / مصروف خزينة', 'Treasury withdrawal'),
-            'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300',
-        ],
-        'shift_cash_out' => [
-            $tr('سحب من درج الكاشير', 'POS cash out'),
-            'bg-purple-100 text-purple-800 dark:bg-purple-950/60 dark:text-purple-300',
         ],
         default => [
             $src,
@@ -528,7 +521,7 @@ new class extends Component
 
 <x-app.page
     :title="$tr('تقرير المصروفات بالتفصيل', 'Detailed Expenses Report')"
-    :description="$tr('شوف كل جنيه اتصرف في إيه، ومن أنهي خزينة أو درج كاشير، ومين اللي صرفه — سواء مصروف عام أو نثريات درج أو سحب من الخزينة.', 'Every single outgoing expense across categorized expenses, POS drawer petty cash, drawer cash-outs, and treasury withdrawals — with zero double counting.')"
+    :description="$tr('شوف كل جنيه اتصرف في المصروفات التشغيلية والنثريات فقط، ومن أنهي درج كاشير أو خزينة، ومين اللي سجّله — السحب والإيداع النقدي مفصول في تقرير مستقل.', 'Operating expenses and POS drawer petty cash only — cash withdrawals and deposits are tracked separately in the Cash Withdrawals & Deposits report.')"
     max-width="7xl"
     class="space-y-6"
 >
@@ -538,6 +531,11 @@ new class extends Component
                 <span class="inline-flex items-center rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-semibold text-zinc-700 dark:bg-zinc-800 dark:text-zinc-200">
                     {{ $periodText }}
                 </span>
+                @if ($hasCashFlowsRoute)
+                    <flux:button href="{{ route('reports.cash-flows') }}" variant="subtle" icon="arrows-up-down" wire:navigate>
+                        {{ $tr('السحب والإيداع النقدي', 'Withdrawals & Deposits') }}
+                    </flux:button>
+                @endif
                 @if ($hasTreasuryRoute)
                     <flux:button href="{{ route('treasury.accounts') }}" variant="subtle" icon="building-library" wire:navigate>
                         {{ $tr('الخزينة والبنوك', 'Treasury') }}
@@ -555,8 +553,8 @@ new class extends Component
         </div>
     </x-slot:actions>
 
-    {{-- Top 5 Clickable KPI Cards --}}
-    <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+    {{-- Top 3 Clickable KPI Cards --}}
+    <div class="grid gap-3 sm:grid-cols-3">
         <button
             type="button"
             wire:click="setSource('all')"
@@ -580,8 +578,6 @@ new class extends Component
         @foreach ([
             ['expense', $tr('مصروفات عامة مصنّفة', 'Categorized expenses'), $tr('إيجار، كهرباء، رواتب، نقل...', 'Rent, utilities, salaries...'), 'amber'],
             ['shift_petty', $tr('نثريات درج الكاشير', 'POS petty cash'), $tr('من الوردية والدرج مباشرة', 'Paid from shift cash drawer'), 'orange'],
-            ['treasury_withdrawal', $tr('مسحوبات الخزينة والبنوك', 'Treasury withdrawals'), $tr('سحوبات يدوية من الخزائن', 'Direct treasury cash-outs'), 'rose'],
-            ['shift_cash_out', $tr('سحوبات أخرى من الدرج', 'Other drawer cash-outs'), $tr('صرف نقدي غير مصنّف من الدرج', 'General drawer cash-outs'), 'purple'],
         ] as [$srcKey, $srcTitle, $srcHint, $srcColor])
             @php
                 $srcData = $sourceTotals[$srcKey] ?? ['total' => '0.0000', 'count' => 0];
@@ -656,11 +652,9 @@ new class extends Component
             <flux:input type="date" wire:model.live="toDate" :label="$tr('إلى تاريخ', 'To date')" size="sm" />
 
             <flux:select wire:model.live="source" :label="$tr('المصدر', 'Source')" size="sm">
-                <option value="all">{{ $tr('كل مصادر الصرف', 'All expense sources') }}</option>
+                <option value="all">{{ $tr('كل مصادر المصروفات', 'All expense sources') }}</option>
                 <option value="expense">{{ $tr('مصروفات عامة مصنّفة', 'Categorized expenses') }}</option>
                 <option value="shift_petty">{{ $tr('نثريات درج الكاشير', 'POS drawer petty cash') }}</option>
-                <option value="treasury_withdrawal">{{ $tr('مسحوبات الخزينة والبنوك', 'Treasury withdrawals') }}</option>
-                <option value="shift_cash_out">{{ $tr('سحوبات أخرى من الدرج', 'POS drawer cash-outs') }}</option>
             </flux:select>
 
             <flux:select wire:model.live="categoryKey" :label="$tr('البند / النوع', 'Category')" size="sm">
@@ -671,8 +665,6 @@ new class extends Component
                     </option>
                 @endforeach
                 <option value="src:shift_petty">{{ $tr('نثريات درج الكاشير', 'POS Drawer Petty') }}</option>
-                <option value="src:treasury_withdrawal">{{ $tr('مسحوبات الخزينة والبنوك', 'Treasury Withdrawals') }}</option>
-                <option value="src:shift_cash_out">{{ $tr('سحوبات أخرى من الدرج', 'POS Drawer Cash-out') }}</option>
             </flux:select>
 
             <flux:select wire:model.live="cashAccountId" :label="$tr('الدرج / الخزينة', 'Drawer / account')" size="sm">
@@ -709,9 +701,12 @@ new class extends Component
         <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-zinc-50 px-3 py-2 text-xs text-text-muted dark:bg-zinc-900/60">
             <div>
                 {{ $tr(
-                    'ملاحظة مهمة: التقرير يجمع كل المصروفات التشغيلية والنثريات والمسحوبات اليدوية من الخزائن بدون تكرار، ولا يخلط معها تحويلات الدرج للخزينة أو سداد فواتير الموردين.',
-                    'Note: Includes operating expenses, POS petty cash, and manual treasury withdrawals with zero double-counting. Internal safe deposits, transfers, and supplier payments are excluded.'
+                    'ملاحظة مهمة: يعرض هذا التقرير المصروفات التشغيلية والنثريات فقط. تم فصل السحب والإيداع النقدي (من الخزينة أو درج الكاشير) في تقرير مستقل، ولا يختلط بالتقرير تحويلات الدرج للخزينة أو سداد فواتير الموردين.',
+                    'Note: Shows operating expenses and POS petty cash only. Cash withdrawals and deposits are tracked separately, and safe deposits, transfers, and supplier payments are excluded.'
                 ) }}
+                @if ($hasCashFlowsRoute)
+                    <a href="{{ route('reports.cash-flows') }}" class="ms-1 font-bold text-primary underline" wire:navigate>{{ $tr('فتح تقرير السحب والإيداع النقدي', 'Open Cash Withdrawals & Deposits Report') }}</a>
+                @endif
             </div>
             @if ($hasActiveNarrowing)
                 <flux:button type="button" size="xs" variant="subtle" icon="x-mark" wire:click="clearFilters">
@@ -943,8 +938,6 @@ new class extends Component
                             <th class="px-3 py-3 text-center">{{ $tr('عدد الحركات', 'Count') }}</th>
                             <th class="px-3 py-3 text-end">{{ $tr('مصروفات عامة', 'Categorized') }}</th>
                             <th class="px-3 py-3 text-end">{{ $tr('نثريات الدرج', 'POS petty') }}</th>
-                            <th class="px-3 py-3 text-end">{{ $tr('سحوبات الخزينة', 'Treasury') }}</th>
-                            <th class="px-3 py-3 text-end">{{ $tr('سحوبات الدرج', 'Cash out') }}</th>
                             <th class="px-3 py-3 text-end">{{ $tr('إجمالي اليوم', 'Day Total') }}</th>
                         </tr>
                     </thead>
@@ -955,8 +948,6 @@ new class extends Component
                                 <td class="whitespace-nowrap px-3 py-3 text-center text-xs font-semibold tabular-nums">{{ $dayRow['count'] }}</td>
                                 <td class="whitespace-nowrap px-3 py-3 text-end text-xs tabular-nums" dir="ltr">{{ bccomp($dayRow['expense'], '0', 4) > 0 ? $money($dayRow['expense']) : '—' }}</td>
                                 <td class="whitespace-nowrap px-3 py-3 text-end text-xs tabular-nums" dir="ltr">{{ bccomp($dayRow['shift_petty'], '0', 4) > 0 ? $money($dayRow['shift_petty']) : '—' }}</td>
-                                <td class="whitespace-nowrap px-3 py-3 text-end text-xs tabular-nums" dir="ltr">{{ bccomp($dayRow['treasury_withdrawal'], '0', 4) > 0 ? $money($dayRow['treasury_withdrawal']) : '—' }}</td>
-                                <td class="whitespace-nowrap px-3 py-3 text-end text-xs tabular-nums" dir="ltr">{{ bccomp($dayRow['shift_cash_out'], '0', 4) > 0 ? $money($dayRow['shift_cash_out']) : '—' }}</td>
                                 <td class="whitespace-nowrap px-3 py-3 text-end font-extrabold tabular-nums text-rose-700 dark:text-rose-300" dir="ltr">{{ $money($dayRow['total']) }}</td>
                             </tr>
                         @endforeach
@@ -965,7 +956,7 @@ new class extends Component
                         <tr>
                             <td class="px-3 py-3 text-xs">{{ $tr('إجمالي الأيام كلها:', 'Grand Total:') }}</td>
                             <td class="px-3 py-3 text-center text-xs tabular-nums">{{ $filteredCount }}</td>
-                            <td class="px-3 py-3" colspan="4"></td>
+                            <td class="px-3 py-3" colspan="2"></td>
                             <td class="whitespace-nowrap px-3 py-3 text-end text-base font-extrabold tabular-nums text-rose-700 dark:text-rose-300" dir="ltr">
                                 {{ $money($filteredTotal) }}
                             </td>

@@ -6,7 +6,6 @@ namespace App\Modules\Reporting\Queries;
 
 use App\Models\User;
 use App\Modules\CashControl\Models\CashAccount;
-use App\Modules\CashControl\Models\CashTransaction;
 use App\Modules\CashControl\Models\Expense;
 use App\Modules\CashControl\Models\ExpenseCategory;
 use App\Modules\Platform\Models\CashDrawer;
@@ -23,18 +22,16 @@ final class ExpensesReport
     public const SOURCES = [
         'expense',
         'shift_petty',
-        'treasury_withdrawal',
-        'shift_cash_out',
     ];
 
     /**
-     * Batched, zero-N+1 unified expenses report covering:
-     * 1) Categorized expenses (`expenses`)
+     * Batched, zero-N+1 unified operating expenses report covering:
+     * 1) Categorized approved operating expenses (`expenses`)
      * 2) POS drawer petty disbursements (`cash_movements` with `petty_disbursement`)
-     * 3) Treasury / bank manual withdrawals (`cash_transactions`, excluding `Expense::class` links & reversals)
-     * 4) Other POS drawer cash-outs (`cash_movements` with `cash_out`)
      *
-     * Internal transfers (`safe_deposit`, `transfer_out`, `transfer_in`, `float_adjustment`) and supplier payments are excluded.
+     * Cash withdrawals and deposits (`manual_withdrawal`, `manual_deposit`, `cash_out`, `cash_in`),
+     * internal transfers (`safe_deposit`, `transfer_out`, `transfer_in`, `float_adjustment`), and
+     * supplier payments are excluded; cash withdrawals and deposits live in `CashFlowsReport`.
      *
      * @param  array<string, mixed>  $filters
      * @return array<string, mixed>
@@ -111,38 +108,15 @@ final class ExpensesReport
                 ->when($toDate !== null, fn (Builder $q) => $q->where('expense_date', '<=', $toDate))
                 ->get();
 
-        // Source 2 & 4: POS drawer disbursements (`petty_disbursement` & `cash_out`)
+        // Source 2: POS drawer petty disbursements (`petty_disbursement` only — withdrawals live in CashFlowsReport)
         $movementRecords = $visibleStoreIds === []
             ? collect()
             : CashMovement::query()
                 ->with(['cashDrawer', 'store', 'branch', 'creator'])
                 ->whereIn('store_id', $visibleStoreIds)
-                ->whereIn('movement_type', [
-                    CashMovement::TYPE_PETTY_DISBURSEMENT,
-                    CashMovement::TYPE_CASH_OUT,
-                ])
+                ->where('movement_type', CashMovement::TYPE_PETTY_DISBURSEMENT)
                 ->when($fromDate !== null, fn (Builder $q) => $q->whereRaw('DATE(created_at) >= ?', [$fromDate]))
                 ->when($toDate !== null, fn (Builder $q) => $q->whereRaw('DATE(created_at) <= ?', [$toDate]))
-                ->get();
-
-        // Source 3: Treasury/bank withdrawals (`cash_transactions`) excluding `Expense::class` links (prevent double-count) & reversals
-        $transactionRecords = $visibleAccountIds === []
-            ? collect()
-            : CashTransaction::query()
-                ->with(['cashAccount', 'creator'])
-                ->whereIn('cash_account_id', $visibleAccountIds)
-                ->whereNull('reversal_of_id')
-                ->whereDoesntHave('reversal')
-                ->where('amount', '<', 0)
-                ->where(function (Builder $q): void {
-                    $q->where('transaction_type', 'manual_withdrawal')
-                        ->orWhere(function (Builder $inner): void {
-                            $inner->where('transaction_type', 'expense')
-                                ->whereNull('source_type');
-                        });
-                })
-                ->when($fromDate !== null, fn (Builder $q) => $q->where('transaction_date', '>=', $fromDate))
-                ->when($toDate !== null, fn (Builder $q) => $q->where('transaction_date', '<=', $toDate))
                 ->get();
 
         // Batch-load approver names in 1 query (prevent lazy loading)
@@ -222,8 +196,6 @@ final class ExpensesReport
         }
 
         foreach ($movementRecords as $movement) {
-            $isPetty = $movement->movement_type === CashMovement::TYPE_PETTY_DISBURSEMENT;
-            $source = $isPetty ? 'shift_petty' : 'shift_cash_out';
             $dateStr = $movement->created_at?->toDateString() ?? '';
             $amt = ltrim(bcadd((string) $movement->amount, '0', 4), '-');
             if (bccomp($amt, '0', 4) <= 0) {
@@ -234,15 +206,15 @@ final class ExpensesReport
 
             $allEntries[] = [
                 'entry_key' => 'cm:'.$movement->id,
-                'source' => $source,
+                'source' => 'shift_petty',
                 'date' => $dateStr,
                 'timestamp' => $movement->created_at?->format('Y-m-d H:i:s') ?? ($dateStr.' 00:00:00'),
                 'time_display' => $movement->created_at?->format('H:i') ?? '—',
                 'amount' => $amt,
-                'category_key' => 'src:'.$source,
+                'category_key' => 'src:shift_petty',
                 'category_id' => null,
-                'category_ar' => $isPetty ? 'نثريات درج الكاشير' : 'سحب نقدي من درج الكاشير',
-                'category_en' => $isPetty ? 'POS Drawer Petty Expense' : 'POS Drawer Cash Out',
+                'category_ar' => 'نثريات درج الكاشير',
+                'category_en' => 'POS Drawer Petty Expense',
                 'description' => (string) $movement->reason,
                 'reference' => (string) ($movement->reference ?? ''),
                 'cash_account_id' => null,
@@ -264,47 +236,6 @@ final class ExpensesReport
             ];
         }
 
-        foreach ($transactionRecords as $tx) {
-            $dateStr = $tx->transaction_date?->toDateString() ?? $tx->created_at?->toDateString() ?? '';
-            $amt = ltrim(bcadd((string) $tx->amount, '0', 4), '-');
-            if (bccomp($amt, '0', 4) <= 0) {
-                continue;
-            }
-            $accAr = (string) ($tx->cashAccount?->name_ar ?: ('خزينة #'.$tx->cash_account_id));
-            $accEn = (string) ($tx->cashAccount?->name_en ?: $accAr);
-
-            $allEntries[] = [
-                'entry_key' => 'ct:'.$tx->id,
-                'source' => 'treasury_withdrawal',
-                'date' => $dateStr,
-                'timestamp' => $tx->created_at?->format('Y-m-d H:i:s') ?? ($dateStr.' 00:00:00'),
-                'time_display' => $tx->created_at?->format('H:i') ?? '—',
-                'amount' => $amt,
-                'category_key' => 'src:treasury_withdrawal',
-                'category_id' => null,
-                'category_ar' => 'سحب / مصروف من الخزينة',
-                'category_en' => 'Treasury / Bank Withdrawal',
-                'description' => (string) $tx->description,
-                'reference' => (string) ($tx->reference ?? ''),
-                'cash_account_id' => (int) $tx->cash_account_id,
-                'account_ar' => $accAr,
-                'account_en' => $accEn,
-                'payment_method_ar' => null,
-                'payment_method_en' => null,
-                'drawer_ar' => null,
-                'drawer_en' => null,
-                'shift_id' => null,
-                'channel_key' => 'acc:'.$tx->cash_account_id,
-                'channel_ar' => $accAr,
-                'channel_en' => $accEn,
-                'channel_kind' => 'treasury',
-                'user_id' => (int) $tx->created_by,
-                'user_name' => (string) ($tx->creator?->name ?? '—'),
-                'approver_name' => null,
-                'approved_at' => $tx->created_at?->format('Y-m-d H:i'),
-            ];
-        }
-
         // Source totals (across date window before source/category/search narrowing)
         $sourceTotals = [
             'grand_total' => '0.0000',
@@ -312,8 +243,6 @@ final class ExpensesReport
             'daily_average' => '0.0000',
             'expense' => ['total' => '0.0000', 'count' => 0],
             'shift_petty' => ['total' => '0.0000', 'count' => 0],
-            'treasury_withdrawal' => ['total' => '0.0000', 'count' => 0],
-            'shift_cash_out' => ['total' => '0.0000', 'count' => 0],
         ];
         $distinctDates = [];
 
@@ -461,8 +390,6 @@ final class ExpensesReport
                     'count' => 0,
                     'expense' => '0.0000',
                     'shift_petty' => '0.0000',
-                    'treasury_withdrawal' => '0.0000',
-                    'shift_cash_out' => '0.0000',
                     'total' => '0.0000',
                 ];
             }

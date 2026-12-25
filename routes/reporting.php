@@ -198,6 +198,10 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         ->middleware(['can:dashboard_reports.view', 'can:shifts_cash_movements.view'])
         ->name('reports.expenses');
 
+    Route::livewire('reports/cash-flows', 'platform::reports.cash-flows')
+        ->middleware(['can:dashboard_reports.view', 'can:shifts_cash_movements.view'])
+        ->name('reports.cash-flows');
+
     foreach (['product-sales' => 'sales', 'current-inventory' => 'inventory', 'daily-branch-sales' => 'daily'] as $path => $type) {
         Route::get('reports/'.$path, function (Request $request, PhaseOneReports $reports) use ($type) {
             /** @var User $user */
