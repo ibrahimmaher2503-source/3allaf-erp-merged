@@ -28,7 +28,7 @@ use InvalidArgumentException;
 
 final class ReversePurchaseInvoiceAction
 {
-    public function execute(int $id, string $reason, ?int $expectedVersion = null): PurchaseInvoice
+    public function execute(int $id, string $reason, ?int $expectedVersion = null, bool $reverseLinkedPayment = true): PurchaseInvoice
     {
         Gate::authorize('purchase_invoices.reverse');
         $actor = Auth::user();
@@ -40,7 +40,7 @@ final class ReversePurchaseInvoiceAction
             throw new InvalidArgumentException(__('A reversal reason is required.'));
         }
 
-        return DB::transaction(function () use ($actor, $actorId, $id, $reason, $expectedVersion): PurchaseInvoice {
+        return DB::transaction(function () use ($actor, $actorId, $id, $reason, $expectedVersion, $reverseLinkedPayment): PurchaseInvoice {
             $visibleStoreIds = Store::query()->visibleTo($actor)->select('id');
             $invoice = PurchaseInvoice::query()
                 ->whereIn('store_id', $visibleStoreIds)
@@ -63,11 +63,18 @@ final class ReversePurchaseInvoiceAction
             if (StockTransfer::query()->where('purchase_invoice_id', $invoice->id)->whereNotIn('status', ['cancelled', 'reversed'])->exists()) {
                 throw new InvalidArgumentException(__('Correct linked distribution transfers before reversing this invoice.'));
             }
+            if ($invoice->supplierReturns()->whereNotIn('status', ['rejected', 'cancelled', 'reversed'])->exists()) {
+                throw new InvalidArgumentException(__('Reverse or cancel linked supplier returns before reversing this invoice.'));
+            }
             $movements = StockMovement::query()->where('source_type', PurchaseInvoice::class)->where('source_id', $invoice->id)->whereIn('movement_type', ['purchase_receipt', 'purchase_distribution_in'])->lockForUpdate()->get();
             if ($movements->isEmpty()) {
                 throw new InvalidArgumentException(__('No receipt movement exists to reverse.'));
             }
             $purchaseOrderLines = $this->validateReversal($invoice, $movements);
+
+            $reversedPayment = $reverseLinkedPayment
+                ? app(ReverseLinkedPurchasePaymentAction::class)->execute($actor, $invoice, $reason, ability: 'purchase_invoices.reverse')
+                : null;
 
             $reversalMovementIds = [];
             foreach ($movements as $movement) {
@@ -122,7 +129,7 @@ final class ReversePurchaseInvoiceAction
             if (SupplierPayableEntry::query()->where('source_type', 'purchase_invoice')->where('source_id', $invoice->id)->exists()) {
                 app(PostSupplierPayableEntryAction::class)->execute($invoice->supplier_id, $invoice->store_id, 'purchase_invoice_reversal', $invoice->id, bcsub('0', (string) $invoice->total_amount, 4), $actorId);
             }
-            app(RecordAuditEvent::class)->execute(category: 'procurement', event: 'reverse_purchase_invoice', source: $invoice, before: $before, after: $invoice->only(['status', 'cancelled_at', 'cancelled_by', 'cancel_reason', 'lock_version']), storeId: $invoice->store_id, reasonText: $reason, metadata: ['stock_reversed' => true, 'reversal_movement_ids' => $reversalMovementIds, 'correction_request_id' => $requestId]);
+            app(RecordAuditEvent::class)->execute(category: 'procurement', event: 'reverse_purchase_invoice', source: $invoice, before: $before, after: $invoice->only(['status', 'cancelled_at', 'cancelled_by', 'cancel_reason', 'lock_version']), storeId: $invoice->store_id, reasonText: $reason, metadata: ['stock_reversed' => true, 'reversal_movement_ids' => $reversalMovementIds, 'reversed_linked_payment_id' => $reversedPayment?->id, 'correction_request_id' => $requestId]);
 
             return $invoice->fresh(['lines']);
         });

@@ -13,6 +13,8 @@ use App\Modules\Platform\Models\Store;
 use App\Modules\Platform\Models\BranchSellingStore;
 use App\Modules\Platform\Models\Company;
 use App\Modules\Platform\Support\DefaultOperatingContext;
+use App\Modules\Purchasing\Actions\AdjustPurchaseInvoicePaymentAction;
+use App\Modules\Purchasing\Actions\AmendPurchaseInvoiceAction;
 use App\Modules\Purchasing\Actions\ApprovePurchaseInvoiceAction;
 use App\Modules\Purchasing\Actions\CancelPurchaseInvoiceAction;
 use App\Modules\Purchasing\Actions\RejectPurchaseInvoiceAction;
@@ -21,9 +23,11 @@ use App\Modules\Purchasing\Actions\SaveAndPostPurchaseInvoiceAction;
 use App\Modules\Purchasing\Actions\SavePurchaseDistributionAction;
 use App\Modules\Purchasing\Actions\DeletePurchaseDraftAction;
 use App\Modules\Purchasing\Models\PurchaseInvoice;
+use App\Modules\Purchasing\Models\SupplierPayment;
 use App\Modules\Purchasing\Queries\SupplierProductPrice;
 use App\Modules\Purchasing\Services\PurchaseInvoiceCalculator;
 use App\Modules\Pricing\Services\PriceListResolver;
+use App\Modules\Retail\Enums\ShiftState;
 use Flux\Flux;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Facades\Auth;
@@ -82,6 +86,45 @@ new #[Title('Purchase Invoices')] class extends Component
     public string $transitionReason = '';
 
     public ?int $editingInvoiceId = null;
+
+    /** Amendment mode: reverse an approved invoice and post its edited replacement atomically. */
+    public ?int $amendingInvoiceId = null;
+
+    public string $amendingInvoiceNumber = '';
+
+    public string $amendReason = '';
+
+    public bool $amendPaymentLocked = false;
+
+    public ?string $amendLockedPaymentSummary = null;
+
+    /** Cash-payment-only adjustment modal (does not touch items, stock, or WAC). */
+    public bool $showPaymentAdjustModal = false;
+
+    public ?int $paymentAdjustInvoiceId = null;
+
+    public string $paymentAdjustInvoiceNumber = '';
+
+    public string $paymentAdjustInvoiceTotal = '0.00';
+
+    public string $paymentAdjustCurrency = 'EGP';
+
+    public ?string $paymentAdjustCurrentSummary = null;
+
+    public bool $paymentAdjustLocked = false;
+
+    public string $paymentAdjustAmount = '';
+
+    public string $paymentAdjustMethodId = '';
+
+    public string $paymentAdjustCashAccountId = '';
+
+    public string $paymentAdjustReason = '';
+
+    public function updatedPaymentAdjustMethodId(): void
+    {
+        $this->paymentAdjustCashAccountId = '';
+    }
 
     /** Idempotency token of the open new-invoice form: a repeated submit cannot post twice. */
     public string $formToken = '';
@@ -159,6 +202,11 @@ new #[Title('Purchase Invoices')] class extends Component
         Gate::authorize('purchase_invoices.draft');
         $this->resetValidation();
         $this->editingInvoiceId = null;
+        $this->amendingInvoiceId = null;
+        $this->amendingInvoiceNumber = '';
+        $this->amendReason = '';
+        $this->amendPaymentLocked = false;
+        $this->amendLockedPaymentSummary = null;
         $this->invoiceForm = [
             'supplier_id' => '',
             'store_id' => '',
@@ -293,6 +341,11 @@ new #[Title('Purchase Invoices')] class extends Component
 
         $this->resetValidation();
         $this->editingInvoiceId = $invoice->id;
+        $this->amendingInvoiceId = null;
+        $this->amendingInvoiceNumber = '';
+        $this->amendReason = '';
+        $this->amendPaymentLocked = false;
+        $this->amendLockedPaymentSummary = null;
         $this->formToken = '';
         $this->payNowAmount = '';
         $this->payNowMethodId = '';
@@ -325,6 +378,182 @@ new #[Title('Purchase Invoices')] class extends Component
         $this->confirmedSupplierId = (string) $invoice->supplier_id;
         $this->supplierProductsOnly = false;
         $this->showFormModal = true;
+    }
+
+    public function openAmendModal(int $id): void
+    {
+        Gate::authorize('purchase_invoices.reverse');
+        Gate::authorize('purchase_invoices.draft');
+        $actor = auth()->user();
+        abort_unless($actor instanceof User, 403);
+        $visibleStoreIds = Store::query()->visibleTo($actor)->select('id');
+        $invoice = PurchaseInvoice::query()
+            ->whereIn('store_id', $visibleStoreIds)
+            ->with(['lines.product', 'supplier', 'store'])
+            ->findOrFail($id);
+        abort_if($invoice->status !== 'approved', 422, __('Only approved invoices can be amended.'));
+
+        $this->resetValidation();
+        $this->editingInvoiceId = null;
+        $this->amendingInvoiceId = $invoice->id;
+        $this->amendingInvoiceNumber = $invoice->invoice_number ?: ('#'.$invoice->id);
+        $this->amendReason = '';
+        $this->formToken = '';
+        $this->invoiceForm = [
+            'supplier_id' => (string) $invoice->supplier_id,
+            'store_id' => (string) $invoice->store_id,
+            'purchase_order_id' => $invoice->purchase_order_id ? (string) $invoice->purchase_order_id : '',
+            'supplier_reference' => $invoice->supplier_reference ?: '',
+            'invoice_date' => $invoice->invoice_date?->format('Y-m-d') ?: now()->toDateString(),
+            'currency_code' => $invoice->currency_code ?: 'EGP',
+            'notes' => $invoice->notes ?: '',
+            'lock_version' => $invoice->lock_version,
+        ];
+        $this->lineItems = $invoice->lines->map(function ($line) use ($invoice): array {
+            $factor = (float) ($line->conversion_factor_snapshot ?? 1) > 0 ? (string) $line->conversion_factor_snapshot : '1';
+
+            return [
+                'product_id' => (string) $line->product_id,
+                'product_unit_id' => $line->product_unit_id ? (string) $line->product_unit_id : '',
+                'purchase_order_line_id' => $line->purchase_order_line_id ? (string) $line->purchase_order_line_id : '',
+                'quantity' => \App\Support\ProductQuantity::format($line->entered_quantity ?? $line->paidQuantity()),
+                'unit_cost' => (string) ($line->entered_unit_price ?? $line->unit_cost),
+                'base_consumer_price' => (string) ($line->base_consumer_price ?? $line->product?->sale_price ?? 0),
+                'discount_type' => $line->discount_type ?: '',
+                'discount_value' => (string) $line->discount_value,
+                'bonus_quantity' => \App\Support\ProductQuantity::format(bcdiv((string) ($line->bonus_quantity ?? '0'), $factor, 6)),
+                'price_source' => 'saved_draft_cost',
+                'price_date' => '',
+                'price_currency' => $invoice->currency_code ?: 'EGP',
+            ];
+        })->all();
+        $this->lineItems = $this->lineItems ?: [$this->emptyLine()];
+
+        $linked = SupplierPayment::findActiveForPurchaseInvoice($invoice->id);
+        $this->amendPaymentLocked = false;
+        $this->amendLockedPaymentSummary = null;
+        if ($linked !== null) {
+            $linked->loadMissing(['paymentMethod', 'shift', 'cashAccount']);
+            $isAr = str_starts_with(app()->getLocale(), 'ar');
+            $methodLabel = $linked->paymentMethod ? ($isAr ? $linked->paymentMethod->name_ar : ($linked->paymentMethod->name_en ?: $linked->paymentMethod->name_ar)) : '—';
+            if ($linked->shift_id !== null && $linked->shift?->status !== ShiftState::Open) {
+                $this->amendPaymentLocked = true;
+                $this->amendLockedPaymentSummary = $isAr
+                    ? sprintf('يوجد دفع فوري مسجّل بمبلغ %s %s (%s) على وردية مغلقة (#%d) — سيبقى محفوظًا كما هو حفاظًا على جرد الوردية، ويمكنك تعديل الأصناف والأسعار هنا.', number_format((float) $linked->amount, 2), $linked->currency_code, $methodLabel, $linked->shift_id)
+                    : sprintf('Linked payment of %s %s (%s) is on closed shift #%d and will stay untouched. You can amend items and prices here.', number_format((float) $linked->amount, 2), $linked->currency_code, $methodLabel, $linked->shift_id);
+                $this->payNowAmount = '';
+                $this->payNowMethodId = '';
+                $this->payNowCashAccountId = '';
+            } else {
+                $this->payNowAmount = number_format((float) $linked->amount, 2, '.', '');
+                $this->payNowMethodId = (string) $linked->payment_method_id;
+                $this->payNowCashAccountId = $linked->cash_account_id ? (string) $linked->cash_account_id : '';
+            }
+        } else {
+            $this->payNowAmount = '';
+            $this->payNowMethodId = '';
+            $this->payNowCashAccountId = '';
+        }
+
+        $this->confirmedSupplierId = (string) $invoice->supplier_id;
+        $this->supplierProductsOnly = false;
+        $this->showFormModal = true;
+    }
+
+    public function openPaymentAdjustModal(int $id): void
+    {
+        Gate::authorize('purchase_invoices.approve');
+        $actor = auth()->user();
+        abort_unless($actor instanceof User, 403);
+        $visibleStoreIds = Store::query()->visibleTo($actor)->select('id');
+        $invoice = PurchaseInvoice::query()
+            ->whereIn('store_id', $visibleStoreIds)
+            ->with(['supplier', 'store'])
+            ->findOrFail($id);
+        abort_if($invoice->status !== 'approved', 422, __('Only approved invoices can have their cash payment adjusted.'));
+
+        $this->resetValidation();
+        $this->paymentAdjustInvoiceId = $invoice->id;
+        $this->paymentAdjustInvoiceNumber = $invoice->invoice_number ?: ('#'.$invoice->id);
+        $this->paymentAdjustInvoiceTotal = number_format((float) $invoice->total_amount, 2, '.', '');
+        $this->paymentAdjustCurrency = strtoupper((string) ($invoice->currency_code ?: 'EGP'));
+        $this->paymentAdjustReason = '';
+        $this->paymentAdjustLocked = false;
+        $this->paymentAdjustCurrentSummary = null;
+
+        $linked = SupplierPayment::findActiveForPurchaseInvoice($invoice->id);
+        if ($linked !== null) {
+            $linked->loadMissing(['paymentMethod', 'shift', 'cashAccount']);
+            $isAr = str_starts_with(app()->getLocale(), 'ar');
+            $methodLabel = $linked->paymentMethod ? ($isAr ? $linked->paymentMethod->name_ar : ($linked->paymentMethod->name_en ?: $linked->paymentMethod->name_ar)) : '—';
+            $channel = $linked->shift_id !== null
+                ? ($isAr ? 'وردية #'.$linked->shift_id : 'Shift #'.$linked->shift_id)
+                : ($linked->cashAccount ? ($isAr ? $linked->cashAccount->name_ar : ($linked->cashAccount->name_en ?: $linked->cashAccount->name_ar)) : '—');
+            $this->paymentAdjustCurrentSummary = sprintf('%s %s · %s · %s', number_format((float) $linked->amount, 2), $linked->currency_code, $methodLabel, $channel);
+            $this->paymentAdjustAmount = number_format((float) $linked->amount, 2, '.', '');
+            $this->paymentAdjustMethodId = (string) $linked->payment_method_id;
+            $this->paymentAdjustCashAccountId = $linked->cash_account_id ? (string) $linked->cash_account_id : '';
+            if ($linked->shift_id !== null && $linked->shift?->status !== ShiftState::Open) {
+                $this->paymentAdjustLocked = true;
+            }
+        } else {
+            $this->paymentAdjustAmount = '';
+            $this->paymentAdjustMethodId = '';
+            $this->paymentAdjustCashAccountId = '';
+        }
+
+        $this->showPaymentAdjustModal = true;
+    }
+
+    public function savePaymentAdjustment(AdjustPurchaseInvoicePaymentAction $action): void
+    {
+        Gate::authorize('purchase_invoices.approve');
+        $this->resetValidation();
+        $isAr = str_starts_with(app()->getLocale(), 'ar');
+
+        $rules = [
+            'paymentAdjustReason' => 'required|string|min:3|max:500',
+        ];
+        $hasAmount = trim($this->paymentAdjustAmount) !== '' && bccomp((string) (is_numeric($this->paymentAdjustAmount) ? $this->paymentAdjustAmount : '0'), '0', 2) > 0;
+        if (trim($this->paymentAdjustAmount) !== '') {
+            $rules['paymentAdjustAmount'] = 'numeric|gte:0';
+        }
+        if ($hasAmount) {
+            $rules['paymentAdjustMethodId'] = 'required|integer|exists:payment_methods,id';
+            $rules['paymentAdjustCashAccountId'] = 'nullable|integer|exists:cash_accounts,id';
+        }
+        $this->validate($rules, attributes: [
+            'paymentAdjustReason' => $isAr ? 'سبب التعديل' : 'Reason',
+            'paymentAdjustAmount' => $isAr ? 'المبلغ النقدي الجديد' : 'New cash amount',
+            'paymentAdjustMethodId' => $isAr ? 'طريقة الدفع' : 'Payment method',
+            'paymentAdjustCashAccountId' => $isAr ? 'الخزينة النقدية' : 'Cash account',
+        ]);
+
+        try {
+            $result = $action->execute(
+                (int) $this->paymentAdjustInvoiceId,
+                $this->paymentAdjustReason,
+                $hasAmount ? [
+                    'amount' => bcadd($this->paymentAdjustAmount, '0', 2),
+                    'method_id' => (int) $this->paymentAdjustMethodId,
+                    'cash_account_id' => $this->paymentAdjustCashAccountId !== '' ? (int) $this->paymentAdjustCashAccountId : null,
+                ] : null,
+            );
+            $this->showPaymentAdjustModal = false;
+            $this->paymentAdjustInvoiceId = null;
+            $msg = $result['new_payment'] !== null
+                ? __('Invoice cash payment updated successfully.')
+                : __('Linked invoice cash payment removed and reversed.');
+            Flux::toast($msg, variant: 'success');
+        } catch (\Illuminate\Validation\ValidationException $exception) {
+            throw $exception;
+        } catch (\InvalidArgumentException $exception) {
+            $this->addError('paymentAdjustError', $exception->getMessage());
+            Flux::toast($exception->getMessage(), variant: 'danger');
+        } catch (Throwable $exception) {
+            $this->addError('paymentAdjustError', \App\Support\UserSafeError::message($exception));
+            Flux::toast(\App\Support\UserSafeError::message($exception), variant: 'danger');
+        }
     }
 
     public function updatedInvoiceFormSupplierId($supplierId): void
@@ -645,7 +874,14 @@ new #[Title('Purchase Invoices')] class extends Component
         $actor = Auth::user();
         abort_unless($actor instanceof User, 403);
         $visibleStoreIds = Store::query()->visibleTo($actor)->select('id');
-        if ($this->editingInvoiceId !== null) {
+        $isAmending = $this->amendingInvoiceId !== null;
+        if ($isAmending) {
+            Gate::authorize('purchase_invoices.reverse');
+            $original = PurchaseInvoice::query()->whereIn('store_id', $visibleStoreIds)->findOrFail($this->amendingInvoiceId);
+            $this->invoiceForm['store_id'] = (string) $original->store_id;
+            $this->invoiceForm['purchase_order_id'] = (string) ($original->purchase_order_id ?? '');
+            $this->updatedInvoiceFormStoreId();
+        } elseif ($this->editingInvoiceId !== null) {
             $draft = PurchaseInvoice::query()->whereIn('store_id', $visibleStoreIds)->findOrFail($this->editingInvoiceId);
             $this->invoiceForm['store_id'] = (string) $draft->store_id;
             $this->invoiceForm['purchase_order_id'] = (string) ($draft->purchase_order_id ?? '');
@@ -659,7 +895,14 @@ new #[Title('Purchase Invoices')] class extends Component
             }
             $this->updatedInvoiceFormStoreId();
         }
-        $payNow = trim($this->payNowAmount) !== '' && Gate::allows('purchase_invoices.approve');
+        $payNow = trim($this->payNowAmount) !== '' && bccomp((string) (is_numeric($this->payNowAmount) ? $this->payNowAmount : '0'), '0', 2) > 0 && Gate::allows('purchase_invoices.approve');
+        if ($isAmending) {
+            $this->validate([
+                'amendReason' => 'required|string|min:3|max:500',
+            ], attributes: [
+                'amendReason' => str_starts_with(app()->getLocale(), 'ar') ? 'سبب التعديل' : 'Amendment reason',
+            ]);
+        }
         if ($payNow) {
             $this->validate([
                 'payNowAmount' => 'required|decimal:0,2|gt:0',
@@ -687,19 +930,42 @@ new #[Title('Purchase Invoices')] class extends Component
         ]);
 
         try {
-            $invoice = $action->execute(
-                data: $this->invoiceForm,
-                lines: $this->lineItems,
-                id: $this->editingInvoiceId,
-                expectedVersion: $this->editingInvoiceId ? (int) $this->invoiceForm['lock_version'] : null,
-                formToken: $this->editingInvoiceId ? null : $this->formToken,
-                payNow: $payNow ? ['amount' => $this->payNowAmount, 'method_id' => (int) $this->payNowMethodId, 'cash_account_id' => $this->payNowCashAccountId !== '' ? (int) $this->payNowCashAccountId : null] : null,
-            );
-            $this->showFormModal = false;
-            $this->payNowAmount = '';
-            $this->formToken = '';
-            Flux::toast($payNow ? __('Purchase invoice posted and the supplier payment recorded.') : __('Purchase invoice saved and posted to stock.'), variant: 'success');
-            $this->editingInvoiceId = $invoice->id;
+            $payNowPayload = $payNow ? ['amount' => bcadd($this->payNowAmount, '0', 2), 'method_id' => (int) $this->payNowMethodId, 'cash_account_id' => $this->payNowCashAccountId !== '' ? (int) $this->payNowCashAccountId : null] : null;
+            if ($isAmending) {
+                $invoice = app(AmendPurchaseInvoiceAction::class)->execute(
+                    originalInvoiceId: (int) $this->amendingInvoiceId,
+                    expectedVersion: (int) $this->invoiceForm['lock_version'],
+                    reason: $this->amendReason,
+                    data: $this->invoiceForm,
+                    lines: $this->lineItems,
+                    payNow: $payNowPayload,
+                    keepClosedShiftPayment: $this->amendPaymentLocked,
+                );
+                $this->amendingInvoiceId = null;
+                $this->amendingInvoiceNumber = '';
+                $this->amendReason = '';
+                $this->amendPaymentLocked = false;
+                $this->amendLockedPaymentSummary = null;
+                $this->showFormModal = false;
+                $this->payNowAmount = '';
+                $this->formToken = '';
+                Flux::toast(__('Purchase invoice amended and posted successfully.'), variant: 'success');
+                $this->editingInvoiceId = $invoice->id;
+            } else {
+                $invoice = $action->execute(
+                    data: $this->invoiceForm,
+                    lines: $this->lineItems,
+                    id: $this->editingInvoiceId,
+                    expectedVersion: $this->editingInvoiceId ? (int) $this->invoiceForm['lock_version'] : null,
+                    formToken: $this->editingInvoiceId ? null : $this->formToken,
+                    payNow: $payNowPayload,
+                );
+                $this->showFormModal = false;
+                $this->payNowAmount = '';
+                $this->formToken = '';
+                Flux::toast($payNow ? __('Purchase invoice posted and the supplier payment recorded.') : __('Purchase invoice saved and posted to stock.'), variant: 'success');
+                $this->editingInvoiceId = $invoice->id;
+            }
         } catch (\Illuminate\Validation\ValidationException $exception) {
             throw $exception;
         } catch (\InvalidArgumentException $exception) {
@@ -885,12 +1151,36 @@ new #[Title('Purchase Invoices')] class extends Component
             ->paginate(20);
 
         $stores = Store::query()->visibleTo($actor)->where('status', 'active')->orderBy('name_en')->get();
+        $approvedPageIds = $invoices->getCollection()->where('status', 'approved')->pluck('id')->all();
+        $linkedPaymentsByInvoice = [];
+        if ($approvedPageIds !== []) {
+            $paymentRows = SupplierPayment::query()
+                ->with(['paymentMethod', 'shift', 'cashAccount'])
+                ->where('status', 'approved')
+                ->where(function ($q) use ($approvedPageIds): void {
+                    foreach ($approvedPageIds as $invId) {
+                        $prefix = SupplierPayment::INVOICE_PAY_NOW_PREFIX.$invId;
+                        $q->orWhere('idempotency_key', $prefix)
+                            ->orWhere('idempotency_key', 'like', $prefix.':%');
+                    }
+                })
+                ->orderByDesc('id')
+                ->get();
+            foreach ($paymentRows as $pRow) {
+                if (preg_match('/^PURCHASE-INVOICE-PAY-NOW:(\d+)(?::|$)/', (string) $pRow->idempotency_key, $m)) {
+                    $invKey = (int) $m[1];
+                    $linkedPaymentsByInvoice[$invKey] ??= $pRow;
+                }
+            }
+        }
         $receivingInvoice = $this->showReceiving && $this->editingInvoiceId ? PurchaseInvoice::query()->whereIn('store_id', Store::query()->visibleTo(Auth::user())->select('id'))->with(['lines.product','store'])->find($this->editingInvoiceId) : null;
+        $adjustInvoice = $this->showPaymentAdjustModal && $this->paymentAdjustInvoiceId ? PurchaseInvoice::query()->whereIn('store_id', Store::query()->visibleTo(Auth::user())->select('id'))->with('store')->find($this->paymentAdjustInvoiceId) : null;
+        $needPayNowOptions = $this->showReceiving || $this->showFormModal || $this->showPaymentAdjustModal;
         $payNowActiveShift = null;
-        if ($this->showReceiving || $this->showFormModal) {
-            $payNowStore = $receivingInvoice?->store ?? ($this->invoiceForm['store_id'] !== '' ? $stores->firstWhere('id', (int) $this->invoiceForm['store_id']) : ($stores->count() === 1 ? $stores->first() : null));
+        if ($needPayNowOptions) {
+            $payNowStore = $adjustInvoice?->store ?? $receivingInvoice?->store ?? ($this->invoiceForm['store_id'] !== '' ? $stores->firstWhere('id', (int) $this->invoiceForm['store_id']) : ($stores->count() === 1 ? $stores->first() : null));
             $payNowCompanyId = (int) ($payNowStore?->company_id ?: $stores->first()?->company_id ?: 0);
-            $payNowCurrency = strtoupper((string) ($receivingInvoice?->currency_code ?: ($this->invoiceForm['currency_code'] ?: 'EGP')));
+            $payNowCurrency = strtoupper((string) ($adjustInvoice?->currency_code ?: ($receivingInvoice?->currency_code ?: ($this->invoiceForm['currency_code'] ?: 'EGP'))));
             if ($payNowCompanyId > 0) {
                 $drawerResolver = app(\App\Modules\Retail\Support\ActivePosDrawerResolver::class);
                 $payNowActiveShift = $drawerResolver->resolveForCashOperation($actor, $payNowCompanyId, $payNowCurrency, $payNowStore?->id);
@@ -899,14 +1189,15 @@ new #[Title('Purchase Invoices')] class extends Component
 
         return view('purchasing.invoices', [
             'invoices' => $invoices,
+            'linkedPaymentsByInvoice' => $linkedPaymentsByInvoice,
             'suppliers' => Supplier::query()->where('status', 'active')->orderBy('name_en')->get(),
             'stores' => $stores,
             'productResults' => $this->searchProducts($actor),
             'lineProducts' => Product::query()->with('productUnits.unit')->whereIn('id', collect($this->lineItems)->pluck('product_id')->filter()->map(fn($id)=>(int)$id))->get()->keyBy('id'),
             'categories' => Category::query()->where('status','active')->orderBy('name_en')->get(),
             'brands' => Brand::query()->where('status','active')->orderBy('name_en')->get(),
-            'payNowMethods' => ($this->showReceiving || $this->showFormModal) ? \App\Modules\Platform\Models\PaymentMethod::query()->where('status', 'active')->whereNotIn('type', ['gift_card'])->orderBy('id')->get() : collect(),
-            'payNowCashAccounts' => ($this->showReceiving || $this->showFormModal) ? \App\Modules\CashControl\Models\CashAccount::query()->where('type', 'cash')->where('status', 'active')->orderBy('id')->get() : collect(),
+            'payNowMethods' => $needPayNowOptions ? \App\Modules\Platform\Models\PaymentMethod::query()->where('status', 'active')->whereNotIn('type', ['gift_card'])->orderBy('id')->get() : collect(),
+            'payNowCashAccounts' => $needPayNowOptions ? \App\Modules\CashControl\Models\CashAccount::query()->where('type', 'cash')->where('status', 'active')->orderBy('id')->get() : collect(),
             'payNowActiveShift' => $payNowActiveShift,
             'receivingInvoice' => $receivingInvoice,
             'distributionInvoice' => $this->showDistribution && $this->editingInvoiceId ? PurchaseInvoice::query()->whereIn('store_id', Store::query()->visibleTo(Auth::user())->select('id'))->with(['lines.product','distributions.destination'])->find($this->editingInvoiceId) : null,
@@ -1111,7 +1402,7 @@ new #[Title('Purchase Invoices')] class extends Component
                     <div class="min-w-0"><div class="text-[11px] text-text-muted">{{ str_starts_with(app()->getLocale(), 'ar') ? 'المورد' : 'Supplier' }}</div><div class="break-words leading-tight" title="{{ \App\Support\HumanName::name($invoice->supplier) }}">{{ \App\Support\HumanName::name($invoice->supplier) }}</div></div>
                     <div class="min-w-0"><div class="text-[11px] text-text-muted">{{ __('Store') }}</div><div class="break-words leading-tight" title="{{ \App\Support\HumanName::name($invoice->store) }}">{{ \App\Support\HumanName::name($invoice->store) }}</div></div>
                     <div><div class="text-[11px] text-text-muted">{{ __('Date') }}</div><div class="whitespace-nowrap tabular-nums" dir="ltr">{{ $invoice->invoice_date?->format('Y-m-d') }}</div></div>
-                    <div><div class="text-[11px] text-text-muted">{{ __('Total') }}</div><x-money :amount="$invoice->total_amount" :currency="$invoice->currency_code" /></div>
+                    <div><div class="text-[11px] text-text-muted">{{ __('Total') }}</div><x-money :amount="$invoice->total_amount" :currency="$invoice->currency_code" />@if($invoice->status === 'approved' && isset($linkedPaymentsByInvoice[$invoice->id]))<div class="mt-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300" dir="ltr">{{ __('Paid with invoice:') }} {{ number_format((float) $linkedPaymentsByInvoice[$invoice->id]->amount, 2) }} {{ $linkedPaymentsByInvoice[$invoice->id]->currency_code }}</div>@endif</div>
                     <div class="min-w-0"><div class="text-[11px] text-text-muted">{{ __('Current stage') }}</div><div class="break-words font-medium leading-tight">{{ $stage }}</div></div>
                     <div class="min-w-0"><div class="text-[11px] text-text-muted">{{ __('Next required action') }}</div><div class="break-words font-medium leading-tight">{{ $nextAction }}</div></div>
                     <div class="col-span-2 min-w-0 md:col-span-1"><div class="text-[11px] text-text-muted">{{ __('Actions') }}</div><div class="flex items-center gap-1 whitespace-nowrap pb-1">
@@ -1167,6 +1458,12 @@ new #[Title('Purchase Invoices')] class extends Component
                                             <flux:menu.item as="button" type="button" wire:click="openTransitionModal('cancel', {{ $invoice->id }})">{{ __('Cancel') }}</flux:menu.item>
                                         @endcan
                                     @elseif ($invoice->status === 'approved')
+                                        @if (auth()->user()?->can('purchase_invoices.reverse') && auth()->user()?->can('purchase_invoices.draft'))
+                                            <flux:menu.item as="button" type="button" icon="pencil-square" wire:click="openAmendModal({{ $invoice->id }})">{{ __('Edit invoice (items / cash)') }}</flux:menu.item>
+                                        @endif
+                                        @can('purchase_invoices.approve')
+                                            <flux:menu.item as="button" type="button" icon="banknotes" wire:click="openPaymentAdjustModal({{ $invoice->id }})">{{ __('Edit cash payment only') }}</flux:menu.item>
+                                        @endcan
                                         @can('purchase_invoices.print_labels')
                                             @foreach($invoice->distributions->whereNotNull('effective_selling_price')->unique('destination_store_id') as $allocation)
                                                 <flux:menu.item :href="route('purchasing.invoices.destination-labels',[$invoice,$allocation->destination_store_id])">{{ __('Labels') }} · {{ str_starts_with(app()->getLocale(), 'ar')?$allocation->destination?->name_ar:($allocation->destination?->name_en?:$allocation->destination?->name_ar) }}</flux:menu.item>
@@ -1194,8 +1491,17 @@ new #[Title('Purchase Invoices')] class extends Component
 
     @if ($showFormModal)
         <flux:card class="space-y-3 p-3 sm:p-4" aria-label="{{ __('Stage 1 — Purchase invoice') }}" data-purchase-invoice-editor x-on:purchase-line-label-ready.window="if (window.purchaseLabelWindow) { window.purchaseLabelWindow.location = $event.detail.url; window.purchaseLabelWindow = null }" x-on:purchase-line-label-error.window="window.purchaseLabelWindow?.close(); window.purchaseLabelWindow = null">
-            <form wire:submit.prevent="saveInvoice" wire:confirm="{{ __('Post this invoice to stock and the supplier account now?') }}" class="space-y-4" data-product-line-editor data-authoritative-financial-preview data-autofocus="true">
-                <div class="flex flex-wrap items-center justify-between gap-2"><flux:heading size="lg">{{ __('Stage 1 — Purchase invoice') }}</flux:heading><x-context-help :title="__('Stage 1 — Purchase invoice')" :label="__('Open contextual help')"><p>{{ __('Scan or search products, then save the invoice safely as a draft.') }}</p><p>{{ __('Purchase cost uses only the latest approved cost for this product and supplier in the current company. If no history exists, the cost starts at zero.') }}</p><p>{{ __('The Base Consumer Price List 0 value is a separate selling price and is never used as purchase cost. Line and invoice totals use the supplier-gross unit cost, less any configured discount.') }}</p></x-context-help></div>
+            <form wire:submit.prevent="saveInvoice" wire:confirm="{{ $amendingInvoiceId ? __('Reverse the original invoice and post the amended version now?') : __('Post this invoice to stock and the supplier account now?') }}" class="space-y-4" data-product-line-editor data-authoritative-financial-preview data-autofocus="true">
+                <div class="flex flex-wrap items-center justify-between gap-2"><flux:heading size="lg">{{ $amendingInvoiceId ? __('Edit approved purchase invoice') : __('Stage 1 — Purchase invoice') }}</flux:heading><x-context-help :title="__('Stage 1 — Purchase invoice')" :label="__('Open contextual help')"><p>{{ __('Scan or search products, then save the invoice safely as a draft.') }}</p><p>{{ __('Purchase cost uses only the latest approved cost for this product and supplier in the current company. If no history exists, the cost starts at zero.') }}</p><p>{{ __('The Base Consumer Price List 0 value is a separate selling price and is never used as purchase cost. Line and invoice totals use the supplier-gross unit cost, less any configured discount.') }}</p></x-context-help></div>
+                @if ($amendingInvoiceId)
+                    <flux:callout icon="pencil-square" variant="warning">
+                        {{ __('Amending approved invoice :number — saving reverses the old invoice and posts the edited version atomically. Cancelling leaves the original invoice untouched.', ['number' => $amendingInvoiceNumber]) }}
+                    </flux:callout>
+                    <div>
+                        <flux:input wire:model="amendReason" :label="__('Amendment reason')" :placeholder="__('e.g. Adjusted quantity, price, or cash paid')" required />
+                        <flux:error name="amendReason" />
+                    </div>
+                @endif
                 @if (filled($invoiceForm['purchase_order_id']))
                     <input type="hidden" wire:model="invoiceForm.purchase_order_id" />
                     <flux:callout icon="inbox-arrow-down" variant="info">
@@ -1281,7 +1587,7 @@ new #[Title('Purchase Invoices')] class extends Component
                 @can('purchase_invoices.approve')
                     {{-- Owner-approved: optional supplier payment recorded in the same step as posting. --}}
                     <section class="space-y-3 rounded-lg border border-sky-200 bg-sky-50/60 p-3 dark:border-sky-900 dark:bg-sky-950/30" data-pay-now x-data="{ cashMethods: @js($payNowMethods->filter->isCash()->pluck('id')->map(fn ($id) => (string) $id)->values()) }">
-                        <div><flux:heading size="sm">{{ __('Pay the supplier now (optional)') }}</flux:heading><flux:text class="text-xs">{{ __('Leave empty to add the whole invoice to the supplier account, or enter the amount paid now to deduct it directly from the supplier running balance.') }}</flux:text></div>
+                        <div><flux:heading size="sm">{{ $amendPaymentLocked ? __('Additional new payment (optional)') : __('Pay the supplier now (optional)') }}</flux:heading><flux:text class="text-xs">{{ $amendPaymentLocked ? $amendLockedPaymentSummary : __('Leave empty to add the whole invoice to the supplier account, or enter the amount paid now to deduct it directly from the supplier running balance.') }}</flux:text></div>
                         <div class="grid gap-3 sm:grid-cols-3">
                             <flux:input wire:model.live.debounce.300ms="payNowAmount" type="number" min="0.01" step="0.01" :label="__('Paid now')" :placeholder="__('e.g. :amount', ['amount' => number_format((float) $invoicePreview['total'], 2, '.', '')])" />
                             <flux:select wire:model.live="payNowMethodId" :label="__('Payment method')"><flux:select.option value="">{{ __('Select payment method') }}</flux:select.option>@foreach($payNowMethods as $payMethod)<flux:select.option :value="$payMethod->id">{{ str_starts_with(app()->getLocale(), 'ar') ? $payMethod->name_ar : $payMethod->name_en }}</flux:select.option>@endforeach</flux:select>
@@ -1315,9 +1621,9 @@ new #[Title('Purchase Invoices')] class extends Component
                 <flux:error name="approval" />
 
                 <div class="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-3">
-                    <flux:text class="me-auto text-xs">{{ __('Saving posts the invoice immediately: stock increases and the amount is added to the supplier account.') }}</flux:text>
+                    <flux:text class="me-auto text-xs">{{ $amendingInvoiceId ? __('If any validation fails, the original invoice stays completely unchanged.') : __('Saving posts the invoice immediately: stock increases and the amount is added to the supplier account.') }}</flux:text>
                     <flux:button type="button" variant="subtle" wire:click="$set('showFormModal', false)">{{ __('Cancel') }}</flux:button>
-                    <flux:button type="submit" variant="primary" wire:loading.attr="disabled" wire:target="saveInvoice"><span wire:loading.remove wire:target="saveInvoice">{{ __('Save and post') }}</span><span wire:loading wire:target="saveInvoice">{{ __('Posting...') }}</span></flux:button>
+                    <flux:button type="submit" variant="primary" wire:loading.attr="disabled" wire:target="saveInvoice"><span wire:loading.remove wire:target="saveInvoice">{{ $amendingInvoiceId ? __('Save changes and repost invoice') : __('Save and post') }}</span><span wire:loading wire:target="saveInvoice">{{ __('Posting...') }}</span></flux:button>
                 </div>
             </form>
         </flux:card>
@@ -1469,13 +1775,96 @@ new #[Title('Purchase Invoices')] class extends Component
         <flux:modal wire:model.self="showTransitionModal" class="md:max-w-lg">
             <form wire:submit="executeTransition" class="space-y-5">
                 <flux:heading size="lg">{{ $transitionType === 'reverse' ? __('Cancel purchase invoice and reverse its effects') : __(ucfirst($transitionType)).' '.__('purchase invoice') }}</flux:heading>
-                <flux:text>{{ $transitionType === 'reverse' ? __('This cancels the approved invoice, reverses its stock receipt, and restores the previous product costs. It cannot be undone here.') : __('A reason is required and will be written to the audit trail.') }}</flux:text>
+                <flux:text>{{ $transitionType === 'reverse' ? __('This cancels the approved invoice, reverses its stock receipt, linked pay-now payment, and restores the previous product costs. It cannot be undone here.') : __('A reason is required and will be written to the audit trail.') }}</flux:text>
                 <flux:textarea wire:model="transitionReason" :label="__('Reason')" rows="4" required />
                 @error('transitionReason') <flux:text class="text-red-600">{{ $message }}</flux:text> @enderror
                 <div class="flex justify-end gap-2">
                     <flux:button type="button" variant="subtle" wire:click="$set('showTransitionModal', false)">{{ __('Close') }}</flux:button>
                     <flux:button type="submit" variant="danger">{{ $transitionType === 'reverse' ? __('Confirm invoice reversal') : __('Confirm') }}</flux:button>
                 </div>
+            </form>
+        </flux:modal>
+    @endif
+
+    @if ($showPaymentAdjustModal)
+        <flux:modal wire:model.self="showPaymentAdjustModal" class="md:max-w-lg">
+            <form wire:submit="savePaymentAdjustment" class="space-y-4" x-data="{ cashMethods: @js($payNowMethods->filter->isCash()->pluck('id')->map(fn ($id) => (string) $id)->values()) }">
+                <div>
+                    <flux:heading size="lg">{{ __('Edit cash payment only') }} · <span dir="ltr">{{ $paymentAdjustInvoiceNumber }}</span></flux:heading>
+                    <flux:text class="mt-1 text-xs">{{ __('Adjusts only the supplier cash payment linked to this invoice without changing items, stock, or costs — works even after goods are sold.') }}</flux:text>
+                </div>
+
+                <div class="rounded-lg border border-border bg-zinc-50 px-3 py-2 text-xs dark:bg-zinc-900/60">
+                    <div><span class="text-text-muted">{{ __('Invoice total:') }}</span> <strong class="font-mono" dir="ltr">{{ $paymentAdjustInvoiceTotal }} {{ $paymentAdjustCurrency }}</strong></div>
+                    <div class="mt-1"><span class="text-text-muted">{{ __('Current linked payment:') }}</span> <strong>{{ $paymentAdjustCurrentSummary ?: __('No immediate payment recorded with this invoice') }}</strong></div>
+                </div>
+
+                @if ($paymentAdjustLocked)
+                    <flux:callout variant="warning" icon="lock-closed">
+                        {{ __('This invoice cash payment was recorded on a closed POS shift and cannot be altered directly so shift reconciliation stays intact. Record a separate supplier payment or account adjustment instead.') }}
+                    </flux:callout>
+                    <div class="flex justify-end">
+                        <flux:button type="button" variant="subtle" wire:click="$set('showPaymentAdjustModal', false)">{{ __('Close') }}</flux:button>
+                    </div>
+                @else
+                    <flux:input wire:model.live.debounce.300ms="paymentAdjustAmount" type="number" min="0" step="0.01" :label="__('New cash amount (enter 0 or leave empty to remove payment)')" placeholder="0.00" />
+                    <flux:error name="paymentAdjustAmount" />
+
+                    <div x-show="Number($wire.paymentAdjustAmount) > 0" x-cloak class="space-y-3">
+                        <flux:select wire:model.live="paymentAdjustMethodId" :label="__('Payment method')">
+                            <flux:select.option value="">{{ __('Select payment method') }}</flux:select.option>
+                            @foreach ($payNowMethods as $payMethod)
+                                <flux:select.option :value="$payMethod->id">{{ str_starts_with(app()->getLocale(), 'ar') ? $payMethod->name_ar : $payMethod->name_en }}</flux:select.option>
+                            @endforeach
+                        </flux:select>
+                        <flux:error name="paymentAdjustMethodId" />
+
+                        <div x-show="cashMethods.includes(String($wire.paymentAdjustMethodId))" x-cloak class="space-y-1.5">
+                            @if ($payNowActiveShift !== null)
+                                <div class="rounded-lg border border-sky-200 bg-sky-50/80 px-3 py-2 text-xs text-sky-900 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-100">
+                                    <span class="font-semibold">{{ str_starts_with(app()->getLocale(), 'ar') ? 'درج النقدية اليومي (POS):' : 'Daily POS drawer:' }}</span>
+                                    {{ \App\Support\HumanName::name($payNowActiveShift->cashDrawer) }} ({{ str_starts_with(app()->getLocale(), 'ar') ? 'وردية' : 'Shift' }} #{{ $payNowActiveShift->id }})
+                                </div>
+                                <details class="text-xs">
+                                    <summary class="cursor-pointer text-text-muted">{{ str_starts_with(app()->getLocale(), 'ar') ? 'خيار استثنائي: السداد من الخزينة الرئيسية بدل الدرج' : 'Exceptional: use treasury safe instead' }}</summary>
+                                    <div class="pt-1.5">
+                                        <flux:select wire:model="paymentAdjustCashAccountId" :label="__('Cash account')">
+                                            <flux:select.option value="">{{ str_starts_with(app()->getLocale(), 'ar') ? 'تلقائي (درج النقدية اليومي)' : 'Automatic (daily POS drawer)' }}</flux:select.option>
+                                            @foreach ($payNowCashAccounts as $cashAccount)
+                                                <flux:select.option :value="$cashAccount->id">{{ str_starts_with(app()->getLocale(), 'ar') ? $cashAccount->name_ar : ($cashAccount->name_en ?: $cashAccount->name_ar) }}</flux:select.option>
+                                            @endforeach
+                                        </flux:select>
+                                    </div>
+                                </details>
+                            @else
+                                <div class="rounded-lg border border-rose-200 bg-rose-50/90 px-3 py-2 text-xs text-rose-900 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-100">
+                                    {{ str_starts_with(app()->getLocale(), 'ar') ? 'لا توجد وردية مفتوحة لدرج النقدية اليومي — افتح وردية الـ POS أولًا.' : 'No open daily POS drawer shift — open a POS shift first.' }}
+                                </div>
+                                <details class="text-xs">
+                                    <summary class="cursor-pointer text-text-muted">{{ str_starts_with(app()->getLocale(), 'ar') ? 'خيار استثنائي: السداد من الخزينة الرئيسية بدون وردية' : 'Exceptional: pay from a treasury safe' }}</summary>
+                                    <div class="pt-1.5">
+                                        <flux:select wire:model="paymentAdjustCashAccountId" :label="__('Cash account')">
+                                            <flux:select.option value="">{{ __('Select cash account') }}</flux:select.option>
+                                            @foreach ($payNowCashAccounts as $cashAccount)
+                                                <flux:select.option :value="$cashAccount->id">{{ str_starts_with(app()->getLocale(), 'ar') ? $cashAccount->name_ar : ($cashAccount->name_en ?: $cashAccount->name_ar) }}</flux:select.option>
+                                            @endforeach
+                                        </flux:select>
+                                    </div>
+                                </details>
+                            @endif
+                        </div>
+                        <flux:error name="paymentAdjustCashAccountId" />
+                    </div>
+
+                    <flux:input wire:model="paymentAdjustReason" :label="__('Amendment reason')" :placeholder="__('e.g. Corrected cash amount paid to supplier')" required />
+                    <flux:error name="paymentAdjustReason" />
+                    <flux:error name="paymentAdjustError" />
+
+                    <div class="flex justify-end gap-2 pt-2">
+                        <flux:button type="button" variant="subtle" wire:click="$set('showPaymentAdjustModal', false)">{{ __('Cancel') }}</flux:button>
+                        <flux:button type="submit" variant="primary" wire:loading.attr="disabled" wire:target="savePaymentAdjustment">{{ __('Save cash payment adjustment') }}</flux:button>
+                    </div>
+                @endif
             </form>
         </flux:modal>
     @endif

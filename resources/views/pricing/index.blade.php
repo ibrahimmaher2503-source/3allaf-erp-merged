@@ -483,7 +483,7 @@ new #[Title('Selling prices')] class extends Component
                         ->orWhere('name_en', 'like', $term)
                         ->orWhere('item_code', 'like', $term);
                     if ($selectedProductId !== null) {
-                        $scope->orWhereKey($selectedProductId);
+                        $scope->orWhere('products.id', $selectedProductId);
                     }
                 });
             }
@@ -640,6 +640,7 @@ new #[Title('Selling prices')] class extends Component
                                 <div class="space-y-2 lg:col-span-6">
                                     <flux:input
                                         wire:model.live.debounce.250ms="productSearch"
+                                        x-on:keydown.enter.prevent
                                         size="sm"
                                         icon="magnifying-glass"
                                         :label="$pt('1. اختر المنتج', '1. Select product')"
@@ -648,7 +649,7 @@ new #[Title('Selling prices')] class extends Component
                                     <flux:select wire:model.live="form.product_id" aria-label="{{ $pt('المنتج', 'Product') }}">
                                         <option value="">{{ $pt('— اختر المنتج من القائمة —', '— Choose a product —') }}</option>
                                         @foreach ($products as $product)
-                                            <option value="{{ $product->id }}">{{ HumanName::text($product) }}</option>
+                                            <option wire:key="pricing-product-{{ $product->id }}" value="{{ $product->id }}">{{ HumanName::text($product) }}</option>
                                         @endforeach
                                     </flux:select>
                                     <flux:error name="form.product_id" />

@@ -52,15 +52,19 @@ final class PhaseOneReports
             ->select('products.id', 'products.item_code', 'products.name_ar', 'products.name_en', 'products.sale_price', 'balance.quantity', 'balance.cost_value')
             ->when($filters['category_ids'] ?? [], fn ($q, $ids) => $q->whereIn('products.category_id', $ids))
             ->when($filters['supplier_ids'] ?? [], fn ($q, $ids) => $q->whereExists(fn ($supplier) => $supplier->selectRaw('1')->from('product_suppliers')->whereColumn('product_suppliers.product_id', 'products.id')->whereIn('product_suppliers.supplier_id', $ids)));
-        $totals = (clone $query)->select([])->selectRaw('COALESCE(SUM(balance.quantity), 0) as quantity, COALESCE(SUM(balance.cost_value), 0) as cost')->first();
+        $totals = (clone $query)->select([])->selectRaw('COALESCE(SUM(balance.quantity), 0) as quantity, COALESCE(SUM(balance.cost_value), 0) as cost, COALESCE(SUM(balance.quantity * COALESCE(products.sale_price, 0)), 0) as selling_value')->first();
 
         $rows = $query->orderBy('products.item_code')->paginate(25)->withQueryString();
-        if (isset($filters['store_id'])) {
-            $prices = app(EffectivePriceResolver::class)->resolveForStore($rows->getCollection()->pluck('id')->map(fn ($id): int => (int) $id)->all(), (int) $filters['store_id']);
-            $rows->getCollection()->each(function ($row) use ($prices): void {
-                $row->current_price = $prices->get($row->id)?->amount;
-            });
-        }
+        $prices = isset($filters['store_id'])
+            ? app(EffectivePriceResolver::class)->resolveForStore($rows->getCollection()->pluck('id')->map(fn ($id): int => (int) $id)->all(), (int) $filters['store_id'])
+            : collect();
+        $rows->getCollection()->each(function ($row) use ($prices, $filters): void {
+            if (isset($filters['store_id'])) {
+                $row->current_price = $prices->get($row->id)?->amount ?? $row->sale_price;
+            }
+            $unitPrice = isset($filters['store_id']) ? ($row->current_price ?? $row->sale_price ?? 0) : ($row->sale_price ?? 0);
+            $row->selling_value = bcmul((string) $row->quantity, (string) $unitPrice, 4);
+        });
 
         return ['rows' => $rows, 'totals' => $totals, 'store_ids' => $stores];
     }

@@ -133,13 +133,14 @@ $renderInventory = static function (?int $productId = null, ?string $focus = nul
     $scopedBalances = StockBalance::query()->where('store_id', $defaultWarehouse?->id);
     $scopedMovements = StockMovement::query()->where('store_id', $defaultWarehouse?->id);
     $productOverview = $focus === null ? Product::query()->selectRaw("SUM(CASE WHEN status = 'active' AND parent_product_id IS NULL THEN 1 ELSE 0 END) AS active_products, SUM(CASE WHEN status = 'active' AND parent_product_id IS NOT NULL THEN 1 ELSE 0 END) AS active_variants, SUM(CASE WHEN status = 'active' AND (category_id IS NULL OR unit_of_measure IS NULL OR unit_of_measure = '') THEN 1 ELSE 0 END) AS missing_catalog_data")->first() : null;
-    $balanceOverview = $focus === null ? (clone $scopedBalances)->selectRaw('COUNT(DISTINCT product_id) AS visible_products, COALESCE(SUM(on_hand), 0) AS stock_on_hand, COALESCE(SUM(total_value), 0) AS inventory_value, SUM(CASE WHEN (on_hand - reserved) > 0 AND (on_hand - reserved) <= COALESCE((SELECT reorder_threshold FROM products WHERE products.id = stock_balances.product_id), 0) THEN 1 ELSE 0 END) AS low_stock, SUM(CASE WHEN (on_hand - reserved) = 0 THEN 1 ELSE 0 END) AS out_of_stock, SUM(CASE WHEN (on_hand - reserved) < 0 THEN 1 ELSE 0 END) AS negative_stock')->first() : null;
+    $balanceOverview = $focus === null ? (clone $scopedBalances)->leftJoin('products as overview_products', 'overview_products.id', '=', 'stock_balances.product_id')->selectRaw('COUNT(DISTINCT stock_balances.product_id) AS visible_products, COALESCE(SUM(stock_balances.on_hand), 0) AS stock_on_hand, COALESCE(SUM(stock_balances.total_value), 0) AS inventory_value, COALESCE(SUM(stock_balances.on_hand * COALESCE(overview_products.sale_price, 0)), 0) AS selling_value, SUM(CASE WHEN (stock_balances.on_hand - stock_balances.reserved) > 0 AND (stock_balances.on_hand - stock_balances.reserved) <= COALESCE(overview_products.reorder_threshold, 0) THEN 1 ELSE 0 END) AS low_stock, SUM(CASE WHEN (stock_balances.on_hand - stock_balances.reserved) = 0 THEN 1 ELSE 0 END) AS out_of_stock, SUM(CASE WHEN (stock_balances.on_hand - stock_balances.reserved) < 0 THEN 1 ELSE 0 END) AS negative_stock')->first() : null;
     $inventoryOverview = $focus === null ? [
         'active_products' => (int) ($productOverview?->active_products ?? 0),
         'active_variants' => (int) ($productOverview?->active_variants ?? 0),
         'visible_products' => (int) ($balanceOverview?->visible_products ?? 0),
         'stock_on_hand' => (string) ($balanceOverview?->stock_on_hand ?? '0'),
         'inventory_value' => $canViewCost ? (string) ($balanceOverview?->inventory_value ?? '0') : null,
+        'selling_value' => (string) ($balanceOverview?->selling_value ?? '0'),
         'low_stock' => LowStockRule::apply((clone $scopedBalances))->count(),
         'out_of_stock' => (int) ($balanceOverview?->out_of_stock ?? 0),
         'negative_stock' => (int) ($balanceOverview?->negative_stock ?? 0),
@@ -171,6 +172,23 @@ $renderInventory = static function (?int $productId = null, ?string $focus = nul
         'counts' => (clone $countQuery)->count(),
     ];
     $balanceTotal = $showBalances ? null : (clone $balancesQuery)->count();
+    $balanceTotals = null;
+    if ($showBalances) {
+        $totalsRow = (clone $balancesQuery)
+            ->reorder()
+            ->setEagerLoads([])
+            ->leftJoin('products as total_products', 'total_products.id', '=', 'stock_balances.product_id')
+            ->selectRaw('COALESCE(SUM(stock_balances.on_hand), 0) AS total_quantity, COALESCE(SUM(stock_balances.total_value), 0) AS total_cost_value, COALESCE(SUM(stock_balances.on_hand * COALESCE(total_products.sale_price, 0)), 0) AS total_selling_value')
+            ->first();
+        $totalCostValue = bcadd((string) ($totalsRow?->total_cost_value ?? '0'), '0', 4);
+        $totalSellingValue = bcadd((string) ($totalsRow?->total_selling_value ?? '0'), '0', 4);
+        $balanceTotals = [
+            'total_quantity' => bcadd((string) ($totalsRow?->total_quantity ?? '0'), '0', 6),
+            'total_cost_value' => $canViewCost ? $totalCostValue : null,
+            'total_selling_value' => $totalSellingValue,
+            'expected_margin' => $canViewCost ? bcsub($totalSellingValue, $totalCostValue, 4) : null,
+        ];
+    }
     $movementTotal = $showMovements ? null : (clone $movementsQuery)->count();
     $balances = $showBalances ? $balancesQuery->paginate(25, ['*'], 'balance_page')->withQueryString() : new LengthAwarePaginator([], $balanceTotal, 25);
     $movements = $showMovements ? $movementsQuery->paginate(50, ['*'], 'movement_page')->withQueryString() : new LengthAwarePaginator([], $movementTotal, 50);
@@ -228,7 +246,7 @@ $renderInventory = static function (?int $productId = null, ?string $focus = nul
             ->first()
         : null;
 
-    return view('inventory/index', compact('balances', 'movements', 'transfers', 'transferApprovals', 'adjustments', 'counts', 'inventorySummary', 'focus', 'transfer', 'adjustment', 'count', 'countReviewTotals', 'defaultWarehouse', 'visibleStores', 'visibleStoreIds', 'products', 'countAssignees', 'countManagers', 'countTeamEligibility', 'countCategories', 'countSuppliers', 'search', 'filterStoreId', 'movementType', 'stockState', 'includeZero', 'inventoryOverview', 'canViewCost', 'movementReferences'));
+    return view('inventory/index', compact('balances', 'balanceTotals', 'movements', 'transfers', 'transferApprovals', 'adjustments', 'counts', 'inventorySummary', 'focus', 'transfer', 'adjustment', 'count', 'countReviewTotals', 'defaultWarehouse', 'visibleStores', 'visibleStoreIds', 'products', 'countAssignees', 'countManagers', 'countTeamEligibility', 'countCategories', 'countSuppliers', 'search', 'filterStoreId', 'movementType', 'stockState', 'includeZero', 'inventoryOverview', 'canViewCost', 'movementReferences'));
 };
 
 $deriveTransferLines = static function (array $lines): array {

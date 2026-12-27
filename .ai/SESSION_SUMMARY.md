@@ -2712,3 +2712,47 @@ Verification actually run:
   - Rolled-back MariaDB verification (`verify_expenses_cash_flows.php`) passed all 23 assertions (`ALL_EXPENSES_CASH_FLOWS_CHECKS_PASSED`): exact isolation between `ExpensesReport` (`+150.00`) and `CashFlowsReport` (`deposits +850.00`, `withdrawals +500.00`, `net +350.00`), exclusion of `POS-CHANGE-DEBT%`, `safe_deposit`, and `transfer_out`/`transfer_in`.
   - Arabic RTL browser verification on `http://127.0.0.1:8155`: sidebar shows both reports, `/reports/expenses` shows 3 KPI cards only, `/reports/cash-flows` shows 5 KPI cards + 2-row filter bar + `0.00` zero formatting; both returned HTTP 200 with 0 console/network errors.
 - **Status:** Local changes only in `release/2026-12-03-single-warehouse` worktree (no migrations required); no commit, push, or deploy yet.
+
+## 2026-12-26 — Purchase Invoice Amendment, Cash-Payment-Only Adjustment & Linked Pay-Now Reversal
+
+- **Task:** Owner-approved Core Change to let users edit approved purchase invoices (items, quantities, prices, and immediate cash payment) or adjust ONLY the linked cash payment (even after partial sales), plus automatically reverse linked `PURCHASE-INVOICE-PAY-NOW` payments when reversing a purchase invoice.
+- **Work Completed:**
+  - `app/Modules/Purchasing/Models/SupplierPayment.php`: added `INVOICE_PAY_NOW_PREFIX`, `findActiveForPurchaseInvoice()`, and governed `markReversed()`.
+  - `app/Modules/Purchasing/Actions/ReverseLinkedPurchasePaymentAction.php` [NEW]: reverses linked approved supplier payment along with its treasury `CashTransaction` reversal or open POS drawer counter-movement (`CashMovement::TYPE_SUPPLIER_PAYMENT` positive offset), blocking reversal if the linked POS shift is already closed.
+  - `app/Modules/Purchasing/Actions/ReversePurchaseInvoiceAction.php`: added active `PurchaseReturn` guard, added `bool $reverseLinkedPayment = true` parameter, and invoked `ReverseLinkedPurchasePaymentAction` before mutating invoice status.
+  - `app/Modules/Purchasing/Actions/SavePurchaseInvoiceAction.php`: allowed reusing `supplier_reference` when the previous invoice is `reversed`.
+  - `app/Modules/Purchasing/Actions/AmendPurchaseInvoiceAction.php` [NEW]: atomic `DB::transaction` reversing the original approved invoice and posting its edited replacement (with `keepClosedShiftPayment` support when the original cash payment belongs to a closed POS shift).
+  - `app/Modules/Purchasing/Actions/AdjustPurchaseInvoicePaymentAction.php` [NEW]: adjusts or cancels only the linked `payNow` payment without touching lines, stock, or WAC.
+  - `resources/views/purchasing/invoices.blade.php`: batch-loaded linked active payments on approved cards (`Paid with invoice:`), added «تعديل الفاتورة (الأصناف / النقدية)» (reusing the full editor form in amendment mode with reason & closed-shift protection) and «تعديل النقدية المدفوعة فقط» modal.
+  - `lang/ar.json` & `lang/ar-EG.json`: added 29 Arabic translation keys.
+- **Verification:**
+  - `php -l` passed on all 6 PHP files; `php artisan view:clear`, `php artisan view:cache`, and `npm run build` (`vite build`, `4.94s`) passed.
+  - Rolled-back MariaDB verification (`verify_purchase_invoice_edit.php`) passed all 7 scenarios (`ALL_PURCHASE_INVOICE_EDIT_CHECKS_PASSED`): S1 full amend on open POS shift (reusing `supplier_reference`), S2 amend with treasury `CashTransaction` reversal, S3 cash-payment-only adjust/cancel after stock consumption (`on_hand=1 < 8`), S4 standalone reversal with linked `payNow`, S5 closed POS shift guards + `keepClosedShiftPayment`, S6 active `PurchaseReturn` guard, and S7 atomic rollback on insufficient stock.
+  - Arabic RTL browser check on `http://127.0.0.1:8155/purchasing/invoices`: HTTP `200`, `lang="ar"`, `dir="rtl"`, `0` console errors, `0` failed network requests; inline editor opens and closes cleanly without mutations.
+- **Status:** Local changes only in `release/2026-12-03-single-warehouse` worktree (`0` migrations); no commit, push, or deploy yet.
+
+## 2026-12-26 — Fix `orWhereKey()` Crash in Price Lists, Selling Prices & Customer Search
+
+- **Root Cause (confirmed from production `laravel.log`):** `BadMethodCallException: Call to undefined method Illuminate\Database\Eloquent\Builder::orWhereKey()` triggered whenever a user selected a product and typed in the search box in `/pricing` or `/pricing/lists/manage` (and when searching customers by `CUS-...` code or companies by numeric id).
+- **Work Completed:**
+  - `resources/views/pricing/lists.blade.php`: replaced `$q->orWhereKey($selectedId)` with `$q->orWhere('products.id', $selectedId)`, added `x-on:keydown.enter.prevent` on `overrideProductSearch`, and added `wire:key` to product `<option>` tags.
+  - `resources/views/pricing/index.blade.php`: replaced `$scope->orWhereKey($selectedProductId)` with `$scope->orWhere('products.id', $selectedProductId)`, added `x-on:keydown.enter.prevent` on `productSearch`, and added `wire:key` to product `<option>` tags.
+  - `routes/customers.php`: replaced `$scope->orWhereKey($customerCodeId)` with `$scope->orWhere('customers.id', $customerCodeId)`.
+  - `app/Console/Commands/ProvisionKarimCompanyOwner.php`: replaced `$query->orWhereKey((int) $identifier)` with `$query->orWhere('companies.id', (int) $identifier)`.
+- **Verification:**
+  - `git grep orWhereKey` returned 0 remaining matches across `app/`, `resources/`, and `routes/`.
+  - `php -l` passed on `routes/customers.php` and `ProvisionKarimCompanyOwner.php`; `php artisan view:clear`, `view:cache`, `verify_orwhere.php` (`PASS_QUERIES`), and `npm run build` (`vite build`, `3.18s`) passed.
+  - Arabic RTL browser verification on `http://127.0.0.1:8155`: `/pricing` (search -> select -> search again), `/pricing/lists/manage` (`أسعار مخصصة للأصناف` modal: search -> select -> search again), and `/customers?q=CUS-000003` all passed HTTP `200`, `0` console errors, and `0` failed network requests.
+- **Status:** Local changes only in `release/2026-12-03-single-warehouse` worktree (alongside Purchase Invoice Edit changes); no commit, push, or deploy yet.
+
+## 2026-12-26 — Add Selling Price Value to Inventory Balances & Valuation Reports
+
+- **Task:** Keep existing Cost Value (`القيمة بالتكلفة`) unchanged and add Selling Price Value (`القيمة بسعر البيع` / `قيمة البيع`) across all 3 inventory balance/valuation screens (plus expected margin where cost is permitted).
+- **Work Completed:**
+  - `routes/inventory.php` & `resources/views/inventory/index.blade.php`: added `selling_value` KPI to `/inventory` overview, added 4-card filtered summary strip (`إجمالي الرصيد الفعلي`, `القيمة بالتكلفة`, `القيمة بسعر البيع`, `هامش الربح المتوقع`) above the balances table on `/inventory/balances`, and added `القيمة بالتكلفة`, `سعر البيع`, and `القيمة بسعر البيع` columns (cost columns remain gated by `inventory_stock_card.cost_view`).
+  - `app/Modules/Reporting/Queries/InventoryReport.php` & `resources/views/pages/reports/inventory-valuation.blade.php`: added `unit_sale_price`, `selling_value_as_of`, `total_selling_value`, and `expected_margin` to `valuation()` and `export()`; updated KPI grid to 2 rows of 3 (`lg:grid-cols-3`) with no clipping, updated table header bar, and added selling price & selling value columns.
+  - `app/Modules/Reporting/Queries/PhaseOneReports.php` & `resources/views/pages/reports/phase-one.blade.php`: computed `selling_value` per row and in `totals` on `/reports/current-inventory`, replacing `—` placeholders in the `قيمة البيع` column and footer total.
+- **Verification:**
+  - `php -l` passed on all 3 PHP files; `php artisan view:clear`, `view:cache`, `verify_inventory_selling_value.php` (`ALL_INVENTORY_SELLING_VALUE_CHECKS_PASSED`), and `npm run build` (`vite build`, `3.08s`) passed.
+  - Arabic RTL browser verification on `http://127.0.0.1:8155`: `/inventory/balances` (`309,026.03` cost vs `501,222.48` selling, margin `192,196.45`), `/reports/inventory-valuation` (`-5,554.97` cost vs `-6,777.53` selling), and `/reports/current-inventory` (`309,026.03` cost vs `501,222.48` selling) all passed HTTP `200`, `0` console errors, and `0` failed network requests.
+- **Status:** Local changes only in `release/2026-12-03-single-warehouse` worktree (alongside Purchase Invoice Edit and `orWhereKey` fix — `0` migrations total); no commit, push, or deploy yet.

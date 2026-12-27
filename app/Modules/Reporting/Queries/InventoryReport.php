@@ -99,10 +99,10 @@ final class InventoryReport
             ->where('sm.store_id', $scope['store']->id)->where('sm.posted_at', '<=', $scope['to_utc'])
             ->when($scope['product_id'], fn ($q, int $id) => $q->where('p.id', $id))
             ->when($scope['category_id'], fn ($q, int $id) => $q->where('p.category_id', $id))
-            ->groupBy('p.id', 'p.item_code', 'p.name_ar', 'p.name_en', 'c.name_ar', 'c.name_en', 'bu.code', 'p.unit_of_measure')
-            ->selectRaw('p.id as product_id, p.item_code, p.name_ar, p.name_en, c.name_ar as category_ar, c.name_en as category_en, COALESCE(bu.code, p.unit_of_measure) as base_unit, SUM(sm.quantity) as quantity_as_of, SUM(sm.total_cost) as value_as_of, MAX(sm.posted_at) as last_movement_at');
+            ->groupBy('p.id', 'p.item_code', 'p.name_ar', 'p.name_en', 'p.sale_price', 'c.name_ar', 'c.name_en', 'bu.code', 'p.unit_of_measure')
+            ->selectRaw('p.id as product_id, p.item_code, p.name_ar, p.name_en, c.name_ar as category_ar, c.name_en as category_en, COALESCE(bu.code, p.unit_of_measure) as base_unit, SUM(sm.quantity) as quantity_as_of, SUM(sm.total_cost) as value_as_of, COALESCE(p.sale_price, 0) as unit_sale_price, SUM(sm.quantity) * COALESCE(p.sale_price, 0) as selling_value_as_of, MAX(sm.posted_at) as last_movement_at');
 
-        $summary = DB::query()->fromSub(clone $query, 'v')->selectRaw('COUNT(*) as total_products, SUM(CASE WHEN quantity_as_of > 0 THEN 1 ELSE 0 END) as positive_products, SUM(CASE WHEN quantity_as_of = 0 THEN 1 ELSE 0 END) as zero_products, SUM(CASE WHEN quantity_as_of < 0 THEN 1 ELSE 0 END) as negative_products, COALESCE(SUM(value_as_of), 0) as total_value')->first();
+        $summary = DB::query()->fromSub(clone $query, 'v')->selectRaw('COUNT(*) as total_products, SUM(CASE WHEN quantity_as_of > 0 THEN 1 ELSE 0 END) as positive_products, SUM(CASE WHEN quantity_as_of = 0 THEN 1 ELSE 0 END) as zero_products, SUM(CASE WHEN quantity_as_of < 0 THEN 1 ELSE 0 END) as negative_products, COALESCE(SUM(value_as_of), 0) as total_value, COALESCE(SUM(selling_value_as_of), 0) as total_selling_value')->first();
         if ($export) {
             $count = (int) $summary->total_products;
             throw_if($count > 20000, ValidationException::withMessages(['store_id' => __('Narrow the valuation filters before exporting more than 20,000 rows.') ]));
@@ -122,10 +122,15 @@ final class InventoryReport
                 ->selectRaw("COALESCE(SUM(ABS(sb.on_hand - COALESCE((SELECT SUM(sm2.quantity) FROM stock_movements sm2 WHERE sm2.product_id = sb.product_id AND sm2.store_id = sb.store_id AND sm2.posted_at <= ?), 0))), 0) as quantity_difference", [$scope['to_utc']])->value('quantity_difference');
         }
 
+        $totalValue = $this->decimal($summary->total_value, 4);
+        $totalSellingValue = $this->decimal($summary->total_selling_value, 4);
+
         return [
             'filters' => $scope['filters'], 'store' => $scope['store'], 'rows' => $paginator ?? $rows,
             'summary' => [
-                'total_value' => $this->decimal($summary->total_value, 4),
+                'total_value' => $totalValue,
+                'total_selling_value' => $totalSellingValue,
+                'expected_margin' => bcsub($totalSellingValue, $totalValue, 4),
                 'positive_products' => (int) $summary->positive_products,
                 'total_products' => (int) $summary->total_products,
                 'zero_products' => (int) $summary->zero_products,
@@ -155,14 +160,14 @@ final class InventoryReport
                 'title' => $stockCard ? __('Movements') : __('Inventory valuation'),
                 'columns' => $stockCard
                     ? ['posted_at' => __('Posted at'), 'movement' => __('Movement type'), 'document' => __('Document'), 'original_quantity' => __('Original quantity'), 'original_unit' => __('Original unit'), 'incoming' => __('Incoming'), 'outgoing' => __('Outgoing'), 'base_quantity' => __('Base quantity'), 'running_balance' => __('Balance')]
-                    : ['product' => __('Product'), 'code' => __('Product Code'), 'category' => __('Category'), 'store' => __('Store'), 'base_unit' => __('Base Unit'), 'quantity' => __('Quantity As Of'), 'unit_cost' => __('Unit Cost As Of'), 'value' => __('Inventory Value As Of'), 'last_movement' => __('Last Movement Date')],
+                    : ['product' => __('Product'), 'code' => __('Product Code'), 'category' => __('Category'), 'store' => __('Store'), 'base_unit' => __('Base Unit'), 'quantity' => __('Quantity As Of'), 'unit_cost' => __('Unit Cost As Of'), 'value' => __('Inventory Value As Of'), 'unit_sale_price' => __('Unit Sale Price'), 'selling_value' => __('Selling Value As Of'), 'last_movement' => __('Last Movement Date')],
                 'rows' => $rows->map(fn (object $row): array => $stockCard ? [
                     'posted_at' => (string) $row->posted_at, 'movement' => InventoryMovementLabel::label((string) $row->movement_type), 'document' => $row->document_number ?: '#'.$row->source_id,
                     'original_quantity' => $row->original_quantity, 'original_unit' => $row->original_unit, 'incoming' => bccomp((string) $row->base_quantity, '0', 6) > 0 ? $row->base_quantity : '0',
                     'outgoing' => bccomp((string) $row->base_quantity, '0', 6) < 0 ? ltrim((string) $row->base_quantity, '-') : '0', 'base_quantity' => $row->base_quantity, 'running_balance' => $row->running_balance,
                 ] : [
                     'product' => $row->name_ar ?: $row->name_en, 'code' => $row->item_code, 'category' => $row->category_ar ?: $row->category_en,
-                    'store' => $report['store']->code, 'base_unit' => $row->base_unit, 'quantity' => $row->quantity_as_of, 'unit_cost' => $row->unit_cost_as_of, 'value' => $row->value_as_of, 'last_movement' => $row->last_movement_at,
+                    'store' => $report['store']->code, 'base_unit' => $row->base_unit, 'quantity' => $row->quantity_as_of, 'unit_cost' => $row->unit_cost_as_of, 'value' => $row->value_as_of, 'unit_sale_price' => $row->unit_sale_price, 'selling_value' => $row->selling_value_as_of, 'last_movement' => $row->last_movement_at,
                 ])->all(),
             ]],
         ];

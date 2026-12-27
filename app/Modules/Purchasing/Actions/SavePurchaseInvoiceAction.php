@@ -118,7 +118,7 @@ final class SavePurchaseInvoiceAction
                     ->where('supplier_id', $supplier->id)
                     ->where('supplier_reference', trim((string) $data['supplier_reference']))
                     ->when($invoice, fn ($query) => $query->whereKeyNot($invoice->id))
-                    ->whereNotIn('status', ['cancelled', 'rejected'])
+                    ->whereNotIn('status', ['cancelled', 'rejected', 'reversed'])
                     ->exists();
                 if ($duplicate) {
                     throw new InvalidArgumentException(__('This supplier invoice reference already exists for the selected supplier.'));

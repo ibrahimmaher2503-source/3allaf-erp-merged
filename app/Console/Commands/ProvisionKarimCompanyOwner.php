@@ -64,7 +64,7 @@ final class ProvisionKarimCompanyOwner extends Command
                     ->where(function (Builder $query) use ($identifier): void {
                         $query->where('code', $identifier);
                         if (ctype_digit($identifier)) {
-                            $query->orWhereKey((int) $identifier);
+                            $query->orWhere('companies.id', (int) $identifier);
                         }
                     })
                     ->where('status', 'active')

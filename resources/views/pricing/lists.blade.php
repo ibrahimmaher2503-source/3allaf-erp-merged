@@ -761,7 +761,7 @@ new #[Title('Price lists')] class extends Component
                 $productQuery->where(function ($q) use ($term, $selectedId): void {
                     $q->where('name_ar', 'like', $term)->orWhere('name_en', 'like', $term)->orWhere('item_code', 'like', $term);
                     if ($selectedId !== null) {
-                        $q->orWhereKey($selectedId);
+                        $q->orWhere('products.id', $selectedId);
                     }
                 });
             }
@@ -1144,6 +1144,7 @@ new #[Title('Price lists')] class extends Component
                     <div class="space-y-2">
                         <flux:input
                             wire:model.live.debounce.250ms="overrideProductSearch"
+                            x-on:keydown.enter.prevent
                             size="sm"
                             icon="magnifying-glass"
                             :label="$pt('اختر المنتج', 'Select product')"
@@ -1152,7 +1153,7 @@ new #[Title('Price lists')] class extends Component
                         <flux:select wire:model.live="overrideProductId" aria-label="{{ $pt('المنتج', 'Product') }}">
                             <option value="">{{ $pt('— اختر المنتج —', '— Choose product —') }}</option>
                             @foreach ($overrideProducts as $product)
-                                <option value="{{ $product->id }}">{{ HumanName::text($product) }}</option>
+                                <option wire:key="override-product-{{ $product->id }}" value="{{ $product->id }}">{{ HumanName::text($product) }}</option>
                             @endforeach
                         </flux:select>
                         <flux:error name="overrideProductId" />

@@ -414,7 +414,7 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
                 $scope->where('name_ar', 'like', '%'.$term.'%')
                     ->orWhere('name_en', 'like', '%'.$term.'%');
                 if ($customerCodeId) {
-                    $scope->orWhereKey($customerCodeId);
+                    $scope->orWhere('customers.id', $customerCodeId);
                 }
                 if (is_string($digits) && $digits !== '') {
                     $scope->orWhere('phone_normalized', 'like', '%'.$digits.'%');
