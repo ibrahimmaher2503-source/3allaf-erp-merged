@@ -505,7 +505,7 @@ Route::get('pos/sales/{sale}/receipt', function (Request $request, Sale $sale, P
     /** @var User $user */
     $user = $request->user();
     $profile = $profiles->resolve($user, $sale);
-    $sale->load(['store.company', 'branch', 'cashier', 'customer', 'lines', 'payments.paymentMethod', 'payments.cashAccount']);
+    $sale->load(['store.company', 'branch', 'cashier', 'customer', 'lines', 'charges', 'payments.paymentMethod', 'payments.cashAccount']);
     $giftCardSale = $sale->status === 'gift_card_sold'
         ? GiftCardPosSale::query()->with('giftCard')->where('sale_id', $sale->id)->first()
         : null;

@@ -51,7 +51,7 @@ final class PosCalculationService
      *     total: numeric-string
      * }
      */
-    public function calculate(array $lines, string $invoiceDiscount = '0.00', array $tax = ['applicable' => false]): array
+    public function calculate(array $lines, string $invoiceDiscount = '0.00', array $tax = ['applicable' => false], string $charges = '0.00'): array
     {
         if ($lines === []) {
             throw new InvalidArgumentException(__('Add at least one product to the cart.'));
@@ -114,6 +114,13 @@ final class PosCalculationService
             ? $taxableBase
             : bcadd($taxableBase, $taxTotal, self::MONEY_SCALE);
 
+        // Extra invoice items (porterage, transport, manual correction) are added net, after discount and tax.
+        $charges = $this->money($charges);
+        $total = bcadd($total, $charges, self::MONEY_SCALE);
+        if (bccomp($total, '0', self::MONEY_SCALE) < 0) {
+            throw new InvalidArgumentException(str_starts_with(app()->getLocale(), 'ar') ? 'لا يمكن أن يصبح إجمالي الفاتورة سالبًا بعد البنود الإضافية.' : __('The invoice total cannot become negative after additional charges.'));
+        }
+
         return [
             'lines' => $resultLines,
             'subtotal' => $subtotalGross,
@@ -122,6 +129,7 @@ final class PosCalculationService
             'discount_total' => bcadd($lineDiscountTotal, $invoiceDiscount, self::MONEY_SCALE),
             'taxable_base' => $taxableBase,
             'tax_total' => $taxTotal,
+            'charges_total' => $charges,
             'total' => $total,
         ];
     }

@@ -11,6 +11,7 @@ use App\Modules\Platform\Actions\RecordAuditEvent;
 use App\Modules\Platform\Models\PaymentMethod;
 use App\Modules\Retail\Data\PosContext;
 use App\Modules\Retail\Models\PosOpenOrder;
+use App\Modules\Retail\Models\PosOpenOrderCharge;
 use App\Modules\Retail\Models\PosOpenOrderLine;
 use App\Modules\Retail\Models\PosOpenOrderPayment;
 use App\Modules\Retail\Models\PosShift;
@@ -230,6 +231,43 @@ final class PosOpenOrderManager
     {
         $order = $this->active($request, $cashier, $context);
         $this->updateOpen($order, ['invoice_discount_type' => $type, 'invoice_discount_value' => $type === null ? '0.00' : $value]);
+    }
+
+    /** @param array<int, array<string, mixed>> $charges */
+    public function setCharges(Request $request, User $cashier, PosContext $context, array $charges): PosOpenOrder
+    {
+        $order = $this->active($request, $cashier, $context);
+        if ($order === null || $order->status !== 'open') {
+            throw new InvalidArgumentException(__('The active order is unavailable.'));
+        }
+        $normalized = SaleChargeTypes::normalize($charges)['rows'];
+
+        DB::transaction(function () use ($order, $normalized): void {
+            $locked = PosOpenOrder::query()->open()->whereKey($order->id)->lockForUpdate()->first();
+            if ($locked === null) {
+                throw new InvalidArgumentException(__('The active order is unavailable.'));
+            }
+            $locked->charges()->delete();
+            $now = now();
+            $rows = [];
+            foreach ($normalized as $position => $charge) {
+                $rows[] = [
+                    'pos_open_order_id' => $locked->id,
+                    'line_position' => $position + 1,
+                    'charge_type' => $charge['charge_type'],
+                    'amount' => $charge['amount'],
+                    'notes' => $charge['notes'],
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ];
+            }
+            if ($rows !== []) {
+                PosOpenOrderCharge::query()->insert($rows);
+            }
+            $locked->update(['revision' => $locked->revision + 1, 'last_activity_at' => now()]);
+        });
+
+        return $order->fresh(['lines', 'charges', 'paymentDrafts']);
     }
 
     public function setCustomer(Request $request, User $cashier, PosContext $context, ?Customer $customer): void

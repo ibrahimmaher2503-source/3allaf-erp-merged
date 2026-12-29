@@ -38,6 +38,10 @@
     <div class="totals">
         <div><span>{{ __('Subtotal') }}</span><span class="tabular-nums">{{ number_format((float) $invoice->subtotal, 2) }} {{ $invoice->currency_code }}</span></div>
         <div><span>{{ __('Discount') }}</span><span class="tabular-nums">{{ number_format((float) $invoice->discount_amount, 2) }} {{ $invoice->currency_code }}</span></div>
+        @php($chargeLabels = ['loading' => 'مشال (تحميل)', 'unloading' => 'مشال (تنزيل)', 'transport' => 'نقل', 'freight' => 'شحن', 'manual_adjustment' => 'إضافة نقدية / تصحيح يدوي', 'other' => 'أخرى'])
+        @foreach ($invoice->charges as $charge)
+            <div><span>{{ str_starts_with(app()->getLocale(), 'ar') ? ($chargeLabels[$charge->charge_type] ?? $charge->charge_type) : ucfirst(str_replace('_', ' ', $charge->charge_type)) }}@if($charge->notes) <small class="muted">({{ $charge->notes }})</small>@endif</span><span class="tabular-nums">{{ number_format((float) $charge->amount, 2) }} {{ $invoice->currency_code }}</span></div>
+        @endforeach
         <div class="total"><span>{{ __('Total') }}</span><span class="tabular-nums">{{ number_format((float) $invoice->total_amount, 2) }} {{ $invoice->currency_code }}</span></div>
     </div>
     @if ($invoice->notes)<p><span class="muted">{{ __('Notes') }}:</span> {{ $invoice->notes }}</p>@endif

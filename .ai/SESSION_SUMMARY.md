@@ -2816,3 +2816,28 @@ Verification actually run:
   - `php artisan view:clear` and `php artisan view:cache` passed.
   - `verify_shift_opening_float.php` (rolled-back local MariaDB) passed (`ALL_SHIFT_OPENING_FLOAT_CHECKS_PASSED`): `0.00` float no-op, insufficient balance rejected with Arabic message and no shift created, `500.00` open deduction (`-500.00`) excluded from `CashFlowsReport` and `ExpensesReport`, full `3500.00` return (`+3000.00` net), `500.00 -> 300.00` (`-200.00` net, no clamping loss), and legacy shift (`140.50` float without tx, `1000.00` close -> `859.50` transfer).
 - **Status:** Local changes only in `release/2026-12-03-single-warehouse` worktree; no commit, push, or deploy yet.
+
+
+## 2026-12-29 — Extra Invoice Charges on Purchasing & POS Sales (Owner-Approved Core Change)
+
+- **Task:** Add extra invoice charge lines — porterage (`مشال`), transport (`نقل`), manual cash correction (`إضافة نقدية / تصحيح يدوي`, signed positive or negative without letting invoice total go negative), and other (`أخرى`) — to both Purchase Invoices and POS Sales Invoices.
+- **Owner Authorization:** Explicitly approved Core Change (`"اه"`) with all 3 scope confirmations: signed `manual_adjustment` line inside invoice; per-charge `landed_cost` / `period_expense` treatment in Purchasing (`manual_adjustment` forced to `period_expense`); net charges added after discount & tax in POS Sales.
+- **Database Impact:** 1 additive migration `database/migrations/2026_12_29_000001_create_sale_charges_tables.php` (creates `sale_charges` and `pos_open_order_charges`, adds `charges_total` decimal(14,2) default `0` to `sales`). Applied locally on XAMPP MariaDB (`122.63ms DONE`).
+- **Work Completed:**
+  - **Purchasing:**
+    - `app/Modules/Purchasing/Actions/SavePurchaseInvoiceChargesAction.php`: added `manual_adjustment` to `TYPES`, accepted signed non-zero decimal up to 4 decimals for `manual_adjustment`, forced `accounting_treatment = 'period_expense'` for `manual_adjustment`, and blocked total `< 0`.
+    - `resources/views/purchasing/invoices.blade.php`: added `$invoiceCharges`, `addCharge()`, `removeCharge()`, `submittedCharges()`, validation, preview/summary integration, loading on edit/amend, and Arabic/English UI section.
+    - `resources/views/purchasing/invoice-print.blade.php` & `routes/purchasing.php`: eager-loaded `charges` and rendered charge rows with labels/notes in totals block.
+  - **POS Sales Backend:**
+    - Created `app/Modules/Retail/Support/SaleChargeTypes.php`, `app/Modules/Retail/Models/SaleCharge.php`, `app/Modules/Retail/Models/PosOpenOrderCharge.php`, and `database/migrations/2026_12_29_000001_create_sale_charges_tables.php`.
+    - Updated `Sale.php`, `PosOpenOrder.php`, `PosCalculationService.php`, `RetailSaleAction.php`, `PosOpenOrderManager.php`, `PosCartSnapshot.php`, `CompletePosOpenOrderAction.php`, `ReverseAndReopenSaleInPosAction.php`, `routes/retail.php`, and `routes/pos-hotfix16.php`.
+    - Fixed 2 bugs caught during local verification: `SaleChargeTypes::labels(?bool $arabic = null)` optional parameter, and `['rows']` vs `['charges']` return key alignment in `PosOpenOrderManager.php` and `Cart.php`.
+  - **POS UI & Receipt Views:**
+    - Updated `app/Livewire/Pos/Cart.php`, `resources/views/livewire/pos/cart.blade.php`, `resources/views/livewire/pos/checkout-panel.blade.php`, `resources/views/pages/sales/show.blade.php`, `resources/views/pages/sales/print.blade.php`, and `resources/views/pages/sales/thermal.blade.php`.
+- **Verification:**
+  - `php -l` passed on all modified/created PHP files.
+  - `php artisan view:clear` and `php artisan view:cache` passed.
+  - `npm run build` passed (`built in 5.16s`).
+  - `php artisan migrate --force` applied `2026_12_29_000001_create_sale_charges_tables` locally.
+  - Rolled-back local MariaDB E2E script (`verify_invoice_charges.php`) passed all 27 assertions (transaction rolled back cleanly): purchasing negative-total rejection, 3 charge rows persisted, `manual_adjustment` forced to `period_expense`, `total_amount = 1050.0000`, `allocated_charge_amount = 40.0000`, `inventory_unit_cost = 104.000000`, purchase print view labels, `AmendPurchaseInvoiceAction` update (`1075.0000`, `inventory_unit_cost = 106.000000`, original `reversed`), POS negative-total rejection, snapshot `chargesTotal = 70.00` & `total = 114.00`, `CompletePosOpenOrderAction` (`charges_total = 70.00`, `total = 114.00`, `payable_total = 115.00` with cash rounding `1.00`, 3 `sale_charges` rows), `pages.sales.show` / `print` / `thermal` rendering, and `ReverseAndReopenSaleInPosAction` copying all 3 charges to the reopened open order.
+- **Status:** Local changes only in `release/2026-12-03-single-warehouse` worktree; no commit, push, or deploy yet. No automated test suites or browser checks were run.

@@ -141,6 +141,9 @@ new #[Title('Purchase Invoices')] class extends Component
     ];
 
     public array $lineItems = [];
+
+    /** @var array<int, array{charge_type: string, amount: string, accounting_treatment: string, notes: string}> */
+    public array $invoiceCharges = [];
     public string $itemEntry = '';
     public bool $supplierProductsOnly = false;
     public string $confirmedSupplierId = '';
@@ -218,6 +221,7 @@ new #[Title('Purchase Invoices')] class extends Component
             'lock_version' => 0,
         ];
         $this->lineItems = [$this->emptyLine()];
+        $this->invoiceCharges = [];
         $this->formToken = (string) \Illuminate\Support\Str::uuid();
         $this->payNowAmount = '';
         $this->payNowMethodId = '';
@@ -335,9 +339,10 @@ new #[Title('Purchase Invoices')] class extends Component
         $visibleStoreIds = Store::query()->visibleTo($actor)->select('id');
         $invoice = PurchaseInvoice::query()
             ->whereIn('store_id', $visibleStoreIds)
-            ->with('lines')
+            ->with(['lines', 'charges'])
             ->findOrFail($id);
         abort_if($invoice->status !== 'draft', 422, __('Only draft purchase invoices can be edited.'));
+        $this->invoiceCharges = $invoice->charges->map(fn ($charge): array => ['charge_type' => (string) $charge->charge_type, 'amount' => rtrim(rtrim((string) $charge->amount, '0'), '.'), 'accounting_treatment' => (string) $charge->accounting_treatment, 'notes' => (string) $charge->notes])->all();
 
         $this->resetValidation();
         $this->editingInvoiceId = $invoice->id;
@@ -389,9 +394,10 @@ new #[Title('Purchase Invoices')] class extends Component
         $visibleStoreIds = Store::query()->visibleTo($actor)->select('id');
         $invoice = PurchaseInvoice::query()
             ->whereIn('store_id', $visibleStoreIds)
-            ->with(['lines.product', 'supplier', 'store'])
+            ->with(['lines.product', 'supplier', 'store', 'charges'])
             ->findOrFail($id);
         abort_if($invoice->status !== 'approved', 422, __('Only approved invoices can be amended.'));
+        $this->invoiceCharges = $invoice->charges->map(fn ($charge): array => ['charge_type' => (string) $charge->charge_type, 'amount' => rtrim(rtrim((string) $charge->amount, '0'), '.'), 'accounting_treatment' => (string) $charge->accounting_treatment, 'notes' => (string) $charge->notes])->all();
 
         $this->resetValidation();
         $this->editingInvoiceId = null;
@@ -860,6 +866,25 @@ new #[Title('Purchase Invoices')] class extends Component
         }
     }
 
+    public function addCharge(): void
+    {
+        $this->invoiceCharges[] = ['charge_type' => 'loading', 'amount' => '', 'accounting_treatment' => 'landed_cost', 'notes' => ''];
+    }
+
+    public function removeCharge(int $index): void
+    {
+        unset($this->invoiceCharges[$index]);
+        $this->invoiceCharges = array_values($this->invoiceCharges);
+    }
+
+    /** @return array<int, array<string, string>> */
+    private function submittedCharges(): array
+    {
+        return collect($this->invoiceCharges)
+            ->filter(fn (array $charge): bool => trim((string) ($charge['amount'] ?? '')) !== '')
+            ->values()->all();
+    }
+
     public function removeLine(int $index): void
     {
         if (count($this->lineItems) > 1) {
@@ -927,6 +952,10 @@ new #[Title('Purchase Invoices')] class extends Component
             'lineItems.*.discount_type' => 'nullable|in:percentage,amount',
             'lineItems.*.discount_value' => 'nullable|numeric|gte:0',
             'lineItems.*.bonus_quantity' => 'nullable|decimal:0,6|gte:0',
+            'invoiceCharges.*.charge_type' => ['required', Rule::in(\App\Modules\Purchasing\Actions\SavePurchaseInvoiceChargesAction::TYPES)],
+            'invoiceCharges.*.amount' => 'nullable|numeric',
+            'invoiceCharges.*.accounting_treatment' => 'required|in:landed_cost,period_expense',
+            'invoiceCharges.*.notes' => 'nullable|string|max:255',
         ]);
 
         try {
@@ -936,7 +965,7 @@ new #[Title('Purchase Invoices')] class extends Component
                     originalInvoiceId: (int) $this->amendingInvoiceId,
                     expectedVersion: (int) $this->invoiceForm['lock_version'],
                     reason: $this->amendReason,
-                    data: $this->invoiceForm,
+                    data: [...$this->invoiceForm, 'charges' => $this->submittedCharges()],
                     lines: $this->lineItems,
                     payNow: $payNowPayload,
                     keepClosedShiftPayment: $this->amendPaymentLocked,
@@ -953,7 +982,7 @@ new #[Title('Purchase Invoices')] class extends Component
                 $this->editingInvoiceId = $invoice->id;
             } else {
                 $invoice = $action->execute(
-                    data: $this->invoiceForm,
+                    data: [...$this->invoiceForm, 'charges' => $this->submittedCharges()],
                     lines: $this->lineItems,
                     id: $this->editingInvoiceId,
                     expectedVersion: $this->editingInvoiceId ? (int) $this->invoiceForm['lock_version'] : null,
@@ -1274,6 +1303,13 @@ new #[Title('Purchase Invoices')] class extends Component
         $subtotal = '0.0000';
         $discount = '0.0000';
         $total = '0.0000';
+        $charges = '0.0000';
+        foreach ($this->invoiceCharges as $charge) {
+            $chargeAmount = trim((string) ($charge['amount'] ?? ''));
+            if (is_numeric($chargeAmount)) {
+                $charges = bcadd($charges, bcadd($chargeAmount, '0', 4), 4);
+            }
+        }
 
         $previewProducts = Product::query()
             ->whereIn('id', collect($this->lineItems)->pluck('product_id')->filter()->unique()->all())
@@ -1310,7 +1346,9 @@ new #[Title('Purchase Invoices')] class extends Component
             }
         }
 
-        return compact('lines', 'unitCosts', 'subtotal', 'discount', 'total');
+        $total = bcadd($total, $charges, 4);
+
+        return compact('lines', 'unitCosts', 'subtotal', 'discount', 'charges', 'total');
     }
 };
 ?>
@@ -1576,11 +1614,46 @@ new #[Title('Purchase Invoices')] class extends Component
                     </div>
 
                     <div class="grid gap-2 pt-1 sm:grid-cols-2 lg:grid-cols-3">
-                        @foreach (['subtotal' => __('Subtotal'), 'discount' => str_starts_with(app()->getLocale(), 'ar') ? 'إجمالي الخصم' : __('Discount total'), 'total' => __('Invoice total')] as $key => $label)
+                        @foreach (['subtotal' => __('Subtotal'), 'discount' => str_starts_with(app()->getLocale(), 'ar') ? 'إجمالي الخصم' : __('Discount total'), 'charges' => str_starts_with(app()->getLocale(), 'ar') ? 'البنود الإضافية' : __('Additional charges'), 'total' => __('Invoice total')] as $key => $label)
                             <div class="rounded-lg bg-zinc-100 px-4 py-2 text-end dark:bg-zinc-800"><span class="text-xs text-zinc-500">{{ $label }}: </span><output class="font-mono font-bold text-zinc-900 dark:text-white">{{ number_format((float) $invoicePreview[$key], 2) }}</output><span class="ms-1 text-xs text-zinc-400" dir="ltr">{{ $invoiceForm['currency_code'] ?: '—' }}</span></div>
                         @endforeach
                     </div>
                 </div>
+
+                @php($ar = str_starts_with(app()->getLocale(), 'ar'))
+                <section class="space-y-2 rounded-lg border border-border p-3" data-purchase-charges>
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                            <flux:heading size="sm">{{ $ar ? 'بنود إضافية على الفاتورة (مشال / نقل / تصحيح يدوي)' : __('Additional invoice charges') }}</flux:heading>
+                            <flux:text class="text-xs">{{ $ar ? 'تُضاف على إجمالي الفاتورة وحساب المورد. «إضافة نقدية / تصحيح يدوي» تقبل رقمًا بالسالب للخصم ولا تغيّر تكلفة المخزون.' : __('Added to the invoice total and supplier account. Manual cash correction accepts a negative amount and never changes inventory cost.') }}</flux:text>
+                        </div>
+                        <flux:button type="button" size="xs" variant="subtle" icon="plus" wire:click="addCharge">{{ $ar ? 'إضافة بند' : __('Add charge') }}</flux:button>
+                    </div>
+                    @foreach ($invoiceCharges as $chargeIndex => $charge)
+                        <div class="grid gap-2 sm:grid-cols-[10rem_8rem_14rem_1fr_auto] sm:items-end" wire:key="invoice-charge-{{ $chargeIndex }}">
+                            <flux:select wire:model.live="invoiceCharges.{{ $chargeIndex }}.charge_type" :label="$ar ? 'نوع البند' : __('Charge type')">
+                                <flux:select.option value="loading">{{ $ar ? 'مشال (تحميل)' : __('Loading') }}</flux:select.option>
+                                <flux:select.option value="unloading">{{ $ar ? 'مشال (تنزيل)' : __('Unloading') }}</flux:select.option>
+                                <flux:select.option value="transport">{{ $ar ? 'نقل' : __('Transport') }}</flux:select.option>
+                                <flux:select.option value="freight">{{ $ar ? 'شحن' : __('Freight') }}</flux:select.option>
+                                <flux:select.option value="manual_adjustment">{{ $ar ? 'إضافة نقدية / تصحيح يدوي' : __('Manual cash correction') }}</flux:select.option>
+                                <flux:select.option value="other">{{ $ar ? 'أخرى' : __('Other') }}</flux:select.option>
+                            </flux:select>
+                            <flux:input wire:model.live.debounce.300ms="invoiceCharges.{{ $chargeIndex }}.amount" type="number" step="0.01" :label="$ar ? 'المبلغ' : __('Amount')" />
+                            @if (($charge['charge_type'] ?? '') === 'manual_adjustment')
+                                <div class="text-xs text-text-muted">{{ $ar ? 'بدون تعديل تكلفة المخزون' : __('Does not change inventory cost') }}</div>
+                            @else
+                                <flux:select wire:model="invoiceCharges.{{ $chargeIndex }}.accounting_treatment" :label="$ar ? 'المعالجة' : __('Treatment')">
+                                    <flux:select.option value="landed_cost">{{ $ar ? 'توزيع على تكلفة الأصناف' : __('Distribute on item cost') }}</flux:select.option>
+                                    <flux:select.option value="period_expense">{{ $ar ? 'بند إضافي بدون تعديل التكلفة' : __('Extra charge, no cost change') }}</flux:select.option>
+                                </flux:select>
+                            @endif
+                            <flux:input wire:model="invoiceCharges.{{ $chargeIndex }}.notes" :label="$ar ? 'ملاحظة' : __('Note')" maxlength="255" />
+                            <flux:button type="button" size="xs" variant="ghost" icon="trash" class="text-rose-600" wire:click="removeCharge({{ $chargeIndex }})" />
+                        </div>
+                        <flux:error name="invoiceCharges.{{ $chargeIndex }}.amount" />
+                    @endforeach
+                </section>
 
                 <flux:input wire:model="invoiceForm.notes" :label="__('Notes')" />
 

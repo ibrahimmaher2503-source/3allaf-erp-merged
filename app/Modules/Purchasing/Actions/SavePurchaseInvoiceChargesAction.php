@@ -11,7 +11,7 @@ use InvalidArgumentException;
 
 final class SavePurchaseInvoiceChargesAction
 {
-    private const TYPES = ['transport', 'loading', 'unloading', 'freight', 'other'];
+    public const TYPES = ['transport', 'loading', 'unloading', 'freight', 'manual_adjustment', 'other'];
 
     /** @param array<int, array<string, mixed>> $charges */
     public function execute(int $invoiceId, array $charges): PurchaseInvoice
@@ -32,13 +32,19 @@ final class SavePurchaseInvoiceChargesAction
                 if (! in_array($type, self::TYPES, true)) {
                     throw new InvalidArgumentException(__('Purchase charge type is not supported.'));
                 }
-                if (! preg_match('/^\d+(?:\.\d{1,4})?$/', $amount) || bccomp($amount, '0', 4) <= 0) {
+                $isManual = $type === 'manual_adjustment';
+                $pattern = $isManual ? '/^-?\d+(?:\.\d{1,4})?$/' : '/^\d+(?:\.\d{1,4})?$/';
+                if (! preg_match($pattern, $amount) || bccomp($amount, '0', 4) === 0 || (! $isManual && bccomp($amount, '0', 4) <= 0)) {
                     throw new InvalidArgumentException(__('Purchase charge amount must be greater than zero with at most four decimal places.'));
                 }
                 $amount = bcadd($amount, '0', 4);
                 $treatment = trim((string) ($charge['accounting_treatment'] ?? 'landed_cost'));
                 if (! in_array($treatment, ['landed_cost', 'period_expense'], true)) {
                     throw new InvalidArgumentException(__('Purchase charge accounting treatment is not supported.'));
+                }
+                if ($isManual) {
+                    // Manual cash corrections never alter inventory cost.
+                    $treatment = 'period_expense';
                 }
                 $normalized[] = [
                     'charge_type' => $type,
@@ -52,6 +58,9 @@ final class SavePurchaseInvoiceChargesAction
             $invoice->charges()->delete();
             $invoice->charges()->createMany($normalized);
             $goodsTotal = $invoice->lines->reduce(fn (string $total, $line): string => bcadd($total, (string) $line->line_total, 4), '0.0000');
+            if (bccomp(bcadd($goodsTotal, $chargeTotal, 4), '0', 4) < 0) {
+                throw new InvalidArgumentException(str_starts_with(app()->getLocale(), 'ar') ? 'لا يمكن أن يصبح إجمالي الفاتورة سالبًا بعد البنود الإضافية.' : __('The invoice total cannot become negative after additional charges.'));
+            }
             $invoice->update(['total_amount' => bcadd($goodsTotal, $chargeTotal, 4)]);
 
             return $invoice->fresh(['lines', 'charges']);

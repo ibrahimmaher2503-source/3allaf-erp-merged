@@ -85,6 +85,20 @@
                     <div class="flex justify-between gap-4"><dt class="text-zinc-500">{{ __('Discount total') }}</dt><dd><x-money :amount="$sale->discount_total" :currency="$sale->currency_code" /></dd></div>
                     <div class="flex justify-between gap-4"><dt class="text-zinc-500">{{ __('Post-discount net') }}</dt><dd><x-money :amount="bcsub((string) $sale->subtotal, (string) $sale->discount_total, 2)" :currency="$sale->currency_code" /></dd></div>
                     <div class="flex justify-between gap-4"><dt class="text-zinc-500">{{ __('Tax') }}@if ($sale->tax_applicable) · {{ $sale->tax_rate_snapshot }}%@endif</dt><dd><x-money :amount="$sale->tax_total" :currency="$sale->currency_code" /></dd></div>
+                    @if ($sale->charges->isNotEmpty() || bccomp((string) ($sale->charges_total ?? '0'), '0', 2) !== 0)
+                        @foreach ($sale->charges as $charge)
+                            <div class="flex justify-between gap-4">
+                                <dt class="text-zinc-500">{{ \App\Modules\Retail\Support\SaleChargeTypes::label($charge->charge_type) }}@if(filled($charge->notes)) · {{ $charge->notes }}@endif</dt>
+                                <dd><x-money :amount="$charge->amount" :currency="$sale->currency_code" /></dd>
+                            </div>
+                        @endforeach
+                        @if ($sale->charges->count() > 1 || ($sale->charges->isEmpty() && bccomp((string) ($sale->charges_total ?? '0'), '0', 2) !== 0))
+                            <div class="flex justify-between gap-4 font-medium">
+                                <dt class="text-zinc-600 dark:text-zinc-300">{{ $tr('إجمالي البنود الإضافية', 'Extra charges total') }}</dt>
+                                <dd><x-money :amount="$sale->charges_total" :currency="$sale->currency_code" /></dd>
+                            </div>
+                        @endif
+                    @endif
                     <div class="flex justify-between gap-4 border-t border-zinc-200 pt-2 font-semibold dark:border-zinc-700"><dt>{{ __('Final total') }}</dt><dd><x-money :amount="$sale->total" :currency="$sale->currency_code" /></dd></div>
                     <div class="flex justify-between gap-4"><dt class="text-zinc-500">{{ __('Cash rounding') }}</dt><dd><x-money :amount="$sale->cash_rounding_amount" :currency="$sale->currency_code" /></dd></div>
                     <div class="flex justify-between gap-4 font-semibold"><dt>{{ __('Payable / payment total') }}</dt><dd><x-money :amount="$sale->payable_total" :currency="$sale->currency_code" /> / <x-money :amount="$sale->paid_total" :currency="$sale->currency_code" /></dd></div>

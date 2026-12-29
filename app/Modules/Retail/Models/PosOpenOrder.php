@@ -97,6 +97,11 @@ final class PosOpenOrder extends Model
         return $this->hasMany(PosOpenOrderPayment::class)->orderBy('line_position');
     }
 
+    public function charges(): HasMany
+    {
+        return $this->hasMany(PosOpenOrderCharge::class)->orderBy('line_position');
+    }
+
     public function scopeOpen(Builder $query): Builder
     {
         return $query->where('status', 'open');

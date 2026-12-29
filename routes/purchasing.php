@@ -252,7 +252,7 @@ $router->middleware(['auth', 'verified'])->group(function () use ($router): void
         $visibleStoreIds = Store::query()->visibleTo($actor)->select('id');
         $invoice = PurchaseInvoice::query()
             ->whereIn('store_id', $visibleStoreIds)
-            ->with(['supplier', 'store', 'purchaseOrder', 'lines.product'])
+            ->with(['supplier', 'store', 'purchaseOrder', 'lines.product', 'charges'])
             ->findOrFail((int) $invoice);
 
         return view('purchasing.invoice-print', compact('invoice'));

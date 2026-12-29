@@ -30,7 +30,7 @@ final class CompletePosOpenOrderAction
 
         return DB::transaction(function () use ($cashier, $context, $order, $tenders, $suspend, $submittedNotes): Sale {
             PosShift::query()->whereKey($context->shift->id)->lockForUpdate()->firstOrFail();
-            $locked = PosOpenOrder::query()->with(['lines', 'customer'])->whereKey($order->id)->lockForUpdate()->first();
+            $locked = PosOpenOrder::query()->with(['lines', 'customer', 'charges'])->whereKey($order->id)->lockForUpdate()->first();
             if ($locked === null || ! $this->matches($locked, $cashier, $context)) {
                 throw new InvalidArgumentException(__('This open order is no longer available in the current cashier context.'));
             }
@@ -62,6 +62,12 @@ final class CompletePosOpenOrderAction
                 throw new InvalidArgumentException(__('The selected customer is no longer available for this outlet. Choose another customer or use walk-in.'));
             }
 
+            $charges = $locked->charges->sortBy('line_position')->map(static fn ($charge): array => [
+                'charge_type' => (string) $charge->charge_type,
+                'amount' => (string) $charge->amount,
+                'notes' => $charge->notes,
+            ])->values()->all();
+
             $sale = $this->sales->create(
                 $cashier,
                 $context->store,
@@ -69,7 +75,12 @@ final class CompletePosOpenOrderAction
                 ($suspend ? 'SUSPEND:' : 'CHECKOUT:').$cashier->id.':'.$locked->checkout_token,
                 $suspend,
                 $tenders,
-                ['tax_applicable' => (bool) $locked->tax_applicable, 'invoice_discount_type' => $locked->invoice_discount_type, 'invoice_discount_value' => (string) $locked->invoice_discount_value],
+                [
+                    'tax_applicable' => (bool) $locked->tax_applicable,
+                    'invoice_discount_type' => $locked->invoice_discount_type,
+                    'invoice_discount_value' => (string) $locked->invoice_discount_value,
+                    'charges' => $charges,
+                ],
                 $customer,
             );
 
@@ -98,7 +109,7 @@ final class CompletePosOpenOrderAction
                 metadata: ['cashier_id' => $cashier->id, 'shift_id' => $locked->shift_id, 'cash_drawer_id' => $locked->cash_drawer_id],
             );
 
-            return $sale->fresh(['lines', 'store', 'cashier', 'payments.evidenceAttachment']);
+            return $sale->fresh(['lines', 'charges', 'store', 'cashier', 'payments.evidenceAttachment']);
         }, 3);
     }
 
@@ -116,8 +127,8 @@ final class CompletePosOpenOrderAction
             if (! $this->matches($locked, $cashier, $context) || $locked->status !== 'open' || $locked->lines()->exists()) {
                 throw new InvalidArgumentException(__('This Gift Card checkout requires an empty active product order.'));
             }
-            if ($locked->tax_applicable || $locked->invoice_discount_type !== null || bccomp((string) $locked->invoice_discount_value, '0', 2) !== 0) {
-                throw new InvalidArgumentException(__('Gift Card face value cannot be discounted or taxed.'));
+            if ($locked->tax_applicable || $locked->invoice_discount_type !== null || bccomp((string) $locked->invoice_discount_value, '0', 2) !== 0 || $locked->charges()->exists()) {
+                throw new InvalidArgumentException(__('Gift Card face value cannot be discounted, taxed, or adjusted with extra charges.'));
             }
             $paymentPortions = [];
             foreach ($tenders as $tender) {

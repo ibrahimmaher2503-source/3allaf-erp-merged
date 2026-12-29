@@ -61,6 +61,8 @@ final class PosCartSnapshot
                 'taxApplicable' => false,
                 'taxSetting' => null,
                 'giftCardSale' => null,
+                'orderCharges' => collect(),
+                'chargesTotal' => '0.00',
             ];
         }
 
@@ -116,6 +118,11 @@ final class PosCartSnapshot
         $taxApplicable = (bool) request()->session()->get('pos.tax_applicable', false);
         $discountType = $order?->invoice_discount_type;
         $discountValue = (string) ($order?->invoice_discount_value ?? '0.00');
+        $orderCharges = $order === null ? collect() : $order->charges()->orderBy('line_position')->get();
+        $chargesTotal = $orderCharges->reduce(
+            static fn (string $sum, $charge): string => bcadd($sum, (string) $charge->amount, 2),
+            '0.00',
+        );
         $effectiveTaxes = TaxSetting::query()->where('company_id', $store->company_id)->where('status', 'active')->where('is_default', true)->where(fn ($q) => $q->whereNull('effective_from')->orWhere('effective_from', '<=', now()))->where(fn ($q) => $q->whereNull('effective_to')->orWhere('effective_to', '>', now()))->limit(2)->get();
         $taxSetting = $effectiveTaxes->count() === 1 && $effectiveTaxes->first()?->rate !== null ? $effectiveTaxes->first() : null;
         if ($taxApplicable && $taxSetting === null) {
@@ -125,17 +132,17 @@ final class PosCartSnapshot
             if ($giftCardSale !== null) {
                 $preview = $this->calculator->calculate([['quantity' => '1', 'unit_price' => (string) $giftCardSale->issued_value, 'discount_amount' => '0.00']]);
 
-                return [...compact('cart', 'products', 'lines', 'preview', 'error', 'taxSetting', 'discountType', 'discountValue', 'giftCardSale'), 'taxApplicable' => false, 'activeOrder' => $order];
+                return [...compact('cart', 'products', 'lines', 'preview', 'error', 'taxSetting', 'discountType', 'discountValue', 'giftCardSale'), 'taxApplicable' => false, 'activeOrder' => $order, 'orderCharges' => collect(), 'chargesTotal' => '0.00'];
             }
             $calculationLines = array_map(fn (array $line): array => ['quantity' => $line['quantity'], 'unit_price' => $line['unit_price'], 'discount_amount' => $line['discount_amount']], $lines);
             $beforeDiscount = $lines === [] ? null : $this->calculator->calculate($calculationLines);
             $invoiceDiscount = InvoiceDiscount::amount($discountType, $discountValue, (string) ($beforeDiscount['taxable_base'] ?? '0.00'));
-            $preview = $lines === [] ? null : $this->calculator->calculate($calculationLines, $invoiceDiscount, $taxApplicable ? ['applicable' => true, 'rate' => $taxSetting?->rate, 'inclusive' => (bool) ($taxSetting?->is_tax_inclusive ?? false)] : ['applicable' => false]);
+            $preview = $lines === [] ? null : $this->calculator->calculate($calculationLines, $invoiceDiscount, $taxApplicable ? ['applicable' => true, 'rate' => $taxSetting?->rate, 'inclusive' => (bool) ($taxSetting?->is_tax_inclusive ?? false)] : ['applicable' => false], $chargesTotal);
         } catch (InvalidArgumentException $exception) {
             $preview = null;
             $error = UserSafeError::message($exception);
         }
 
-        return [...compact('cart', 'products', 'lines', 'preview', 'error', 'taxApplicable', 'taxSetting', 'discountType', 'discountValue'), 'giftCardSale' => null, 'activeOrder' => $order];
+        return [...compact('cart', 'products', 'lines', 'preview', 'error', 'taxApplicable', 'taxSetting', 'discountType', 'discountValue', 'orderCharges', 'chargesTotal'), 'giftCardSale' => null, 'activeOrder' => $order];
     }
 }

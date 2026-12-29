@@ -31,6 +31,8 @@ use App\Modules\Retail\Models\GiftCard;
 use App\Modules\Retail\Models\PosShift;
 use App\Modules\Retail\Models\Sale;
 use App\Modules\Retail\Models\SaleLine;
+use App\Modules\Retail\Models\SaleCharge;
+use App\Modules\Retail\Support\SaleChargeTypes;
 use App\Modules\Retail\Models\SuspendedSale;
 use App\Modules\Retail\Services\DiscountPolicy;
 use App\Modules\Retail\Services\PosCalculationService;
@@ -89,7 +91,8 @@ final class RetailSaleAction
         $beforeDiscount = $this->calculator->calculate($calculationLines);
         $invoiceDiscount = InvoiceDiscount::amount($discountType, $discountValue, $beforeDiscount['taxable_base']);
         $tenders = $this->orderedTenders($tenders);
-        $fingerprint = $this->fingerprint($store, $cashier, $lines, $tax, $tenders, $suspend, $customer, $discountType, $invoiceDiscount);
+        $charges = SaleChargeTypes::normalize($financial['charges'] ?? []);
+        $fingerprint = $this->fingerprint($store, $cashier, $lines, $tax, $tenders, $suspend, $customer, $discountType, $invoiceDiscount, $charges['rows']);
 
         $existing = Sale::query()->where('idempotency_key', $idempotencyKey)->with('lines', 'payments')->first();
         if ($existing !== null) {
@@ -99,7 +102,7 @@ final class RetailSaleAction
         try {
             $shift = $this->openShift($cashier, $store);
 
-            return $this->createSale($cashier, $store, $shift, $lines, $idempotencyKey, $fingerprint, $tax, $suspend, $tenders, $customer, $discountType, $invoiceDiscount);
+            return $this->createSale($cashier, $store, $shift, $lines, $idempotencyKey, $fingerprint, $tax, $suspend, $tenders, $customer, $discountType, $invoiceDiscount, $charges);
         } catch (UniqueConstraintViolationException $exception) {
             if (! str_contains($exception->getMessage(), 'idempotency_key')) {
                 throw $exception;
@@ -143,8 +146,9 @@ final class RetailSaleAction
         ?Customer $customer,
         ?string $discountType,
         string $invoiceDiscount,
+        array $charges = ['rows' => [], 'total' => '0.00'],
     ): Sale {
-        return DB::transaction(function () use ($cashier, $store, $shift, $lines, $idempotencyKey, $fingerprint, $tax, $suspend, $tenders, $customer, $discountType, $invoiceDiscount): Sale {
+        return DB::transaction(function () use ($cashier, $store, $shift, $lines, $idempotencyKey, $fingerprint, $tax, $suspend, $tenders, $customer, $discountType, $invoiceDiscount, $charges): Sale {
             $shift = PosShift::query()->lockForUpdate()->findOrFail((int) $shift->getKey());
             /** @var ShiftState $shiftState */
             $shiftState = $shift->status;
@@ -169,6 +173,7 @@ final class RetailSaleAction
                 $tax === null
                     ? ['applicable' => false]
                     : ['applicable' => true, 'rate' => (string) $tax->rate, 'inclusive' => (bool) $tax->is_tax_inclusive],
+                $charges['total'],
             );
             $this->assertMinimumPrices($cashier, $lines, $totals);
 
@@ -203,6 +208,7 @@ final class RetailSaleAction
                 'discount_total' => $totals['discount_total'],
                 'invoice_discount_type' => $discountType,
                 'invoice_discount_applied_by' => $discountType === null ? null : $cashier->id,
+                'charges_total' => $totals['charges_total'],
                 'tax_total' => $totals['tax_total'],
                 'tax_applicable' => $tax !== null,
                 'tax_setting_id' => $tax?->id,
@@ -217,6 +223,10 @@ final class RetailSaleAction
                 'cash_rounding_amount' => $cashRounding,
                 'payable_total' => $payable,
             ]);
+
+            foreach ($charges['rows'] as $chargeRow) {
+                SaleCharge::query()->create(['sale_id' => $sale->id, ...$chargeRow]);
+            }
 
             foreach ($lines as $index => $line) {
                 $computed = $totals['lines'][$index];
@@ -1197,6 +1207,7 @@ final class RetailSaleAction
             ], $lines),
             $sale->lines->reduce(static fn (string $sum, SaleLine $line): string => bcadd($sum, (string) $line->allocated_invoice_discount, 2), '0.00'),
             $tax === null ? ['applicable' => false] : ['applicable' => true, 'rate' => (string) $tax->rate, 'inclusive' => (bool) $tax->is_tax_inclusive],
+            (string) $sale->charges_total,
         );
         $this->assertMinimumPrices($cashier, $lines, $totals);
 
@@ -1204,7 +1215,7 @@ final class RetailSaleAction
     }
 
     /** @param array<int, array<string, mixed>> $lines @param array<int, array<string, mixed>> $tenders */
-    private function fingerprint(Store $store, User $cashier, array $lines, ?TaxSetting $tax, array $tenders, bool $suspend, ?Customer $customer, ?string $discountType, string $invoiceDiscount): string
+    private function fingerprint(Store $store, User $cashier, array $lines, ?TaxSetting $tax, array $tenders, bool $suspend, ?Customer $customer, ?string $discountType, string $invoiceDiscount, array $charges = []): string
     {
         $payload = [
             'store_id' => $store->id,
@@ -1214,6 +1225,7 @@ final class RetailSaleAction
             'tax_setting_id' => $tax?->id,
             'invoice_discount_type' => $discountType,
             'invoice_discount' => $invoiceDiscount,
+            'charges' => $charges,
             'lines' => array_map(static fn (array $line): array => [
                 'product_id' => $line['product']->id,
                 'product_unit_id' => $line['product_unit_id'],

@@ -49,6 +49,61 @@
                 @error('invoiceDiscountValue')<p role="alert" class="mt-1 text-rose-700">{{ $message }}</p>@enderror
                 @if($discountType)<p class="mt-1 text-text-muted">{{ str_starts_with(app()->getLocale(), 'ar') ? 'خصم السلة' : 'Cart discount' }}: <x-money :amount="$preview['invoice_discount']" :currency="$currency" /></p>@endif
             </details>
+        @endcan
+        @can('pos_sales.create')
+            @php($isAr = str_starts_with(app()->getLocale(), 'ar'))
+            @php($chargeLabels = \App\Modules\Retail\Support\SaleChargeTypes::labels())
+            <details wire:ignore.self class="mb-2 text-xs" data-cart-charges>
+                <summary class="cursor-pointer font-bold text-cyan-700 dark:text-cyan-300">
+                    {{ $isAr ? 'بنود إضافية (مشال / نقل / تصحيح يدوي)' : 'Extra charges (porterage / transport / manual)' }}
+                    @if(($orderCharges ?? collect())->isNotEmpty())
+                        <span class="ms-1 rounded bg-cyan-100 px-1.5 py-0.5 text-[10px] font-bold text-cyan-900 dark:bg-cyan-900/50 dark:text-cyan-100">{{ $orderCharges->count() }}</span>
+                    @endif
+                </summary>
+                <div class="mt-2 space-y-2">
+                    @if(($orderCharges ?? collect())->isNotEmpty())
+                        <ul class="space-y-1">
+                            @foreach($orderCharges as $charge)
+                                <li wire:key="pos-charge-{{ $charge->id }}" class="flex items-center justify-between gap-2 rounded border border-border bg-surface-muted px-2 py-1">
+                                    <div class="min-w-0">
+                                        <span class="font-semibold">{{ \App\Modules\Retail\Support\SaleChargeTypes::label($charge->charge_type) }}</span>
+                                        @if(filled($charge->notes))<span class="text-text-muted"> · {{ $charge->notes }}</span>@endif
+                                    </div>
+                                    <div class="flex shrink-0 items-center gap-2">
+                                        <strong class="tabular-nums {{ bccomp((string) $charge->amount, '0', 2) < 0 ? 'text-rose-700 dark:text-rose-300' : '' }}"><x-money :amount="$charge->amount" :currency="$currency" /></strong>
+                                        <button type="button" wire:click="removeCharge({{ $charge->id }})" class="text-[11px] font-bold text-rose-700 hover:underline dark:text-rose-300" aria-label="{{ __('Remove') }}">×</button>
+                                    </div>
+                                </li>
+                            @endforeach
+                        </ul>
+                    @endif
+                    <div class="grid gap-1.5 sm:grid-cols-2">
+                        <label class="block">
+                            <span class="text-[10px] font-semibold text-text-muted">{{ $isAr ? 'نوع البند' : 'Charge type' }}</span>
+                            <select wire:model.live="newChargeType" class="mt-0.5 w-full rounded border border-border bg-surface p-1 text-xs">
+                                @foreach($chargeLabels as $typeKey => $typeLabel)
+                                    <option value="{{ $typeKey }}">{{ $typeLabel }}</option>
+                                @endforeach
+                            </select>
+                        </label>
+                        <label class="block">
+                            <span class="text-[10px] font-semibold text-text-muted">{{ $newChargeType === 'manual_adjustment' ? ($isAr ? 'المبلغ (+ أو -)' : 'Amount (+ or -)') : ($isAr ? 'المبلغ' : 'Amount') }}</span>
+                            <input wire:model="newChargeAmount" type="number" step="0.01" @if($newChargeType !== 'manual_adjustment') min="0.01" @endif class="mt-0.5 w-full rounded border border-border bg-surface p-1 text-xs" placeholder="{{ $newChargeType === 'manual_adjustment' ? '+/- 0.00' : '0.00' }}">
+                        </label>
+                    </div>
+                    <div class="flex gap-1.5">
+                        <input wire:model="newChargeNotes" type="text" maxlength="255" class="min-w-0 flex-1 rounded border border-border bg-surface px-2 py-1 text-xs" placeholder="{{ $isAr ? 'ملاحظة (اختياري)' : 'Note (optional)' }}">
+                        <button type="button" wire:click="addCharge" class="shrink-0 rounded bg-cyan-700 px-3 py-1 font-bold text-white hover:bg-cyan-800">{{ $isAr ? 'إضافة' : __('Add') }}</button>
+                    </div>
+                    @if($newChargeType === 'manual_adjustment')
+                        <p class="text-[10px] text-text-muted">{{ $isAr ? 'التصحيح اليدوي يقبل قيمة موجبة (إضافة) أو سالبة (خصم).' : 'Manual correction accepts positive (addition) or negative (deduction) values.' }}</p>
+                    @endif
+                    @error('newChargeAmount')<p role="alert" class="text-rose-700 dark:text-rose-300">{{ $message }}</p>@enderror
+                </div>
+            </details>
         @endcan @endif
+        @if(bccomp((string) ($preview['charges_total'] ?? '0'), '0', 2) !== 0)
+            <div class="mb-1 flex items-center justify-between text-xs"><span class="text-text-muted">{{ str_starts_with(app()->getLocale(), 'ar') ? 'بنود إضافية' : 'Extra charges' }}</span><strong class="tabular-nums"><x-money :amount="$preview['charges_total']" :currency="$currency" /></strong></div>
+        @endif
         <div class="flex items-center justify-between"><span class="text-xs font-semibold text-text-muted">{{ __('Cart total') }}</span><strong class="text-lg text-text-primary"><x-money :amount="$preview['total']" :currency="$currency" /></strong></div></footer>@endif
 </section>

@@ -61,7 +61,7 @@ final class ReverseAndReopenSaleInPosAction
 
         $sale = Sale::query()
             ->visibleTo($actor)
-            ->with(['lines', 'customer', 'shift'])
+            ->with(['lines', 'charges', 'customer', 'shift'])
             ->findOrFail($saleId);
 
         if ($expectedVersion !== null && (int) $sale->lock_version !== $expectedVersion) {
@@ -170,6 +170,27 @@ final class ReverseAndReopenSaleInPosAction
                 $this->openOrders->setTax($request, $actor, $context, true);
             } catch (Throwable) {
                 // Keep default tax state if tax configuration changed since original sale.
+            }
+        }
+
+        // 6. Preserve extra invoice charges (porterage / transport / manual adjustment / other).
+        $reversedSale->loadMissing('charges');
+        if ($reversedSale->charges->isNotEmpty()) {
+            try {
+                $this->openOrders->setCharges(
+                    $request,
+                    $actor,
+                    $context,
+                    $reversedSale->charges->map(static fn ($charge): array => [
+                        'charge_type' => (string) $charge->charge_type,
+                        'amount' => (string) $charge->amount,
+                        'notes' => $charge->notes,
+                    ])->values()->all(),
+                );
+            } catch (Throwable $exception) {
+                $warnings[] = $isArabic
+                    ? sprintf('تعذّر نسخ البنود الإضافية السابقة: %s', UserSafeError::message($exception))
+                    : sprintf('Could not copy prior extra charges: %s', UserSafeError::message($exception));
             }
         }
 
