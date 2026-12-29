@@ -151,7 +151,8 @@
                         @endif
                         <flux:checkbox name="confirm_outlet" value="1" :label="__('I confirm this sales outlet and its stock source for the shift.')" required />
                         @error('confirm_outlet')<flux:callout variant="danger" icon="exclamation-triangle">{{ $message }}</flux:callout>@enderror
-                        <flux:input type="number" step="0.01" min="0" name="opening_float" :label="__('Opening float')" value="0.00" required />
+                        <flux:input type="number" step="0.01" min="0" name="opening_float" :label="__('Opening float')" :value="old('opening_float', '0.00')" required />
+                        <flux:text class="text-xs text-zinc-500">{{ str_starts_with(app()->getLocale(), 'ar') ? 'أي رصيد افتتاحي أكبر من صفر يُخصم تلقائيًا من الخزينة المرتبطة بالدرج عند فتح الوردية، ويُرحّل كامل النقدية المعدودة إلى الخزينة عند الإغلاق.' : __('Any opening float greater than zero is automatically deducted from the drawer\'s linked treasury account on open, and full counted cash is returned to treasury on close.') }}</flux:text>
                         @error('cash_drawer_id')<flux:callout variant="danger" icon="exclamation-triangle">{{ $message }}</flux:callout>@enderror
                         <flux:button type="submit" variant="primary" icon="lock-open">{{ __('Open shift') }}</flux:button>
                     </form>

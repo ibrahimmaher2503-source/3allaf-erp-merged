@@ -7,6 +7,7 @@ namespace App\Modules\Retail\Actions;
 use App\Models\User;
 use App\Modules\CashControl\Actions\RecordCashTransactionAction;
 use App\Modules\CashControl\Models\CashAccount;
+use App\Modules\CashControl\Models\CashTransaction;
 use App\Modules\Platform\Actions\AllocateDocumentNumber;
 use App\Modules\Platform\Actions\ApprovalRecordTransition;
 use App\Modules\Platform\Actions\ApproveRequest;
@@ -184,15 +185,25 @@ final class ReviewShiftVarianceAction
     /** @return numeric-string */
     private function transferAmount(PosShift $shift): string
     {
-        $countedAfterFloat = bcsub((string) $shift->getAttribute('closing_cash'), (string) $shift->getAttribute('opening_cash'), 4);
-        $countedAfterFloat = bccomp($countedAfterFloat, '0', 4) > 0 ? $countedAfterFloat : '0.0000';
+        $openingDeductedFromTreasury = CashTransaction::query()
+            ->where('idempotency_key', 'pos-shift:'.$shift->getKey().':opening-float')
+            ->exists();
+
+        if ($openingDeductedFromTreasury) {
+            $counted = bcadd((string) $shift->getAttribute('closing_cash'), '0', 4);
+        } else {
+            // Backward compatibility for shifts opened before opening floats were deducted from treasury.
+            $counted = bcsub((string) $shift->getAttribute('closing_cash'), (string) $shift->getAttribute('opening_cash'), 4);
+        }
+
+        $counted = bccomp($counted, '0', 4) > 0 ? $counted : '0.0000';
         $safeDeposits = (string) CashMovement::query()
             ->where('shift_id', $shift->getKey())
             ->where('movement_type', CashMovement::TYPE_SAFE_DEPOSIT)
             ->where('amount', '<', 0)
             ->sum('amount');
 
-        return bcadd($countedAfterFloat, bcsub('0', $safeDeposits, 4), 4);
+        return bcadd($counted, bcsub('0', $safeDeposits, 4), 4);
     }
 
     /** Maker/checker remains mandatory while the zero-variance rule is owner-blocked. */

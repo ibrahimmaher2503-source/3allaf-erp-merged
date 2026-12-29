@@ -419,6 +419,7 @@ new #[Title('Treasury accounts')] class extends Component
             'manual_withdrawal' => $isArabic ? 'سحب نقدي مباشر' : __('Manual withdrawal'),
             'transfer_in' => __('Transfer in'),
             'transfer_out' => __('Transfer out'),
+            'shift_opening_float' => $isArabic ? 'عهدة فتح الوردية' : __('POS shift opening float'),
             'shift_treasury_transfer' => __('POS shift cash'),
             'customer_receipt' => __('Customer receipt'),
             'supplier_payment' => __('Supplier payment'),

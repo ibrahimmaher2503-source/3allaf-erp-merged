@@ -2800,3 +2800,19 @@ Verification actually run:
   - `verify_arabic_username.php` (rolled-back local MariaDB) passed (`ALL_ARABIC_USERNAME_CHECKS_PASSED`): normalization checks, JSON validity, accepted Arabic & English usernames (`أحمد`, `محمد علي`, `كاشير_1`, `كاشير-١`, `cashier.2`), rejected invalid cases (`مي`, `.أحمد`, `أحمد@1`) with Arabic messages, normalized Arabic login lookup + `Hash::check`, and duplicate Arabic username rejection.
 - **Note:** Shift opening float (`OpenShiftAction` / `ReviewShiftVarianceAction`) Core Change remains untouched awaiting explicit owner confirmation.
 - **Status:** Local changes only in `release/2026-12-03-single-warehouse` worktree (alongside pending POS bank/wallet changes); no commit, push, or deploy yet.
+
+## 2026-12-29 — Deduct Shift Opening Float from Linked Treasury & Return Full Closing Cash (Owner-Approved Core Change)
+
+- **Task:** Fix POS shift opening float (`opening_cash > 0`) so it is deducted immediately from the cash drawer's linked active cash treasury account on shift open, block opening when treasury balance is insufficient, and transfer the full counted closing cash (`closing_cash + safe_deposits`) back to treasury on shift close while keeping backward compatibility for shifts opened before this change (e.g., production Shift #23).
+- **Owner Authorization:** Explicitly approved Core Change + blocking shift open when treasury balance is insufficient.
+- **Database Impact:** `0` migrations (uses existing `cash_transactions` table with `transaction_type = 'shift_opening_float'` and idempotency key `pos-shift:{id}:opening-float`).
+- **Work Completed:**
+  - `app/Modules/Retail/Actions/OpenShiftAction.php`: when `opening_cash > 0`, locks and validates the drawer's linked active cash treasury account (same company & currency), checks sufficient available balance via `CashAccountBalance`, and posts negative `shift_opening_float` `CashTransaction` (`pos-shift:{id}:opening-float`, ability `shifts_cash_movements.create`); records `opening_float_treasury_account_id` in `open_shift` audit metadata. Opening with `0.00` creates no treasury transaction.
+  - `app/Modules/Retail/Actions/ReviewShiftVarianceAction.php`: in `transferAmount()`, checks whether `pos-shift:{id}:opening-float` exists; if yes, transfers full `max(0, closing_cash) + safe_deposits`, otherwise preserves legacy `max(0, closing_cash - opening_cash) + safe_deposits` so already-open Shift #23 closes without double-counting.
+  - `resources/views/platform/treasury/accounts.blade.php`: added `shift_opening_float` label (`عهدة فتح الوردية`).
+  - `resources/views/pages/pos/shift.blade.php`: preserved `old('opening_float', '0.00')` and added concise helper note explaining automatic treasury deduction on open and full counted cash return on close.
+- **Verification:**
+  - `php -l` passed on `OpenShiftAction.php` and `ReviewShiftVarianceAction.php`.
+  - `php artisan view:clear` and `php artisan view:cache` passed.
+  - `verify_shift_opening_float.php` (rolled-back local MariaDB) passed (`ALL_SHIFT_OPENING_FLOAT_CHECKS_PASSED`): `0.00` float no-op, insufficient balance rejected with Arabic message and no shift created, `500.00` open deduction (`-500.00`) excluded from `CashFlowsReport` and `ExpensesReport`, full `3500.00` return (`+3000.00` net), `500.00 -> 300.00` (`-200.00` net, no clamping loss), and legacy shift (`140.50` float without tx, `1000.00` close -> `859.50` transfer).
+- **Status:** Local changes only in `release/2026-12-03-single-warehouse` worktree; no commit, push, or deploy yet.

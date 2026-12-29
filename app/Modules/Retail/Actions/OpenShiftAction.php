@@ -5,6 +5,9 @@ declare(strict_types=1);
 namespace App\Modules\Retail\Actions;
 
 use App\Models\User;
+use App\Modules\CashControl\Actions\RecordCashTransactionAction;
+use App\Modules\CashControl\Models\CashAccount;
+use App\Modules\CashControl\Support\CashAccountBalance;
 use App\Modules\Platform\Actions\RecordAuditEvent;
 use App\Modules\Platform\Models\Branch;
 use App\Modules\Platform\Models\CashDrawer;
@@ -156,6 +159,39 @@ final class OpenShiftAction
                 throw new InvalidArgumentException(__('You have two previous shifts awaiting approval. Resolve at least one pending close before opening another shift.'));
             }
 
+            $treasuryAccount = null;
+            if (bccomp($float, '0', 2) > 0) {
+                $accountId = (int) $drawer->getAttribute('treasury_cash_account_id');
+                $treasuryAccount = $accountId > 0 ? CashAccount::query()->lockForUpdate()->find($accountId) : null;
+                if ($treasuryAccount === null
+                    || $treasuryAccount->getAttribute('status') !== 'active'
+                    || $treasuryAccount->getAttribute('type') !== 'cash'
+                    || (int) $treasuryAccount->getAttribute('company_id') !== $companyId
+                    || strtoupper((string) $treasuryAccount->getAttribute('currency_code')) !== $currency) {
+                    throw new InvalidArgumentException(
+                        str_starts_with(app()->getLocale(), 'ar')
+                            ? 'فتح الوردية برصيد افتتاحي يتطلب ربط الدرج بحساب خزينة نقدي نشط لنفس الشركة والعملة.'
+                            : __('Opening a shift with a float requires linking this drawer to an active cash treasury account for the same company and currency.'),
+                    );
+                }
+
+                $availableBalance = app(CashAccountBalance::class)->for($treasuryAccount);
+                if (bccomp($availableBalance, bcadd($float, '0', 4), 4) < 0) {
+                    $accountName = str_starts_with(app()->getLocale(), 'ar')
+                        ? ($treasuryAccount->name_ar ?: $treasuryAccount->name_en ?: $treasuryAccount->code)
+                        : ($treasuryAccount->name_en ?: $treasuryAccount->name_ar ?: $treasuryAccount->code);
+                    throw new InvalidArgumentException(
+                        str_starts_with(app()->getLocale(), 'ar')
+                            ? sprintf('رصيد الخزينة المرتبطة (%s) غير كافٍ لفتح الوردية. المتاح: %s %s', $accountName, number_format((float) $availableBalance, 2), $currency)
+                            : __('Insufficient balance in linked treasury (:account) to open this shift. Available: :balance :currency', [
+                                'account' => $accountName,
+                                'balance' => number_format((float) $availableBalance, 2),
+                                'currency' => $currency,
+                            ]),
+                    );
+                }
+            }
+
             $shift = PosShift::query()->create([
                 'branch_id' => $drawer->getAttribute('branch_id'),
                 'store_id' => $drawer->getAttribute('store_id'),
@@ -189,6 +225,24 @@ final class OpenShiftAction
                 'updated_at' => now(),
             ]);
 
+            if ($treasuryAccount !== null && bccomp($float, '0', 2) > 0) {
+                app(RecordCashTransactionAction::class)->execute(
+                    actor: $cashier,
+                    account: $treasuryAccount,
+                    amount: bcsub('0', $float, 4),
+                    transactionType: 'shift_opening_float',
+                    description: str_starts_with(app()->getLocale(), 'ar')
+                        ? 'عهدة فتح الوردية #'.$shift->getKey()
+                        : __('POS shift #:id opening float', ['id' => $shift->getKey()]),
+                    idempotencyKey: 'pos-shift:'.$shift->getKey().':opening-float',
+                    date: now()->toDateString(),
+                    sourceType: PosShift::class,
+                    sourceId: (int) $shift->getKey(),
+                    reference: 'SHIFT-'.$shift->getKey(),
+                    ability: 'shifts_cash_movements.create',
+                );
+            }
+
             app(RecordAuditEvent::class)->execute(
                 category: 'retail',
                 event: 'open_shift',
@@ -197,7 +251,10 @@ final class OpenShiftAction
                 after: $shift->only(['status', 'opening_cash', 'cash_drawer_id', 'cashier_id']),
                 branchId: $shift->getAttribute('branch_id'),
                 storeId: $shift->getAttribute('store_id'),
-                metadata: ['opening_float' => $float],
+                metadata: [
+                    'opening_float' => $float,
+                    'opening_float_treasury_account_id' => $treasuryAccount?->id,
+                ],
             );
 
             return $shift;
