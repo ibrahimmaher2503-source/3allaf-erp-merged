@@ -53,12 +53,23 @@ class User extends Authenticatable implements PasskeyUser
     /** @use HasFactory<UserFactory> */
     use HasFactory, Notifiable, PasskeyAuthenticatable, TwoFactorAuthenticatable;
 
+    public const USERNAME_REGEX = '/^[\p{L}\p{N}][\p{L}\p{N}._\- ]{2,49}$/u';
+
+    public const USERNAME_RULE_MESSAGE = 'Username must be 3–50 Arabic or English letters, numbers, spaces, dots, underscores, or hyphens and start with a letter or number.';
+
     private ?bool $systemAdministratorRole = null;
 
     private ?bool $companyOwnerRole = null;
 
     /** @var array<int, int>|null */
     private ?array $operationalCompanyIdsCache = null;
+
+    public static function normalizeUsername(?string $value): string
+    {
+        $collapsed = preg_replace('/\s+/u', ' ', trim((string) $value)) ?? '';
+
+        return Str::lower($collapsed);
+    }
 
     /**
      * Get the attributes that should be cast.

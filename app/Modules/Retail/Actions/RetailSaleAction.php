@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\Retail\Actions;
 
 use App\Models\User;
+use App\Modules\CashControl\Actions\RecordCashTransactionAction;
 use App\Modules\Catalog\Models\Barcode;
 use App\Modules\Catalog\Models\Product;
 use App\Modules\Catalog\Models\ProductUnit;
@@ -443,6 +444,9 @@ final class RetailSaleAction
                 isset($tender['evidence_reference']) ? (string) $tender['evidence_reference'] : null,
                 isset($tender['evidence_attachment_id']) ? (string) $tender['evidence_attachment_id'] : null,
                 $tender['gift_card'] ?? null,
+                isset($tender['cash_account_id']) && $tender['cash_account_id'] !== null && (int) $tender['cash_account_id'] > 0
+                    ? (int) $tender['cash_account_id']
+                    : null,
             );
         }
     }
@@ -1033,6 +1037,30 @@ final class RetailSaleAction
             'lock_version' => ((int) $sale->lock_version) + 1,
         ]);
 
+        // Post bank transfer and e-wallet payments directly into their chosen treasury account.
+        $sale->loadMissing('payments.cashAccount');
+        $cashTxAction = app(RecordCashTransactionAction::class);
+        foreach ($sale->payments as $payment) {
+            if ($payment->cash_account_id === null || $payment->cashAccount === null) {
+                continue;
+            }
+            $cashTxAction->execute(
+                actor: $cashier,
+                account: $payment->cashAccount,
+                amount: bcadd((string) $payment->amount, '0', 4),
+                transactionType: 'pos_sale',
+                description: str_starts_with(app()->getLocale(), 'ar')
+                    ? 'مبيعات نقطة البيع — فاتورة '.$number
+                    : __('POS sale payment — invoice :number', ['number' => $number]),
+                idempotencyKey: 'sale-payment:'.$payment->id.':treasury',
+                date: now()->toDateString(),
+                sourceType: $payment->sourceType(),
+                sourceId: (int) $payment->id,
+                reference: $number,
+                ability: 'pos_sales.payment_create',
+            );
+        }
+
         if (config('pos.loyalty_enabled', false) === true) {
             app(EarnLoyaltyAction::class)->executeForSale($cashier, $sale->fresh(['customer', 'store']));
         }
@@ -1208,6 +1236,7 @@ final class RetailSaleAction
                 'evidence_reference' => (string) ($tender['evidence_reference'] ?? ''),
                 'evidence_attachment_id' => (string) ($tender['evidence_attachment_id'] ?? ''),
                 'gift_card_id' => ($tender['gift_card'] ?? null)?->id,
+                'cash_account_id' => isset($tender['cash_account_id']) && (int) $tender['cash_account_id'] > 0 ? (int) $tender['cash_account_id'] : null,
             ], $tenders),
         ];
 

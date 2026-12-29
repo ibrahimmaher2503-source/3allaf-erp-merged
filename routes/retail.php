@@ -2116,7 +2116,7 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         $user = $request->user();
         abort_unless($user->can('pos_sales.view'), 403);
         abort_unless(Sale::query()->visibleTo($user)->whereKey($sale->id)->exists(), 404);
-        $sale->load(['store', 'cashier', 'customer', 'lines.product', 'shift.cashDrawer', 'payments.paymentMethod', 'payments.evidenceAttachment']);
+        $sale->load(['store', 'cashier', 'customer', 'lines.product', 'shift.cashDrawer', 'payments.paymentMethod', 'payments.cashAccount', 'payments.evidenceAttachment']);
         $giftCardSale = $sale->status === 'gift_card_sold'
             ? GiftCardPosSale::query()->with('giftCard')->where('sale_id', $sale->id)->first()
             : null;
@@ -2310,7 +2310,7 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         abort_unless($user->can('pos_sales.print'), 403);
         abort_unless(Sale::query()->visibleTo($user)->whereKey($sale->id)->exists(), 404);
         abort_unless($sale->status === 'approved', 422);
-        $sale->load(['store.company', 'branch', 'customer', 'cashier', 'lines', 'payments.paymentMethod']);
+        $sale->load(['store.company', 'branch', 'customer', 'cashier', 'lines', 'payments.paymentMethod', 'payments.cashAccount']);
         app(RecordAuditEvent::class)->execute(
             category: 'retail', event: 'sale_a4_printed', source: $sale,
             branchId: (int) $sale->branch_id, storeId: (int) $sale->store_id,
@@ -2325,7 +2325,7 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
         $user = $request->user();
         abort_unless($user->can('pos_sales.print'), 403);
         abort_unless(Sale::query()->visibleTo($user)->whereKey($sale->id)->where('status', 'approved')->exists(), 404);
-        $sale->load(['store.company', 'branch', 'customer', 'cashier', 'lines', 'payments.paymentMethod']);
+        $sale->load(['store.company', 'branch', 'customer', 'cashier', 'lines', 'payments.paymentMethod', 'payments.cashAccount']);
         app(RecordAuditEvent::class)->execute(
             category: 'retail', event: 'sale_thermal_receipt_printed', source: $sale,
             branchId: (int) $sale->branch_id, storeId: (int) $sale->store_id,

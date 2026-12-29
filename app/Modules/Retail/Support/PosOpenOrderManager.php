@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\Retail\Support;
 
 use App\Models\User;
+use App\Modules\CashControl\Models\CashAccount;
 use App\Modules\Customer\Models\Customer;
 use App\Modules\Platform\Actions\RecordAuditEvent;
 use App\Modules\Platform\Models\PaymentMethod;
@@ -285,9 +286,18 @@ final class PosOpenOrderManager
                 if ($methodId !== null && ! PaymentMethod::query()->whereKey($methodId)->where('status', 'active')->exists()) {
                     throw new InvalidArgumentException(__('One selected payment method is no longer active.'));
                 }
+                $cashAccountId = filled($line['cash_account_id'] ?? null) ? (int) $line['cash_account_id'] : null;
+                if ($cashAccountId !== null && ! CashAccount::query()
+                    ->whereKey($cashAccountId)
+                    ->where('company_id', $locked->company_id)
+                    ->where('status', 'active')
+                    ->exists()) {
+                    $cashAccountId = null;
+                }
                 PosOpenOrderPayment::query()->create([
                     'pos_open_order_id' => $locked->id,
                     'payment_method_id' => $methodId,
+                    'cash_account_id' => $cashAccountId,
                     'line_position' => $position + 1,
                     'amount' => $this->nullableMoney($line['amount'] ?? null),
                     'tendered_amount' => $this->nullableMoney($line['tendered'] ?? null),

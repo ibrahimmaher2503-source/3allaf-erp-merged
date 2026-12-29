@@ -53,7 +53,7 @@ class FortifyServiceProvider extends ServiceProvider
         Fortify::createUsersUsing(CreateNewUser::class);
         Fortify::authenticateUsing(function (Request $request): ?User {
             return app(Timebox::class)->call(function (Timebox $timebox) use ($request): ?User {
-                $username = (string) $request->input(Fortify::username());
+                $username = User::normalizeUsername((string) $request->input(Fortify::username()));
                 $user = User::query()->where('username', $username)->first();
 
                 if ($user === null || $user->status !== 'active' || ! Hash::check((string) $request->input('password'), $user->password)) {
@@ -91,7 +91,7 @@ class FortifyServiceProvider extends ServiceProvider
         });
 
         RateLimiter::for('login', function (Request $request) {
-            $throttleKey = Str::transliterate(Str::lower($request->input(Fortify::username())).'|'.$request->ip());
+            $throttleKey = hash('sha256', User::normalizeUsername((string) $request->input(Fortify::username()))).'|'.$request->ip();
 
             return Limit::perMinute(5)->by($throttleKey);
         });

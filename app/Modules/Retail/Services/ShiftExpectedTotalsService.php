@@ -73,7 +73,7 @@ final class ShiftExpectedTotalsService
             }
 
             $expectedByMethod[$methodCode] = bcadd($expectedByMethod[$methodCode] ?? '0.00', $applied, 2);
-            if (in_array($methodType, ['card', 'visa', 'manual_electronic'], true)) {
+            if (in_array($methodType, ['card', 'visa', 'transfer', 'manual_electronic'], true)) {
                 $cardSales = bcadd($cardSales, $applied, 2);
             }
         }

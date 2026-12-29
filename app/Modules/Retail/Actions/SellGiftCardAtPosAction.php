@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\Retail\Actions;
 
 use App\Models\User;
+use App\Modules\CashControl\Actions\RecordCashTransactionAction;
 use App\Modules\Platform\Actions\AllocateDocumentNumber;
 use App\Modules\Platform\Actions\RecordAuditEvent;
 use App\Modules\Platform\Models\PaymentMethod;
@@ -80,6 +81,8 @@ final class SellGiftCardAtPosAction
                     $tender['tendered'] ?? null,
                     $tender['evidence_reference'] ?? null,
                     $tender['evidence_attachment_id'] ?? null,
+                    null,
+                    isset($tender['cash_account_id']) && (int) $tender['cash_account_id'] > 0 ? (int) $tender['cash_account_id'] : null,
                 );
             }
             if (bccomp($payments->paidSoFar($sale), $faceValue, 2) !== 0) {
@@ -91,6 +94,28 @@ final class SellGiftCardAtPosAction
                 'paid_total' => $payments->paidSoFar($sale), 'change_total' => $payments->changeSoFar($sale),
                 'lock_version' => (int) $sale->lock_version + 1,
             ]);
+            $sale->loadMissing('payments.cashAccount');
+            $cashTxAction = app(RecordCashTransactionAction::class);
+            foreach ($sale->payments as $payment) {
+                if ($payment->cash_account_id === null || $payment->cashAccount === null) {
+                    continue;
+                }
+                $cashTxAction->execute(
+                    actor: $cashier,
+                    account: $payment->cashAccount,
+                    amount: bcadd((string) $payment->amount, '0', 4),
+                    transactionType: 'pos_sale',
+                    description: str_starts_with(app()->getLocale(), 'ar')
+                        ? 'مبيعات بطاقة هدايا — فاتورة '.$number
+                        : __('POS gift card sale — invoice :number', ['number' => $number]),
+                    idempotencyKey: 'sale-payment:'.$payment->id.':treasury',
+                    date: now()->toDateString(),
+                    sourceType: $payment->sourceType(),
+                    sourceId: (int) $payment->id,
+                    reference: $number,
+                    ability: 'pos_sales.payment_create',
+                );
+            }
             $posSale = GiftCardPosSale::query()->create([
                 'gift_card_id' => $card->id, 'sale_id' => $sale->id, 'shift_id' => $context->shift->id,
                 'branch_id' => $context->branch->id, 'store_id' => $context->store->id,

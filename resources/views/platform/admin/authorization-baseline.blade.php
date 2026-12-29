@@ -36,6 +36,9 @@ new #[Title('Authorization Baseline')] class extends Component
     protected function validationAttributes(): array
     {
         return [
+            'userForm.name' => __('Name'),
+            'userForm.email' => __('Email'),
+            'userForm.status' => __('Status'),
             'userForm.password' => $this->editingUserId === null ? __('Password') : __('New password (optional)'),
             'userForm.username' => __('Username'),
         ];
@@ -89,20 +92,27 @@ new #[Title('Authorization Baseline')] class extends Component
     {
         Gate::authorize($this->editingUserId === null ? 'users_roles_permissions.create' : 'users_roles_permissions.edit');
 
-        $validated = $this->validate([
-            'editingUserId' => ['nullable', 'exists:users,id'],
-            'userForm.name' => ['required', 'string', 'max:255'],
-            'userForm.username' => ['required', 'string', 'min:3', 'max:50', 'regex:/^[A-Za-z0-9][A-Za-z0-9._-]*$/', Rule::unique('users', 'username')->ignore($this->editingUserId)],
-            'userForm.email' => ['required', 'email', 'max:255', Rule::unique('users', 'email')->ignore($this->editingUserId)],
-            'userForm.password' => [$this->editingUserId === null ? 'required' : 'nullable', 'string', 'min:8', 'max:255'],
-            'userForm.status' => ['required', Rule::in(['active', 'inactive'])],
-            'roleIds' => ['array'],
-            'roleIds.*' => ['integer', 'exists:roles,id'],
-            'branchIds' => ['array'],
-            'branchIds.*' => ['integer', 'exists:branches,id'],
-            'storeIds' => ['array'],
-            'storeIds.*' => ['integer', 'exists:stores,id'],
-        ]);
+        $this->userForm['username'] = User::normalizeUsername((string) ($this->userForm['username'] ?? ''));
+
+        $validated = $this->validate(
+            [
+                'editingUserId' => ['nullable', 'exists:users,id'],
+                'userForm.name' => ['required', 'string', 'max:255'],
+                'userForm.username' => ['required', 'string', 'min:3', 'max:50', 'regex:'.User::USERNAME_REGEX, Rule::unique('users', 'username')->ignore($this->editingUserId)],
+                'userForm.email' => ['required', 'email', 'max:255', Rule::unique('users', 'email')->ignore($this->editingUserId)],
+                'userForm.password' => [$this->editingUserId === null ? 'required' : 'nullable', 'string', 'min:8', 'max:255'],
+                'userForm.status' => ['required', Rule::in(['active', 'inactive'])],
+                'roleIds' => ['array'],
+                'roleIds.*' => ['integer', 'exists:roles,id'],
+                'branchIds' => ['array'],
+                'branchIds.*' => ['integer', 'exists:branches,id'],
+                'storeIds' => ['array'],
+                'storeIds.*' => ['integer', 'exists:stores,id'],
+            ],
+            [
+                'userForm.username.regex' => __(User::USERNAME_RULE_MESSAGE),
+            ],
+        );
 
         $actor = auth()->user();
         abort_unless($actor instanceof User, 403);
@@ -225,7 +235,7 @@ new #[Title('Authorization Baseline')] class extends Component
                                 ->join(', ');
                         @endphp
                         <tr class="data-table-row">
-                            <td class="px-3 py-3"><div class="font-medium text-text-primary">{{ $user->name }}</div>@if ($user->is_super_admin)<div class="mt-1"><x-status.badge status="override" :label="__('Super Admin')" /></div>@endif</td>
+                            <td class="px-3 py-3"><div class="font-medium text-text-primary">{{ $user->name }}</div>@if ($user->username)<div class="text-xs text-text-muted">{{ $user->username }}</div>@endif @if ($user->is_super_admin)<div class="mt-1"><x-status.badge status="override" :label="__('Super Admin')" /></div>@endif</td>
                             <td class="px-3 py-3 text-text-muted">{{ $user->email }}</td>
                             <td class="px-3 py-3 text-text-muted">{{ $roleNames ?: __('No role assigned') }}</td>
                             <td class="px-3 py-3"><x-status.badge :status="$user->status === 'active' ? 'active' : 'inactive'" :label="$user->status === 'active' ? __('Active') : __('Inactive')" /></td>

@@ -2756,3 +2756,47 @@ Verification actually run:
   - `php -l` passed on all 3 PHP files; `php artisan view:clear`, `view:cache`, `verify_inventory_selling_value.php` (`ALL_INVENTORY_SELLING_VALUE_CHECKS_PASSED`), and `npm run build` (`vite build`, `3.08s`) passed.
   - Arabic RTL browser verification on `http://127.0.0.1:8155`: `/inventory/balances` (`309,026.03` cost vs `501,222.48` selling, margin `192,196.45`), `/reports/inventory-valuation` (`-5,554.97` cost vs `-6,777.53` selling), and `/reports/current-inventory` (`309,026.03` cost vs `501,222.48` selling) all passed HTTP `200`, `0` console errors, and `0` failed network requests.
 - **Status:** Local changes only in `release/2026-12-03-single-warehouse` worktree (alongside Purchase Invoice Edit and `orWhereKey` fix — `0` migrations total); no commit, push, or deploy yet.
+
+## 2026-12-27 — Add Bank Account & Electronic Wallet Payment Methods to POS (Owner-Approved Core Change)
+
+- **Task:** Add Bank Account (`حساب بنكي` / `BANK_TRANSFER`, type `transfer`) and Electronic Wallet (`محفظة إلكترونية` / `WALLET`, type `manual_electronic`) to POS electronic payment checkout so payments post directly to their selected active treasury account (`cash_accounts` / `cash_transactions`) instead of staying unlinked or entering the physical cash drawer. Reference/receipt number remains optional (`requires_evidence = false`).
+- **Owner Authorization:** Explicitly approved Core Change + confirmed optional reference number.
+- **Work Completed:**
+  - `database/migrations/2026_12_27_000001_add_cash_account_id_to_pos_payments_table.php` [NEW]: adds nullable `cash_account_id` FK to `sale_payments` (`restrictOnDelete`, indexed) and `pos_open_order_payments` (`nullOnDelete`), and idempotently inserts `BANK_TRANSFER` (`حساب بنكي`) and `WALLET` (`محفظة إلكترونية`) when absent.
+  - `app/Modules/Platform/Support/PaymentMethodSemantics.php`: added `TYPE_TRANSFER`, `TYPE_MANUAL_ELECTRONIC`, and `requiredCashAccountType()`.
+  - `app/Modules/Retail/Models/SalePayment.php` & `app/Modules/Retail/Models/PosOpenOrderPayment.php`: added `cash_account_id` to `$fillable` and `cashAccount()` relation.
+  - `app/Modules/CashControl/Actions/DeleteCashAccountAction.php`: added `['sale_payments', 'cash_account_id']` to `REFERENCES` so accounts linked to POS sale payments cannot be deleted.
+  - `app/Modules/Retail/Support/PosOpenOrderManager.php`: persists and validates `cash_account_id` in payment drafts.
+  - `app/Modules/Retail/Actions/CapturePaymentAction.php`: accepts/validates `cashAccountId` against required account type, company, currency, and active status; stores snapshot and includes it in replay check and audit event.
+  - `app/Modules/Retail/Actions/RetailSaleAction.php` & `app/Modules/Retail/Actions/SellGiftCardAtPosAction.php`: pass `cash_account_id` to payment capture, include it in checkout fingerprint, and post `pos_sale` `CashTransaction` to the chosen bank/wallet account upon finalization.
+  - `app/Modules/Retail/Actions/ReverseSaleAction.php`: automatically posts exact negating `reversal` `CashTransaction` rows (using `cashAccount` relation) for any linked `pos_sale` bank/wallet transactions when reversing a sale.
+  - `app/Modules/Retail/Services/ShiftExpectedTotalsService.php`: included `'transfer'` in `card_sales` electronic total while keeping bank/wallet out of `expected_cash`.
+  - `app/Livewire/Pos/CheckoutPanel.php`, `resources/views/livewire/pos/checkout-panel.blade.php`, `resources/js/pos-payment-calculator.js`: load active bank/wallet accounts per company & currency, auto-select when exactly one matches, render required account dropdown (or warning + link to `/treasury`), render optional `رقم المرجع / الإيصال (اختياري)` input, and block completion in JS until an account is selected.
+  - `routes/pos-hotfix16.php` & `routes/retail.php`: validate/forward `payments.*.cash_account_id` and eager-load `payments.cashAccount` on receipt, sale show, print, and thermal views.
+  - `resources/views/platform/treasury/accounts.blade.php`: added `pos_sale` label (`مبيعات نقطة البيع`).
+  - `resources/views/pages/sales/show.blade.php`, `print.blade.php`, `thermal.blade.php`: display linked bank/wallet account name and optional `evidence_reference`.
+- **Verification:**
+  - `php -l` passed on all 14 modified/new PHP files.
+  - `php artisan view:clear`, `php artisan view:cache`, `npm run build` (`vite build`, `4.08s`), and local `php artisan migrate --force` (`239.13ms`) passed.
+  - `verify_pos_bank_wallet.php` passed (`ALL_POS_BANK_WALLET_CHECKS_PASSED`): schema/defaults, missing/mismatched account rejection, bank sale posting without reference, `DeleteCashAccountAction` protection, cash-drawer exclusion, shift electronic totals, split `CASH + BANK_TRANSFER + WALLET` (with rounding), `CashFlowsReport` exclusion of `pos_sale`, and `ReverseSaleAction` full restoration for both bank and wallet.
+  - `verify_ui_render.php` passed (`ALL_UI_RENDER_CHECKS_PASSED`): `CheckoutPanel` renders `حساب بنكي`, `بطاقة`, `محفظة إلكترونية`, auto-selects single bank/wallet accounts (`البنك` / `محفظة بنك مصر`), renders optional reference field (no `required`), renders `data-payment-cash-account`, and `sales/show`, `sales/print`, `sales/thermal` render account name & reference.
+  - Live Chrome visual verification skipped because Chrome remote debugging (`DevToolsActivePort`) was unavailable on this machine.
+- **Status:** Local changes only in `release/2026-12-03-single-warehouse` worktree (includes 1 safe additive migration); no commit, push, or deploy yet.
+
+## 2026-12-29 — Support Arabic Usernames in User Creation, Registration & Login
+
+- **Task:** Allow Arabic (and English) usernames (letters, numbers, spaces, dots, underscores, hyphens) instead of restricting usernames to ASCII lowercase only, while keeping full login and rate-limit compatibility.
+- **Database Impact:** `0` migrations (`users.username` is already `varchar(255)` with `utf8mb4_unicode_ci` collation).
+- **Work Completed:**
+  - `app/Models/User.php`: added `USERNAME_REGEX`, `USERNAME_RULE_MESSAGE`, and `normalizeUsername()` (trims, collapses internal whitespace, lowercases Latin while preserving Arabic).
+  - `app/Modules/Platform/Actions/SaveUserAction.php`: switched to `User::normalizeUsername()`, `User::USERNAME_REGEX`, and `User::USERNAME_RULE_MESSAGE`.
+  - `app/Actions/Fortify/CreateNewUser.php`: normalized `username` before validation, switched to `User::USERNAME_REGEX`, and added custom Arabic `username.regex` message.
+  - `resources/views/platform/admin/authorization-baseline.blade.php`: normalized `userForm.username` before validation, switched to `User::USERNAME_REGEX` with custom `userForm.username.regex` message, added missing validation attribute labels (`name`, `email`, `status`), and displayed `username` under the user's name in the users table.
+  - `app/Providers/FortifyServiceProvider.php`: normalized login username in `Fortify::authenticateUsing()` and switched login rate-limiter throttle key to `hash('sha256', User::normalizeUsername(...))` so Arabic usernames never collapse/collide after ASCII transliteration.
+  - `lang/ar.json` & `lang/ar-EG.json`: added Arabic translation for `User::USERNAME_RULE_MESSAGE`.
+- **Verification:**
+  - `php -l` passed on `User.php`, `SaveUserAction.php`, `CreateNewUser.php`, and `FortifyServiceProvider.php`.
+  - `php artisan view:clear` and `php artisan view:cache` passed.
+  - `verify_arabic_username.php` (rolled-back local MariaDB) passed (`ALL_ARABIC_USERNAME_CHECKS_PASSED`): normalization checks, JSON validity, accepted Arabic & English usernames (`أحمد`, `محمد علي`, `كاشير_1`, `كاشير-١`, `cashier.2`), rejected invalid cases (`مي`, `.أحمد`, `أحمد@1`) with Arabic messages, normalized Arabic login lookup + `Hash::check`, and duplicate Arabic username rejection.
+- **Note:** Shift opening float (`OpenShiftAction` / `ReviewShiftVarianceAction`) Core Change remains untouched awaiting explicit owner confirmation.
+- **Status:** Local changes only in `release/2026-12-03-single-warehouse` worktree (alongside pending POS bank/wallet changes); no commit, push, or deploy yet.

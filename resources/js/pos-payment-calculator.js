@@ -48,6 +48,9 @@ export const summarizePaymentParts = (payable, parts, { allowOutstanding = false
         if (amount === null || amount <= 0n) {
             return { valid: false, remaining: payableCents - nonCash, change: 0n };
         }
+        if (part.requiresAccount && String(part.cashAccountId ?? '').trim() === '') {
+            return { valid: false, remaining: payableCents - nonCash, change: 0n };
+        }
         nonCash += amount;
         if (nonCash > payableCents) {
             return { valid: false, remaining: 0n, change: 0n };
@@ -98,12 +101,17 @@ window.posPaymentCalculator = ({ payable, allowOutstanding = false, creditOnly =
     activeAmountInput: null,
     parts() {
         this.revision;
-        return [...this.$root.querySelectorAll('[data-payment-part]')].map((part) => ({
-            methodId: part.querySelector('[data-payment-method]')?.value ?? '',
-            isCash: part.hasAttribute('data-cash-payment'),
-            amount: part.querySelector('[data-noncash-amount]')?.value ?? '',
-            tendered: part.hasAttribute('data-cash-payment') ? (part.querySelector('[data-cash-received]')?.value ?? '') : null,
-        }));
+        return [...this.$root.querySelectorAll('[data-payment-part]')].map((part) => {
+            const accountEl = part.querySelector('[data-payment-cash-account]');
+            return {
+                methodId: part.querySelector('[data-payment-method]')?.value ?? '',
+                isCash: part.hasAttribute('data-cash-payment'),
+                amount: part.querySelector('[data-noncash-amount]')?.value ?? '',
+                tendered: part.hasAttribute('data-cash-payment') ? (part.querySelector('[data-cash-received]')?.value ?? '') : null,
+                requiresAccount: accountEl !== null,
+                cashAccountId: accountEl ? String(accountEl.value ?? '').trim() : '',
+            };
+        });
     },
     currentPayable() { return this.$root.querySelector('[data-pos-payable]')?.value ?? this.payable; },
     summary() {

@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace App\Livewire\Pos;
 
 use App\Models\User;
+use App\Modules\CashControl\Models\CashAccount;
 use App\Modules\Customer\Support\CustomerBalance;
 use App\Modules\Platform\Actions\RecordAuditEvent;
 use App\Modules\Platform\Models\PaymentMethod;
+use App\Modules\Platform\Support\PaymentMethodSemantics;
 use App\Modules\Retail\Exceptions\PosFinancialConfigurationException;
 use App\Modules\Retail\Models\GiftCard;
 use App\Modules\Retail\Services\PosCalculationService;
@@ -73,6 +75,7 @@ final class CheckoutPanel extends Component
         $this->notes = (string) $order->notes;
         $this->paymentLines = $order->paymentDrafts()->orderBy('line_position')->get()->map(fn ($line): array => [
             'method_id' => $line->payment_method_id === null ? '' : (string) $line->payment_method_id,
+            'cash_account_id' => $line->cash_account_id === null ? '' : (string) $line->cash_account_id,
             'amount' => (string) ($line->amount ?? ''),
             'tendered' => (string) ($line->tendered_amount ?? ''),
             'evidence_reference' => (string) ($line->safe_reference ?? ''),
@@ -324,6 +327,13 @@ final class CheckoutPanel extends Component
             $index = (int) explode('.', $key)[0];
             $this->paymentLines[$index]['auto_remaining'] = false;
         }
+        if ($key !== null && str_ends_with($key, '.method_id')) {
+            $index = (int) explode('.', $key)[0];
+            if (isset($this->paymentLines[$index])) {
+                $context = app(PosContextResolver::class)->resolve(auth()->user());
+                $this->syncLineCashAccount($this->paymentLines[$index], $context);
+            }
+        }
         foreach ($this->paymentLines as $index => $line) {
             if (($line['auto_remaining'] ?? false) === true) {
                 $this->paymentLines[$index]['amount'] = $this->remainingForNewLine(app(PosOpenOrderManager::class), app(PosContextResolver::class), $index);
@@ -360,6 +370,21 @@ final class CheckoutPanel extends Component
         $methods = PaymentMethod::query()->where('status', 'active')->where('type', '!=', 'gift_card')->orderBy('code')->limit(100)->get();
         $cashMethod = $methods->first(fn (PaymentMethod $method): bool => $method->isCash());
         $electronicMethods = $methods->reject(fn (PaymentMethod $method): bool => $method->isCash() || (string) $method->type === 'gift_card')->values();
+        [$bankAccounts, $walletAccounts] = $this->activeTreasuryAccounts($context);
+        // Ensure draft lines have their single matching bank/wallet account pre-selected.
+        foreach ($this->paymentLines as $index => $line) {
+            $selected = $methods->firstWhere('id', (int) ($line['method_id'] ?? 0));
+            $requiredType = PaymentMethodSemantics::requiredCashAccountType($selected?->type);
+            if ($requiredType === null) {
+                continue;
+            }
+            $pool = $requiredType === 'bank' ? $bankAccounts : $walletAccounts;
+            $currentAccountId = (int) ($line['cash_account_id'] ?? 0);
+            if ($currentAccountId > 0 && $pool->contains('id', $currentAccountId)) {
+                continue;
+            }
+            $this->paymentLines[$index]['cash_account_id'] = $pool->count() === 1 ? (string) $pool->first()->id : '';
+        }
         $invoiceTotal = (string) (($data['preview']['total'] ?? null) ?: '0.00');
         $hasCashDraft = collect($this->paymentLines)->contains(fn (array $line): bool => $cashMethod !== null && (int) ($line['method_id'] ?? 0) === (int) $cashMethod->id);
         $cashPayable = null;
@@ -380,6 +405,7 @@ final class CheckoutPanel extends Component
 
         return view('livewire.pos.checkout-panel', array_merge($data, compact(
             'context', 'store', 'shift', 'order', 'methods', 'cashMethod', 'electronicMethods',
+            'bankAccounts', 'walletAccounts',
             'invoiceTotal', 'cashPayable', 'cashAdjustment', 'cashRoundingError', 'payable', 'customerDebt',
         )));
     }
@@ -420,7 +446,56 @@ final class CheckoutPanel extends Component
     /** @return array<string, string> */
     private function emptyLine(string $methodId = ''): array
     {
-        return ['method_id' => $methodId, 'amount' => '', 'tendered' => '', 'evidence_reference' => '', 'gift_card_identifier' => ''];
+        $line = ['method_id' => $methodId, 'cash_account_id' => '', 'amount' => '', 'tendered' => '', 'evidence_reference' => '', 'gift_card_identifier' => ''];
+        if ($methodId !== '' && auth()->user() !== null) {
+            $context = app(PosContextResolver::class)->resolve(auth()->user());
+            $this->syncLineCashAccount($line, $context);
+        }
+
+        return $line;
+    }
+
+    /**
+     * @return array{0: \Illuminate\Support\Collection<int, CashAccount>, 1: \Illuminate\Support\Collection<int, CashAccount>}
+     */
+    private function activeTreasuryAccounts(\App\Modules\Retail\Data\PosContext $context): array
+    {
+        $store = $context->store;
+        if ($store === null) {
+            return [collect(), collect()];
+        }
+        $currency = strtoupper(trim((string) ($store->company?->currency_code ?? $context->shift?->currency_code ?? 'EGP')));
+        $accounts = CashAccount::query()
+            ->where('company_id', (int) $store->company_id)
+            ->whereIn('type', ['bank', 'wallet'])
+            ->where('status', 'active')
+            ->whereRaw('UPPER(currency_code) = ?', [$currency])
+            ->orderBy('id')
+            ->get();
+
+        return [
+            $accounts->where('type', 'bank')->values(),
+            $accounts->where('type', 'wallet')->values(),
+        ];
+    }
+
+    /** @param array<string, mixed> $line */
+    private function syncLineCashAccount(array &$line, \App\Modules\Retail\Data\PosContext $context): void
+    {
+        $method = PaymentMethod::query()->whereKey((int) ($line['method_id'] ?? 0))->where('status', 'active')->first();
+        $requiredType = PaymentMethodSemantics::requiredCashAccountType($method?->type);
+        if ($requiredType === null) {
+            $line['cash_account_id'] = '';
+
+            return;
+        }
+        [$bankAccounts, $walletAccounts] = $this->activeTreasuryAccounts($context);
+        $pool = $requiredType === 'bank' ? $bankAccounts : $walletAccounts;
+        $currentId = (int) ($line['cash_account_id'] ?? 0);
+        if ($currentId > 0 && $pool->contains('id', $currentId)) {
+            return;
+        }
+        $line['cash_account_id'] = $pool->count() === 1 ? (string) $pool->first()->id : '';
     }
 
     private function remainingForNewLine(PosOpenOrderManager $orders, PosContextResolver $contexts, ?int $excludeIndex = null): string

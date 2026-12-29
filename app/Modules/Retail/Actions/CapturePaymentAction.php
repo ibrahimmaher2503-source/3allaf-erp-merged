@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\Retail\Actions;
 
 use App\Models\User;
+use App\Modules\CashControl\Models\CashAccount;
 use App\Modules\Customer\Models\Customer;
 use App\Modules\Platform\Actions\LinkAttachmentToSource;
 use App\Modules\Platform\Actions\RecordAuditEvent;
@@ -12,6 +13,7 @@ use App\Modules\Platform\Data\AttachmentSourceReference;
 use App\Modules\Platform\Enums\AttachmentState;
 use App\Modules\Platform\Models\Attachment;
 use App\Modules\Platform\Models\PaymentMethod;
+use App\Modules\Platform\Support\PaymentMethodSemantics;
 use App\Modules\Retail\Models\GiftCard;
 use App\Modules\Retail\Models\Sale;
 use App\Modules\Retail\Models\SalePayment;
@@ -33,11 +35,12 @@ final class CapturePaymentAction
         ?string $evidenceReference = null,
         ?string $evidenceAttachmentId = null,
         ?GiftCard $giftCard = null,
+        ?int $cashAccountId = null,
     ): SalePayment {
         abort_unless($cashier->can('pos_sales.payment_create'), 403);
 
         try {
-            return $this->attempt($cashier, $sale, $method, $amount, $idempotencyKey, $tenderedAmount, $evidenceReference, $evidenceAttachmentId, $giftCard);
+            return $this->attempt($cashier, $sale, $method, $amount, $idempotencyKey, $tenderedAmount, $evidenceReference, $evidenceAttachmentId, $giftCard, $cashAccountId);
         } catch (UniqueConstraintViolationException $exception) {
             if (! str_contains($exception->getMessage(), 'idempotency_key')) {
                 throw $exception;
@@ -52,6 +55,7 @@ final class CapturePaymentAction
                 $evidenceReference,
                 $evidenceAttachmentId,
                 $giftCard,
+                $cashAccountId,
             );
         }
     }
@@ -66,13 +70,14 @@ final class CapturePaymentAction
         ?string $evidenceReference,
         ?string $evidenceAttachmentId,
         ?GiftCard $giftCard,
+        ?int $cashAccountId = null,
     ): SalePayment {
-        return DB::transaction(function () use ($cashier, $sale, $method, $amount, $idempotencyKey, $tenderedAmount, $evidenceReference, $evidenceAttachmentId, $giftCard): SalePayment {
+        return DB::transaction(function () use ($cashier, $sale, $method, $amount, $idempotencyKey, $tenderedAmount, $evidenceReference, $evidenceAttachmentId, $giftCard, $cashAccountId): SalePayment {
             $sale = Sale::query()->lockForUpdate()->findOrFail($sale->id);
 
             $existing = SalePayment::query()->where('idempotency_key', $idempotencyKey)->first();
             if ($existing !== null) {
-                return $this->assertReplaySafe($existing, $sale, $method, $amount, $tenderedAmount, $evidenceReference, $evidenceAttachmentId, $giftCard);
+                return $this->assertReplaySafe($existing, $sale, $method, $amount, $tenderedAmount, $evidenceReference, $evidenceAttachmentId, $giftCard, $cashAccountId);
             }
 
             if (in_array($sale->status, ['approved', 'cancelled'], true)) {
@@ -131,6 +136,8 @@ final class CapturePaymentAction
                 throw new InvalidArgumentException(__('This electronic payment requires protected payment evidence before it can be recorded.'));
             }
 
+            $cashAccount = $this->resolveCashAccount($sale, $method, $cashAccountId);
+
             $change = '0.00';
             if ($isCash) {
                 $tendered = $tenderedAmount === null || trim($tenderedAmount) === ''
@@ -149,6 +156,7 @@ final class CapturePaymentAction
                 'sale_id' => $sale->id,
                 'payment_method_id' => $method->id,
                 'gift_card_id' => $giftCard?->id,
+                'cash_account_id' => $cashAccount?->id,
                 'method_code' => $method->code,
                 'method_type' => $method->type,
                 'amount' => $amount,
@@ -201,6 +209,7 @@ final class CapturePaymentAction
                     'tendered_amount' => $tenderedAmount,
                     'change_amount' => $change,
                     'gift_card_id' => $giftCard?->id,
+                    'cash_account_id' => $cashAccount?->id,
                     'evidence_attachment_id' => $attachment?->id,
                 ],
                 branchId: (int) $sale->branch_id,
@@ -245,6 +254,7 @@ final class CapturePaymentAction
         ?string $evidenceReference,
         ?string $evidenceAttachmentId,
         ?GiftCard $giftCard,
+        ?int $cashAccountId = null,
     ): SalePayment {
         $isCash = $method->isCash();
         $creditCustomer = $isCash && $sale->customer_id !== null && Customer::query()
@@ -255,6 +265,7 @@ final class CapturePaymentAction
         $replaySafe = (int) $existing->sale_id === (int) $sale->id
             && (int) $existing->payment_method_id === (int) $method->id
             && (int) ($existing->gift_card_id ?? 0) === (int) ($giftCard?->id ?? 0)
+            && (int) ($existing->cash_account_id ?? 0) === (int) ($cashAccountId ?? 0)
             && bccomp((string) $existing->amount, $expectedAmount, 2) === 0
             && ($isCash || $existing->tendered_amount === null)
             && (! $isCash || $expectedTendered === null || bccomp((string) $existing->tendered_amount, $expectedTendered, 2) === 0)
@@ -266,6 +277,48 @@ final class CapturePaymentAction
         }
 
         return $existing;
+    }
+
+    private function resolveCashAccount(Sale $sale, PaymentMethod $method, ?int $cashAccountId): ?CashAccount
+    {
+        $requiredType = PaymentMethodSemantics::requiredCashAccountType((string) $method->type);
+        if ($requiredType === null) {
+            if ($cashAccountId !== null) {
+                throw new InvalidArgumentException(__('A treasury bank or wallet account can only be attached to bank transfer or e-wallet payments.'));
+            }
+
+            return null;
+        }
+
+        $sale->loadMissing('store');
+        $companyId = (int) $sale->store?->company_id;
+        $currency = strtoupper(trim((string) $sale->currency_code));
+
+        if ($cashAccountId === null || $cashAccountId <= 0) {
+            throw new InvalidArgumentException(
+                $requiredType === 'bank'
+                    ? (str_starts_with(app()->getLocale(), 'ar') ? 'اختر الحساب البنكي المستلم للدفعة أولاً.' : __('Select the receiving bank account first.'))
+                    : (str_starts_with(app()->getLocale(), 'ar') ? 'اختر المحفظة الإلكترونية المستلمة للدفعة أولاً.' : __('Select the receiving electronic wallet first.'))
+            );
+        }
+
+        $account = CashAccount::query()
+            ->where('company_id', $companyId)
+            ->where('type', $requiredType)
+            ->where('status', 'active')
+            ->whereRaw('UPPER(currency_code) = ?', [$currency])
+            ->lockForUpdate()
+            ->find($cashAccountId);
+
+        if ($account === null) {
+            throw new InvalidArgumentException(
+                $requiredType === 'bank'
+                    ? (str_starts_with(app()->getLocale(), 'ar') ? 'الحساب البنكي المختار غير نشط أو لا يطابق الشركة والعملة.' : __('The selected bank account is inactive or does not match this company and currency.'))
+                    : (str_starts_with(app()->getLocale(), 'ar') ? 'المحفظة الإلكترونية المختارة غير نشطة أو لا تطابق الشركة والعملة.' : __('The selected electronic wallet is inactive or does not match this company and currency.'))
+            );
+        }
+
+        return $account;
     }
 
     /** @return numeric-string */

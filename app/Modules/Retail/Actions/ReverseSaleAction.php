@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace App\Modules\Retail\Actions;
 
 use App\Models\User;
+use App\Modules\CashControl\Actions\RecordCashTransactionAction;
+use App\Modules\CashControl\Models\CashTransaction;
 use App\Modules\Customer\Models\CustomerReceipt;
 use App\Modules\Inventory\Actions\PostInventoryMovement;
 use App\Modules\Inventory\Models\StockMovement;
@@ -16,6 +18,7 @@ use App\Modules\Retail\Enums\ShiftState;
 use App\Modules\Retail\Models\CashMovement;
 use App\Modules\Retail\Models\PosShift;
 use App\Modules\Retail\Models\Sale;
+use App\Modules\Retail\Models\SalePayment;
 use App\Modules\Retail\Support\SaleCorrectionGuard;
 use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\DB;
@@ -143,6 +146,49 @@ final class ReverseSaleAction
                 }
             }
 
+            $treasuryPaymentReversalIds = [];
+            $paymentIds = $sale->payments->pluck('id')->all();
+            if ($paymentIds !== []) {
+                $treasuryTransactions = CashTransaction::query()
+                    ->with('cashAccount')
+                    ->where('source_type', SalePayment::class)
+                    ->whereIn('source_id', $paymentIds)
+                    ->where('transaction_type', 'pos_sale')
+                    ->whereNull('reversal_of_id')
+                    ->lockForUpdate()
+                    ->get();
+
+                $cashTxAction = app(RecordCashTransactionAction::class);
+                foreach ($treasuryTransactions as $tx) {
+                    if ($tx->cashAccount === null) {
+                        continue;
+                    }
+                    $existingReversal = CashTransaction::query()->where('reversal_of_id', $tx->id)->first();
+                    if ($existingReversal !== null) {
+                        $treasuryPaymentReversalIds[] = $existingReversal->id;
+
+                        continue;
+                    }
+                    $reversal = $cashTxAction->execute(
+                        actor: $actor,
+                        account: $tx->cashAccount,
+                        amount: bcsub('0', (string) $tx->amount, 4),
+                        transactionType: 'reversal',
+                        description: str_starts_with(app()->getLocale(), 'ar')
+                            ? 'عكس مبيعات نقطة البيع — فاتورة '.$sale->document_number
+                            : __('Reversal of POS sale payment — invoice :number', ['number' => $sale->document_number]),
+                        idempotencyKey: 'sale-payment-reversal:'.$tx->source_id,
+                        date: now()->toDateString(),
+                        sourceType: SalePayment::class,
+                        sourceId: (int) $tx->source_id,
+                        reference: 'sale-reversal:'.$sale->document_number,
+                        reversalOf: $tx,
+                        ability: 'pos_sales.view',
+                    );
+                    $treasuryPaymentReversalIds[] = $reversal->id;
+                }
+            }
+
             $saleMovements = StockMovement::query()
                 ->where('source_type', Sale::class)
                 ->where('source_id', $sale->id)
@@ -235,6 +281,7 @@ final class ReverseSaleAction
                     'change_debt_receipt_id' => $changeDebtReceipt?->id,
                     'change_debt_amount' => $changeDebtReceipt !== null ? (string) $changeDebtReceipt->amount : null,
                     'change_debt_cash_reversal_id' => $changeDebtCashReversalId,
+                    'treasury_payment_reversal_ids' => $treasuryPaymentReversalIds,
                     'correction_request_id' => $requestId,
                 ],
             );

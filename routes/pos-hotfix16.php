@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Models\User;
+use App\Modules\CashControl\Models\CashAccount;
 use App\Modules\Customer\Actions\CollectPosChangeAsDebtPaymentAction;
 use App\Modules\Customer\Models\Customer;
 use App\Modules\Customer\Models\CustomerGroup;
@@ -12,6 +13,7 @@ use App\Modules\Platform\Data\AttachmentSourceReference;
 use App\Modules\Platform\Models\City;
 use App\Modules\Platform\Models\Governorate;
 use App\Modules\Platform\Models\PaymentMethod;
+use App\Modules\Platform\Support\PaymentMethodSemantics;
 use App\Modules\Retail\Actions\CompletePosOpenOrderAction;
 use App\Modules\Retail\Actions\PosCartAction;
 use App\Modules\Retail\Models\GiftCard;
@@ -316,6 +318,7 @@ Route::post('pos/checkout', function (Request $request, CompletePosOpenOrderActi
         'notes' => ['nullable', 'string', 'max:1000'],
         'payments' => ['sometimes', 'array', 'max:12'],
         'payments.*.method_id' => ['required', 'integer', 'distinct:strict'],
+        'payments.*.cash_account_id' => ['nullable', 'integer'],
         'payments.*.amount' => ['nullable', 'regex:/^\d+(?:\.\d{1,2})?$/'],
         'payments.*.tendered' => ['nullable', 'regex:/^\d+(?:\.\d{1,2})?$/'],
         'payments.*.evidence_reference' => ['nullable', 'string', 'max:190'],
@@ -360,6 +363,7 @@ Route::post('pos/checkout', function (Request $request, CompletePosOpenOrderActi
             $request, $user, $context, $validated['payment_mode'], $validated['notes'] ?? null,
             array_map(static fn (array $payment): array => [
                 'method_id' => $payment['method_id'],
+                'cash_account_id' => $payment['cash_account_id'] ?? null,
                 'amount' => $payment['amount'] ?? null,
                 'tendered' => $payment['tendered'] ?? null,
                 'evidence_reference' => $payment['evidence_reference'] ?? null,
@@ -406,8 +410,33 @@ Route::post('pos/checkout', function (Request $request, CompletePosOpenOrderActi
                 }
             }
 
+            $cashAccountId = filled($payment['cash_account_id'] ?? null) ? (int) $payment['cash_account_id'] : null;
+            $requiredAccountType = PaymentMethodSemantics::requiredCashAccountType((string) $method->type);
+            if ($requiredAccountType !== null) {
+                $companyCurrency = strtoupper(trim((string) ($context->store->company?->currency_code ?? $context->shift?->currency_code ?? 'EGP')));
+                $validAccount = $cashAccountId !== null && $cashAccountId > 0
+                    ? CashAccount::query()
+                        ->whereKey($cashAccountId)
+                        ->where('company_id', (int) $context->store->company_id)
+                        ->where('type', $requiredAccountType)
+                        ->where('status', 'active')
+                        ->whereRaw('UPPER(currency_code) = ?', [$companyCurrency])
+                        ->exists()
+                    : false;
+                if (! $validAccount) {
+                    throw new InvalidArgumentException(
+                        $requiredAccountType === 'bank'
+                            ? (str_starts_with(app()->getLocale(), 'ar') ? 'اختر حسابًا بنكيًا نشطًا يطابق الشركة والعملة أولاً.' : __('Select an active bank account for this company and currency first.'))
+                            : (str_starts_with(app()->getLocale(), 'ar') ? 'اختر محفظة إلكترونية نشطة تطابق الشركة والعملة أولاً.' : __('Select an active electronic wallet for this company and currency first.'))
+                    );
+                }
+            } else {
+                $cashAccountId = null;
+            }
+
             $tenders[] = [
                 'method' => $method,
+                'cash_account_id' => $cashAccountId,
                 'amount' => (string) ($payment['amount'] ?? '0.00'),
                 'tendered' => isset($payment['tendered']) ? (string) $payment['tendered'] : null,
                 'evidence_reference' => $reference,
@@ -476,7 +505,7 @@ Route::get('pos/sales/{sale}/receipt', function (Request $request, Sale $sale, P
     /** @var User $user */
     $user = $request->user();
     $profile = $profiles->resolve($user, $sale);
-    $sale->load(['store.company', 'branch', 'cashier', 'customer', 'lines', 'payments.paymentMethod']);
+    $sale->load(['store.company', 'branch', 'cashier', 'customer', 'lines', 'payments.paymentMethod', 'payments.cashAccount']);
     $giftCardSale = $sale->status === 'gift_card_sold'
         ? GiftCardPosSale::query()->with('giftCard')->where('sale_id', $sale->id)->first()
         : null;

@@ -25,9 +25,9 @@ final class SaveUserAction
             throw ValidationException::withMessages(['status' => __('The user status is invalid.')]);
         }
 
-        $username = Str::lower(trim((string) ($data['username'] ?? '')));
-        if (! preg_match('/^[a-z0-9][a-z0-9._-]{2,49}$/', $username)) {
-            throw ValidationException::withMessages(['username' => __('Username must be 3–50 lowercase letters, numbers, dots, underscores, or hyphens and start with a letter or number.')]);
+        $username = User::normalizeUsername((string) ($data['username'] ?? ''));
+        if (! preg_match(User::USERNAME_REGEX, $username)) {
+            throw ValidationException::withMessages(['username' => __(User::USERNAME_RULE_MESSAGE)]);
         }
 
         try {

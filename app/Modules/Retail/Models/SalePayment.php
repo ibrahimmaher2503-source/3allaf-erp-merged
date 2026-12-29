@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\Retail\Models;
 
 use App\Models\User;
+use App\Modules\CashControl\Models\CashAccount;
 use App\Modules\Platform\Models\PaymentMethod;
 use App\Modules\Platform\Models\Attachment;
 use App\Modules\Platform\Support\PaymentMethodSemantics;
@@ -20,6 +21,7 @@ final class SalePayment extends Model implements ImmutableSourceContract
         'sale_id',
         'payment_method_id',
         'gift_card_id',
+        'cash_account_id',
         'method_code',
         'method_type',
         'amount',
@@ -63,6 +65,12 @@ final class SalePayment extends Model implements ImmutableSourceContract
     public function giftCard(): BelongsTo
     {
         return $this->belongsTo(GiftCard::class);
+    }
+
+    /** @return BelongsTo<CashAccount, $this> */
+    public function cashAccount(): BelongsTo
+    {
+        return $this->belongsTo(CashAccount::class);
     }
 
     /** @return BelongsTo<User, $this> */

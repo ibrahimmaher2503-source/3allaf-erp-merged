@@ -422,6 +422,7 @@ new #[Title('Treasury accounts')] class extends Component
             'shift_treasury_transfer' => __('POS shift cash'),
             'customer_receipt' => __('Customer receipt'),
             'supplier_payment' => __('Supplier payment'),
+            'pos_sale' => $isArabic ? 'مبيعات نقطة البيع' : __('POS sale'),
             'expense' => __('Expense'),
             'reversal' => __('Reversal'),
             default => Str::headline($type),

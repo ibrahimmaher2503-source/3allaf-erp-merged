@@ -26,6 +26,7 @@ final class DeleteCashAccountAction
         ['expenses', 'cash_account_id'],
         ['customer_receipts', 'cash_account_id'],
         ['supplier_payments', 'cash_account_id'],
+        ['sale_payments', 'cash_account_id'],
     ];
 
     public function execute(User $actor, int $id): void
