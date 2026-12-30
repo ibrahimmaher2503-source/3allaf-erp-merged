@@ -2841,3 +2841,19 @@ Verification actually run:
   - `php artisan migrate --force` applied `2026_12_29_000001_create_sale_charges_tables` locally.
   - Rolled-back local MariaDB E2E script (`verify_invoice_charges.php`) passed all 27 assertions (transaction rolled back cleanly): purchasing negative-total rejection, 3 charge rows persisted, `manual_adjustment` forced to `period_expense`, `total_amount = 1050.0000`, `allocated_charge_amount = 40.0000`, `inventory_unit_cost = 104.000000`, purchase print view labels, `AmendPurchaseInvoiceAction` update (`1075.0000`, `inventory_unit_cost = 106.000000`, original `reversed`), POS negative-total rejection, snapshot `chargesTotal = 70.00` & `total = 114.00`, `CompletePosOpenOrderAction` (`charges_total = 70.00`, `total = 114.00`, `payable_total = 115.00` with cash rounding `1.00`, 3 `sale_charges` rows), `pages.sales.show` / `print` / `thermal` rendering, and `ReverseAndReopenSaleInPosAction` copying all 3 charges to the reopened open order.
 - **Status:** Local changes only in `release/2026-12-03-single-warehouse` worktree; no commit, push, or deploy yet. No automated test suites or browser checks were run.
+
+
+## 2026-12-30 — Fix Cashier 403/Redirect Loop & User Authorization Form Guardrails
+
+- **Root Cause Found in Production Logs:**
+  - Account `Cashier` (`id = 3`, `username = cashier`, `email = amromadih@gmail.com`) was created on 2026-12-30 at `17:25:49` with **0 roles, 0 branch scopes, and 0 store scopes**, causing `GET /dashboard` to return `403`.
+  - At `18:28:10`, Role `#9` (`accountant-reviewer`, only `dashboard_reports.view` + `audit_logs.view`) was mistakenly assigned instead of Role `#3` (`cashier`, which includes `pos_sales.view`/`create`), still with **0 branch scopes and 0 store scopes**.
+  - On `GET /dashboard`, `routes/web.php` unconditionally called `InitialSetupStatus::snapshot()`, which threw `ValidationException: No active company is available in your authorized scope.` (redirecting `302` back to `/reports/product-sales`, which returned `403` because the role lacked `pos_sales.view` and `inventory_stock_card.cost_view`).
+  - `resources/views/errors/403.blade.php` had no logout button and always linked back to `route('dashboard')`, trapping unauthorized users on the 403 screen.
+- **Database Impact:** `0` migrations. (Production User `#3` authorization update performed via `SaveUserAuthorizationAction` with full audit trail.)
+- **Work Completed:**
+  - `routes/web.php`: only compute `InitialSetupStatus::snapshot()` on `/dashboard` when the user has `company_settings.edit`, catching `ValidationException` safely so users without store scopes never trigger a redirect loop.
+  - `resources/views/errors/403.blade.php`: smart return button (`dashboard` / `pos` / `home` based on permissions) plus a `POST /logout` button so users can sign out directly from 403.
+  - `resources/views/welcome.blade.php`: route authenticated CTA buttons through `AuthenticatedLanding::destination()`.
+  - `resources/views/platform/admin/authorization-baseline.blade.php`: opened the Roles `<details open>` panel by default and required at least 1 role + 1 branch/store scope when saving non-global user accounts.
+- **Verification:** `php -l routes/web.php`, `php artisan view:clear`, `php artisan view:cache`, and `npm run build` executed locally. Production verification pending deploy.

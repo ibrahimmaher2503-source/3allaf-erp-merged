@@ -1,5 +1,6 @@
 @php
     $isAr = str_starts_with(app()->getLocale(), 'ar');
+    $landingUrl = auth()->check() ? app(\App\Modules\Platform\Support\AuthenticatedLanding::class)->destination(auth()->user()) : route('dashboard');
     $features = [
         ['icon' => 'shopping-cart', 'ar' => ['نقطة بيع سريعة', 'بيع نقدي وآجل وجزئي، بالكيلو والعبوة، مع قارئ الباركود ومتابعة الورديات.'], 'en' => ['Fast point of sale', 'Cash, credit and partial payments, by kg or by bag, with barcode scanning and shift control.']],
         ['icon' => 'archive-box', 'ar' => ['مخزون دقيق', 'أرصدة لحظية وتحويلات بين المخازن واستلام جزئي وجرد بالكميات العشرية.'], 'en' => ['Accurate stock', 'Live balances, transfers between warehouses, partial receipts and decimal stocktakes.']],
@@ -18,7 +19,7 @@
             <a href="{{ route('home') }}" aria-label="{{ $isAr ? 'علاف - الرئيسية' : '3allaf home' }}"><x-brand-lockup size="sm" /></a>
             <nav class="flex items-center gap-2" aria-label="{{ $isAr ? 'التنقل' : 'Account navigation' }}">
                 @auth
-                    <flux:button :href="route('dashboard')" variant="primary" wire:navigate>{{ $isAr ? 'فتح لوحة القيادة' : 'Open dashboard' }}</flux:button>
+                    <flux:button :href="$landingUrl" variant="primary" wire:navigate>{{ $isAr ? 'فتح لوحة القيادة' : 'Open dashboard' }}</flux:button>
                 @else
                     <flux:button :href="route('login')" variant="primary" wire:navigate>{{ $isAr ? 'تسجيل الدخول' : 'Sign in' }}</flux:button>
                 @endauth
@@ -32,7 +33,7 @@
                 <p class="mt-5 max-w-2xl text-lg leading-8 text-zinc-600 dark:text-zinc-300">{{ $isAr ? 'بيع ومشتريات ومخازن وعملاء وتقارير، بواجهة عربية واضحة وتتبع كامل لكل عملية.' : 'Sales, purchasing, warehouses, customers and reports, with a clear interface and a full trail for every action.' }}</p>
                 <div class="mt-8 flex flex-wrap gap-3">
                     @auth
-                        <flux:button :href="route('dashboard')" variant="primary" icon="squares-2x2">{{ $isAr ? 'فتح لوحة القيادة' : 'Open dashboard' }}</flux:button>
+                        <flux:button :href="$landingUrl" variant="primary" icon="squares-2x2">{{ $isAr ? 'فتح لوحة القيادة' : 'Open dashboard' }}</flux:button>
                     @else
                         <flux:button :href="route('login')" variant="primary" icon="arrow-right-end-on-rectangle">{{ $isAr ? 'تسجيل الدخول' : 'Sign in' }}</flux:button>
                     @endauth

@@ -52,8 +52,17 @@ Route::middleware(['auth', 'verified'])->group(function () {
             return redirect()->to($scopeSetup);
         }
 
+        $setup = ['completed_count' => 0, 'required_count' => 0];
+        if ($user->can('company_settings.edit')) {
+            try {
+                $setup = $setupStatus->snapshot();
+            } catch (\Illuminate\Validation\ValidationException) {
+                $setup = ['completed_count' => 0, 'required_count' => 0];
+            }
+        }
+
         return view('dashboard', [
-            'setup' => $setupStatus->snapshot(),
+            'setup' => $setup,
             'dashboard' => $dashboard->for($user, $request->only(['date_from', 'date_to', 'branch_id', 'store_id'])),
             'approvalPreview' => config('approvals.enabled') ? $approvals->for($user) : collect(),
         ]);

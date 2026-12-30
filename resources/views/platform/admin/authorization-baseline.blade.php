@@ -117,13 +117,33 @@ new #[Title('Authorization Baseline')] class extends Component
         $actor = auth()->user();
         abort_unless($actor instanceof User, 403);
         $scope = app(UserManagementScope::class);
+        $roleIds = array_values(array_unique(array_map('intval', $validated['roleIds'])));
+        $branchIds = array_values(array_unique(array_map('intval', $validated['branchIds'])));
+        $storeIds = array_values(array_unique(array_map('intval', $validated['storeIds'])));
+        $targetUser = $this->editingUserId === null ? null : $scope->visibleUsers($actor)->findOrFail($this->editingUserId);
+        $sysAdminRoleId = \App\Modules\Platform\Models\Role::query()->where('code', 'system-administrator')->value('id');
+        $isGlobalAccount = ($targetUser?->is_super_admin ?? false)
+            || ($sysAdminRoleId !== null && in_array((int) $sysAdminRoleId, $roleIds, true));
+
+        if (! $isGlobalAccount) {
+            if ($roleIds === []) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'roleIds' => str_starts_with(app()->getLocale(), 'ar') ? 'يجب اختيار دور واحد على الأقل للمستخدم.' : __('Select at least one role for this user.'),
+                ]);
+            }
+            if ($branchIds === [] && $storeIds === []) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'branchIds' => str_starts_with(app()->getLocale(), 'ar') ? 'يجب تحديد فرع أو مخزن واحد على الأقل ضمن نطاق المستخدم.' : __('Select at least one branch or store scope for this user.'),
+                ]);
+            }
+        }
 
         $action->execute(
             $validated['userForm'],
-            array_map('intval', $validated['roleIds']),
-            array_map('intval', $validated['branchIds']),
-            array_map('intval', $validated['storeIds']),
-            $this->editingUserId === null ? null : $scope->visibleUsers($actor)->findOrFail($this->editingUserId),
+            $roleIds,
+            $branchIds,
+            $storeIds,
+            $targetUser,
         );
 
         $this->closeAuthorization();
@@ -276,7 +296,7 @@ new #[Title('Authorization Baseline')] class extends Component
 
             <div class="grid gap-5 md:grid-cols-3">
                 <div x-data="{ roleSearch: '' }" class="space-y-2">
-                    <details class="rounded-lg border border-border bg-surface-muted/20">
+                    <details open class="rounded-lg border border-border bg-surface-muted/20">
                         <summary class="cursor-pointer list-none px-3 py-2.5 font-semibold text-text-primary">{{ __('Roles') }}</summary>
                         <div class="space-y-3 border-t border-border p-3">
                             <flux:input x-model="roleSearch" :label="__('Search roles')" :placeholder="__('Search roles')" />
