@@ -18,13 +18,6 @@ final class UserSafeError
 
     public static function message(Throwable $exception): string
     {
-        self::$reported ??= new WeakMap;
-
-        if (! isset(self::$reported[$exception])) {
-            report($exception);
-            self::$reported[$exception] = true;
-        }
-
         if ($exception instanceof ValidationException) {
             $message = collect($exception->errors())->flatten()->first();
 
@@ -33,9 +26,23 @@ final class UserSafeError
             }
         }
 
-        if ($exception instanceof PosFinancialConfigurationException
-            || $exception instanceof StaleCatalogRecordException
+        if ($exception instanceof StaleCatalogRecordException
             || $exception instanceof InvalidArgumentException) {
+            $message = trim($exception->getMessage());
+
+            if ($message !== '') {
+                return $message;
+            }
+        }
+
+        self::$reported ??= new WeakMap;
+
+        if (! isset(self::$reported[$exception])) {
+            report($exception);
+            self::$reported[$exception] = true;
+        }
+
+        if ($exception instanceof PosFinancialConfigurationException) {
             $message = trim($exception->getMessage());
 
             if ($message !== '') {

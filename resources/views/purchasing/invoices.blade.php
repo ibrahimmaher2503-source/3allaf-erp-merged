@@ -1222,48 +1222,54 @@ new #[Title('Purchase Invoices')] class extends Component
     {
         $actor = auth()->user();
         abort_unless($actor instanceof User, 403);
-        $visibleStoreIds = Store::query()->visibleTo($actor)->select('id');
-
-        $invoices = PurchaseInvoice::query()
-            ->whereIn('store_id', $visibleStoreIds)
-            ->with(['supplier', 'store', 'lines.distributions', 'distributions.destination'])
-            ->when($this->search !== '', fn ($query) => $query->where(function ($query): void {
-                $query->where('supplier_reference', 'like', '%'.$this->search.'%')
-                    ->orWhere('invoice_number', 'like', '%'.$this->search.'%');
-            }))
-            ->when($this->statusFilter !== 'all', fn ($query) => $query->where('status', $this->statusFilter))
-            ->when($this->supplierFilter !== 'all', fn ($query) => $query->where('supplier_id', (int) $this->supplierFilter))
-            ->when($this->storeFilter !== 'all', fn ($query) => $query->where('store_id', (int) $this->storeFilter))
-            ->when($this->dateFrom !== '', fn ($query) => $query->whereDate('invoice_date', '>=', $this->dateFrom))
-            ->when($this->dateTo !== '', fn ($query) => $query->whereDate('invoice_date', '<=', $this->dateTo))
-            ->latest()
-            ->paginate(20);
-
         $stores = Store::query()->visibleTo($actor)->where('status', 'active')->orderBy('name_en')->get();
-        $approvedPageIds = $invoices->getCollection()->where('status', 'approved')->pluck('id')->all();
+        $visibleStoreIds = $stores->pluck('id')->all();
+        $showList = ! ($this->showFormModal || $this->showDistribution || $this->showReceiving);
+
         $linkedPaymentsByInvoice = [];
-        if ($approvedPageIds !== []) {
-            $paymentRows = SupplierPayment::query()
-                ->with(['paymentMethod', 'shift', 'cashAccount'])
-                ->where('status', 'approved')
-                ->where(function ($q) use ($approvedPageIds): void {
-                    foreach ($approvedPageIds as $invId) {
-                        $prefix = SupplierPayment::INVOICE_PAY_NOW_PREFIX.$invId;
-                        $q->orWhere('idempotency_key', $prefix)
-                            ->orWhere('idempotency_key', 'like', $prefix.':%');
+        if ($showList) {
+            $invoices = PurchaseInvoice::query()
+                ->whereIn('store_id', $visibleStoreIds)
+                ->with(['supplier', 'store', 'lines.distributions', 'distributions.destination'])
+                ->when($this->search !== '', fn ($query) => $query->where(function ($query): void {
+                    $query->where('supplier_reference', 'like', '%'.$this->search.'%')
+                        ->orWhere('invoice_number', 'like', '%'.$this->search.'%');
+                }))
+                ->when($this->statusFilter !== 'all', fn ($query) => $query->where('status', $this->statusFilter))
+                ->when($this->supplierFilter !== 'all', fn ($query) => $query->where('supplier_id', (int) $this->supplierFilter))
+                ->when($this->storeFilter !== 'all', fn ($query) => $query->where('store_id', (int) $this->storeFilter))
+                ->when($this->dateFrom !== '', fn ($query) => $query->whereDate('invoice_date', '>=', $this->dateFrom))
+                ->when($this->dateTo !== '', fn ($query) => $query->whereDate('invoice_date', '<=', $this->dateTo))
+                ->latest()
+                ->paginate(20);
+
+            $approvedPageIds = $invoices->getCollection()->where('status', 'approved')->pluck('id')->all();
+            if ($approvedPageIds !== []) {
+                $paymentRows = SupplierPayment::query()
+                    ->with(['paymentMethod', 'shift', 'cashAccount'])
+                    ->where('status', 'approved')
+                    ->where(function ($q) use ($approvedPageIds): void {
+                        foreach ($approvedPageIds as $invId) {
+                            $prefix = SupplierPayment::INVOICE_PAY_NOW_PREFIX.$invId;
+                            $q->orWhere('idempotency_key', $prefix)
+                                ->orWhere('idempotency_key', 'like', $prefix.':%');
+                        }
+                    })
+                    ->orderByDesc('id')
+                    ->get();
+                foreach ($paymentRows as $pRow) {
+                    if (preg_match('/^PURCHASE-INVOICE-PAY-NOW:(\d+)(?::|$)/', (string) $pRow->idempotency_key, $m)) {
+                        $invKey = (int) $m[1];
+                        $linkedPaymentsByInvoice[$invKey] ??= $pRow;
                     }
-                })
-                ->orderByDesc('id')
-                ->get();
-            foreach ($paymentRows as $pRow) {
-                if (preg_match('/^PURCHASE-INVOICE-PAY-NOW:(\d+)(?::|$)/', (string) $pRow->idempotency_key, $m)) {
-                    $invKey = (int) $m[1];
-                    $linkedPaymentsByInvoice[$invKey] ??= $pRow;
                 }
             }
+        } else {
+            $invoices = new \Illuminate\Pagination\LengthAwarePaginator([], 0, 20);
         }
-        $receivingInvoice = $this->showReceiving && $this->editingInvoiceId ? PurchaseInvoice::query()->whereIn('store_id', Store::query()->visibleTo(Auth::user())->select('id'))->with(['lines.product','store'])->find($this->editingInvoiceId) : null;
-        $adjustInvoice = $this->showPaymentAdjustModal && $this->paymentAdjustInvoiceId ? PurchaseInvoice::query()->whereIn('store_id', Store::query()->visibleTo(Auth::user())->select('id'))->with('store')->find($this->paymentAdjustInvoiceId) : null;
+
+        $receivingInvoice = $this->showReceiving && $this->editingInvoiceId ? PurchaseInvoice::query()->whereIn('store_id', $visibleStoreIds)->with(['lines.product','store'])->find($this->editingInvoiceId) : null;
+        $adjustInvoice = $this->showPaymentAdjustModal && $this->paymentAdjustInvoiceId ? PurchaseInvoice::query()->whereIn('store_id', $visibleStoreIds)->with('store')->find($this->paymentAdjustInvoiceId) : null;
         $needPayNowOptions = $this->showReceiving || $this->showFormModal || $this->showPaymentAdjustModal;
         $payNowActiveShift = null;
         $payNowCompanyId = 0;
@@ -1290,15 +1296,22 @@ new #[Title('Purchase Invoices')] class extends Component
         $payNowSelectedMethod = $needPayNowOptions && filled($this->payNowMethodId) ? $payNowMethods->firstWhere('id', (int) $this->payNowMethodId) : null;
         $paymentAdjustSelectedMethod = $this->showPaymentAdjustModal && filled($this->paymentAdjustMethodId) ? $payNowMethods->firstWhere('id', (int) $this->paymentAdjustMethodId) : null;
 
+        $lineProductIds = $this->showFormModal
+            ? collect($this->lineItems)->pluck('product_id')->filter()->map(fn ($id): int => (int) $id)->unique()->all()
+            : [];
+        $lineProducts = $lineProductIds === []
+            ? collect()
+            : Product::query()->with('productUnits.unit')->whereIn('id', $lineProductIds)->get()->keyBy('id');
+
         return view('purchasing.invoices', [
             'invoices' => $invoices,
             'linkedPaymentsByInvoice' => $linkedPaymentsByInvoice,
             'suppliers' => Supplier::query()->where('status', 'active')->orderBy('name_en')->get(),
             'stores' => $stores,
             'productResults' => $this->searchProducts($actor),
-            'lineProducts' => Product::query()->with('productUnits.unit')->whereIn('id', collect($this->lineItems)->pluck('product_id')->filter()->map(fn($id)=>(int)$id))->get()->keyBy('id'),
-            'categories' => Category::query()->where('status','active')->orderBy('name_en')->get(),
-            'brands' => Brand::query()->where('status','active')->orderBy('name_en')->get(),
+            'lineProducts' => $lineProducts,
+            'categories' => $this->showQuickProduct ? Category::query()->where('status','active')->orderBy('name_en')->get() : collect(),
+            'brands' => $this->showQuickProduct ? Brand::query()->where('status','active')->orderBy('name_en')->get() : collect(),
             'payNowMethods' => $payNowMethods,
             'payNowCashAccounts' => $payNowAllAccounts->where('type', 'cash')->values(),
             'payNowBankAccounts' => $payNowAllAccounts->where('type', 'bank')->values(),
@@ -1309,8 +1322,10 @@ new #[Title('Purchase Invoices')] class extends Component
             'paymentAdjustRequiredAccountType' => PaymentMethodSemantics::requiredCashAccountType($paymentAdjustSelectedMethod?->type),
             'payNowActiveShift' => $payNowActiveShift,
             'receivingInvoice' => $receivingInvoice,
-            'distributionInvoice' => $this->showDistribution && $this->editingInvoiceId ? PurchaseInvoice::query()->whereIn('store_id', Store::query()->visibleTo(Auth::user())->select('id'))->with(['lines.product','distributions.destination'])->find($this->editingInvoiceId) : null,
-            'invoicePreview' => $this->invoicePreview(),
+            'distributionInvoice' => $this->showDistribution && $this->editingInvoiceId ? PurchaseInvoice::query()->whereIn('store_id', $visibleStoreIds)->with(['lines.product','distributions.destination'])->find($this->editingInvoiceId) : null,
+            'invoicePreview' => $this->showFormModal
+                ? $this->invoicePreview()
+                : ['lines' => [], 'unitCosts' => [], 'subtotal' => '0.0000', 'discount' => '0.0000', 'charges' => '0.0000', 'total' => '0.0000'],
         ]);
     }
 
@@ -1391,15 +1406,14 @@ new #[Title('Purchase Invoices')] class extends Component
             }
         }
 
-        $previewProducts = Product::query()
-            ->whereIn('id', collect($this->lineItems)->pluck('product_id')->filter()->unique()->all())
-            ->get()
-            ->keyBy('id');
-        $previewProductUnits = \App\Modules\Catalog\Models\ProductUnit::query()
-            ->with('unit')
-            ->whereIn('id', collect($this->lineItems)->pluck('product_unit_id')->filter()->unique()->all())
-            ->get()
-            ->keyBy('id');
+        $previewProductIds = collect($this->lineItems)->pluck('product_id')->filter()->unique()->all();
+        $previewUnitIds = collect($this->lineItems)->pluck('product_unit_id')->filter()->unique()->all();
+        $previewProducts = $previewProductIds === []
+            ? collect()
+            : Product::query()->whereIn('id', $previewProductIds)->get()->keyBy('id');
+        $previewProductUnits = $previewUnitIds === []
+            ? collect()
+            : \App\Modules\Catalog\Models\ProductUnit::query()->with('unit')->whereIn('id', $previewUnitIds)->get()->keyBy('id');
 
         foreach ($this->lineItems as $index => $line) {
             try {
@@ -1676,7 +1690,7 @@ new #[Title('Purchase Invoices')] class extends Component
                             <div class="grid grid-cols-12 items-start gap-1.5 rounded-md bg-zinc-50 p-2 lg:items-end lg:grid-cols-[minmax(5rem,1fr)_5.5rem_5.5rem_7.5rem_7rem_6rem_5.5rem_7rem_4rem] dark:bg-zinc-800/40" wire:key="invoice-line-{{ $index }}" data-product-line data-product-value="{{ $line['product_id'] ?? '' }}">
                                 <div class="col-span-12 min-w-0 lg:col-span-full [&_[data-product-label]]:text-sm [&_[data-product-search]]:h-12 [&_[data-product-search]]:text-base [&_[data-product-search]]:font-semibold">
                                     @php($lineProduct=$lineProducts->get((int)($line['product_id'] ?? 0)))
-                                    <x-product-line-lookup wire:model.live="lineItems.{{ $index }}.product_id" :value="$line['product_id'] ?? ''" :display="$lineProduct ? ((str_starts_with(app()->getLocale(), 'ar') ? ($lineProduct->name_ar ?: $lineProduct->name_en) : ($lineProduct->name_en ?: $lineProduct->name_ar)).' · '.$lineProduct->item_code) : ''" :required="true" :purchasing="true" result-presentation="name-code" :invoice-lookup="true" :supplier-id="$invoiceForm['supplier_id']" :supplier-only="$supplierProductsOnly" :currency-code="$invoiceForm['currency_code']" :company-id="filled($invoiceForm['store_id']) ? Store::query()->whereKey($invoiceForm['store_id'])->value('company_id') : ''" :disabled="blank($invoiceForm['supplier_id']) || blank($invoiceForm['store_id'])" x-on:product-selected="$wire.selectInvoiceProduct({{ $index }}, $event.detail.id)" x-on:product-lookup-empty="$wire.openQuickProduct($event.detail.term, {{ $index }})" x-on:invoice-line-search-focus.window="if($event.detail.index==={{ $index }})$nextTick(()=>$el.querySelector('[data-product-search]')?.focus())" />
+                                    <x-product-line-lookup wire:model.live="lineItems.{{ $index }}.product_id" :value="$line['product_id'] ?? ''" :display="$lineProduct ? ((str_starts_with(app()->getLocale(), 'ar') ? ($lineProduct->name_ar ?: $lineProduct->name_en) : ($lineProduct->name_en ?: $lineProduct->name_ar)).' · '.$lineProduct->item_code) : ''" :required="true" :purchasing="true" result-presentation="name-code" :invoice-lookup="true" :supplier-id="$invoiceForm['supplier_id']" :supplier-only="$supplierProductsOnly" :currency-code="$invoiceForm['currency_code']" :company-id="filled($invoiceForm['store_id']) ? (string) ($stores->firstWhere('id', (int) $invoiceForm['store_id'])?->company_id ?? '') : ''" :disabled="blank($invoiceForm['supplier_id']) || blank($invoiceForm['store_id'])" x-on:product-selected="$wire.selectInvoiceProduct({{ $index }}, $event.detail.id)" x-on:product-lookup-empty="$wire.openQuickProduct($event.detail.term, {{ $index }})" x-on:invoice-line-search-focus.window="if($event.detail.index==={{ $index }})$nextTick(()=>$el.querySelector('[data-product-search]')?.focus())" />
                                 </div>
                                 @if($lineProduct?->productUnits->isNotEmpty())
                                     <div class="col-span-4 sm:col-span-2 lg:col-auto">
