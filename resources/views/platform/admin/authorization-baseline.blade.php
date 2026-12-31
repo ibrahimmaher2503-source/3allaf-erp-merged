@@ -62,6 +62,7 @@ new #[Title('Authorization Baseline')] class extends Component
         abort_unless($actor instanceof User, 403);
         $user = $scope->visibleUsers($actor)->findOrFail($userId);
 
+        $this->resetValidation();
         $this->editingUserId = $user->id;
         $this->authorizationModalOpen = true;
         $this->userForm = [
@@ -132,8 +133,16 @@ new #[Title('Authorization Baseline')] class extends Component
         $this->closeAuthorization();
     }
 
+    public function updatedAuthorizationModalOpen(bool $open): void
+    {
+        if (! $open) {
+            $this->closeAuthorization();
+        }
+    }
+
     public function closeAuthorization(): void
     {
+        $this->resetValidation();
         $this->authorizationModalOpen = false;
         $this->editingUserId = null;
         $this->roleIds = [];

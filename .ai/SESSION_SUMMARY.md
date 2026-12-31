@@ -2895,3 +2895,7 @@ Verification actually run:
 ## 2026-12-31 — Permission refresh and scoped login
 - Invalidate request permission lookups on user/role changes and reset cached role flags on model refresh. Scoped dashboard logins only restore visible menu destinations. Sales viewers without an outlet can open their permitted invoices screen.
 - Manual isolated PHP preview on server in rolled-back transactions: accountant stale URL, role swaps, custom role grant/revoke, inactive account and reactivation, duplicate email/username, denied user edit. No probe accounts or roles remained. Six PHP files linted. No automated suite, grants or schema changes.
+
+## 2026-12-31 — User modal validation isolation
+- Live Edge admin inspection reproduced a prior user's scope warning after cancellation and opening a correctly configured cashier. Reset validation on edit and close, including modal dismissal. No grant, schema or data changes.
+- PHP lint and diff checks passed. Manual browser rejection checks covered missing role, missing scope and warehouse-only cashier. Recheck cancel-to-edit after release.
