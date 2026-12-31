@@ -442,9 +442,10 @@ new #[Title('Product Card')] class extends Component
         } catch (Throwable $exception) {
             if ($exception instanceof QueryException
                 && (int) ($exception->errorInfo[1] ?? 0) === 1451
-                && str_starts_with($exception->getSql(), 'delete from `product_units` ')
-                && str_contains((string) ($exception->errorInfo[2] ?? ''), 'CONSTRAINT `sale_lines_product_unit_id_foreign`')) {
-                $message = __('A unit you removed or replaced is used in past sales. To save your price changes, restore that unit in the Product units section and save again.');
+                && str_starts_with($exception->getSql(), 'delete from `product_units` ')) {
+                $message = str_contains((string) ($exception->errorInfo[2] ?? ''), 'CONSTRAINT `sale_lines_product_unit_id_foreign`')
+                    ? __('A unit you removed or replaced is used in past sales. To save your price changes, restore that unit in the Product units section and save again.')
+                    : __('A unit you removed or replaced is used in existing pricing rules, scale mappings, or transactions. To save your changes, restore that unit in the Product units section and save again.');
                 $this->addError('productForm.product_units', $message);
                 $this->dispatch('product-validation-failed', field: 'product_units');
                 Flux::toast(variant: 'danger', text: $message);

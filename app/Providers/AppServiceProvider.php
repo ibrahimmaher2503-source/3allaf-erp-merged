@@ -187,13 +187,17 @@ class AppServiceProvider extends ServiceProvider
             $slowQueryMs = (float) config('performance.slow_query_ms', 100);
 
             if (config('performance.slow_query_logging_enabled') && $query->time >= $slowQueryMs) {
-                Log::channel('slow_queries')->warning('Slow database query detected.', [
-                    'connection' => $query->connectionName,
-                    'duration_ms' => $query->time,
-                    'sql' => $query->sql,
-                    'bindings_count' => count($query->bindings),
-                    'route' => app()->bound('request') ? request()->route()?->getName() : null,
-                ]);
+                try {
+                    Log::channel('slow_queries')->warning('Slow database query detected.', [
+                        'connection' => $query->connectionName,
+                        'duration_ms' => $query->time,
+                        'sql' => $query->sql,
+                        'bindings_count' => count($query->bindings),
+                        'route' => app()->bound('request') ? request()->route()?->getName() : null,
+                    ]);
+                } catch (\Throwable) {
+                    // Observability logging failures must never abort application requests.
+                }
             }
 
             if (! config('performance.query_budget_enabled') || app()->runningInConsole() || ! app()->bound('request')) {

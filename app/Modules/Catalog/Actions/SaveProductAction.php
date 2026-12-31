@@ -630,7 +630,26 @@ class SaveProductAction
             throw new InvalidArgumentException(__('Select exactly one base product unit.'));
         }
 
-        ProductUnit::query()->where('product_id', $product->id)->whereNotIn('unit_id', $unitIds)->delete();
+        $removedProductUnitIds = ProductUnit::query()
+            ->where('product_id', $product->id)
+            ->whereNotIn('unit_id', $unitIds)
+            ->pluck('id')
+            ->map(fn ($id): int => (int) $id)
+            ->all();
+
+        if ($removedProductUnitIds !== []) {
+            if (DB::table('sale_lines')->whereIn('product_unit_id', $removedProductUnitIds)->exists()) {
+                throw new InvalidArgumentException(__('A unit you removed or replaced is used in past sales. To save your price changes, restore that unit in the Product units section and save again.'));
+            }
+
+            foreach (['product_price_overrides', 'customer_product_prices', 'scale_product_mappings', 'purchase_order_lines', 'purchase_invoice_lines'] as $referencingTable) {
+                if (DB::table($referencingTable)->whereIn('product_unit_id', $removedProductUnitIds)->exists()) {
+                    throw new InvalidArgumentException(__('A unit you removed or replaced is used in existing pricing rules, scale mappings, or transactions. To save your changes, restore that unit in the Product units section and save again.'));
+                }
+            }
+
+            ProductUnit::query()->whereIn('id', $removedProductUnitIds)->delete();
+        }
         $baseUnit = Unit::query()->findOrFail($unitIds[array_search(true, array_map(
             fn (array $row): bool => filter_var($row['is_base_unit'] ?? false, FILTER_VALIDATE_BOOLEAN),
             $rows,
