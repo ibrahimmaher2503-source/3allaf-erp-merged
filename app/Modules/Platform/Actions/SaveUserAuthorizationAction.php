@@ -62,6 +62,13 @@ class SaveUserAuthorizationAction
                         'roleIds' => $arabic ? 'اختار دور للمستخدم قبل تفعيل الحساب.' : 'Select a role before activating the account.',
                     ]);
                 }
+                if (! $roles->contains(\App\Modules\Platform\Support\CompanyOwnerPermissionProfile::ROLE_CODE)
+                    && ! Role::query()->whereIn('id', $roleIds)
+                        ->whereHas('permissions', fn ($query) => $query->where('permissions.status', 'active'))->exists()) {
+                    throw ValidationException::withMessages([
+                        'roleIds' => $arabic ? 'الأدوار المحددة بدون صلاحيات نشطة. أضف صلاحيات للدور أو اختر دورًا آخر.' : 'No active permissions. Configure the selected roles or choose another role.',
+                    ]);
+                }
                 if ($branchIds === [] && $storeIds === []) {
                     throw ValidationException::withMessages([
                         'branchIds' => $arabic ? 'حدد فرع أو مخزن للمستخدم.' : 'Select a branch or store for this user.',

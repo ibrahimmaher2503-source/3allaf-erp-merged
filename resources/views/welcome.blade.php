@@ -2,9 +2,11 @@
     $isAr = str_starts_with(app()->getLocale(), 'ar');
     $landingUrl = auth()->check() ? app(\App\Modules\Platform\Support\AuthenticatedLanding::class)->destination(auth()->user()) : route('dashboard');
     $needsAccess = auth()->check() && $landingUrl === route('home');
-    $landingLabel = $landingUrl === route('pos')
-        ? ($isAr ? 'فتح نقطة البيع' : 'Open POS')
-        : ($isAr ? 'فتح لوحة القيادة' : 'Open dashboard');
+    $landingLabel = match ($landingUrl) {
+        route('pos') => $isAr ? 'فتح نقطة البيع' : 'Open POS',
+        route('dashboard') => $isAr ? 'فتح لوحة القيادة' : 'Open dashboard',
+        default => $isAr ? 'فتح مساحة العمل' : 'Open workspace',
+    };
     $features = [
         ['icon' => 'shopping-cart', 'ar' => ['نقطة بيع سريعة', 'بيع نقدي وآجل وجزئي، بالكيلو والعبوة، مع قارئ الباركود ومتابعة الورديات.'], 'en' => ['Fast point of sale', 'Cash, credit and partial payments, by kg or by bag, with barcode scanning and shift control.']],
         ['icon' => 'archive-box', 'ar' => ['مخزون دقيق', 'أرصدة لحظية وتحويلات بين المخازن واستلام جزئي وجرد بالكميات العشرية.'], 'en' => ['Accurate stock', 'Live balances, transfers between warehouses, partial receipts and decimal stocktakes.']],

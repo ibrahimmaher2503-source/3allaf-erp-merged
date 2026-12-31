@@ -25,7 +25,20 @@ final class AuthenticatedLanding
             }
         }
 
-        return $dashboard ? route('dashboard') : route('home');
+        if ($dashboard) {
+            return route('dashboard');
+        }
+
+        // Use the same permission-filtered links as the user's sidebar.
+        foreach (app(ApplicationNavigation::class)->for($user, app()->getLocale()) as $group) {
+            foreach ($group['items'] ?? [] as $item) {
+                if (! empty($item['route']) && ! empty($item['url']) && $item['url'] !== '#') {
+                    return $item['url'];
+                }
+            }
+        }
+
+        return route('home');
     }
 
     public function scopeSetupDestination(User $user): ?string

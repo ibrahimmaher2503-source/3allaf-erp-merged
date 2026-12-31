@@ -2887,3 +2887,7 @@ Verification actually run:
 ## 2026-12-31 — Translation override hot path
 - Removed per-locale table metadata checks. The indexed locale read retains request grouping and file fallback without storing schema state in Redis.
 - PHP syntax and manual isolated SQLite inspection passed for missing table, JSON and nested translations, next-loader freshness and two locale reads for three loads. Production pre-change observation recorded two extra metadata checks (36.82 and 182.91 ms). No data migration.
+
+## 2026-12-31 — Operational user access review
+- Match counts navigation to stock_counts.view, use permission-filtered navigation for users without dashboard/POS, align brand and welcome links, and decline active assignments with no effective role permissions. No grants or migrations.
+- Manual live admin form inspection, PHP lint, temporary server-side Blade compilation and rolled-back SaveUserAction checks across all ten active roles. Eight routed, two empty roles rejected, invalid cashier edits preserved prior role, valid edits persisted inside the transaction, zero probe users remained. No automated suite. Verify live after deployment.
