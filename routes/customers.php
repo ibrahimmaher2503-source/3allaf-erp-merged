@@ -417,7 +417,8 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
                     $scope->orWhere('customers.id', $customerCodeId);
                 }
                 if (is_string($digits) && $digits !== '') {
-                    $scope->orWhere('phone_normalized', 'like', '%'.$digits.'%');
+                    $scope->orWhere('phone_normalized', 'like', '%'.$digits.'%')
+                        ->orWhere('secondary_phone_normalized', 'like', '%'.$digits.'%');
                 }
             });
         }
@@ -450,7 +451,8 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
             $query->where(function ($scope) use ($term, $digits): void {
                 $scope->where('name_ar', 'like', '%'.$term.'%')->orWhere('name_en', 'like', '%'.$term.'%');
                 if (is_string($digits) && $digits !== '') {
-                    $scope->orWhere('phone_normalized', 'like', '%'.$digits.'%');
+                    $scope->orWhere('phone_normalized', 'like', '%'.$digits.'%')
+                        ->orWhere('secondary_phone_normalized', 'like', '%'.$digits.'%');
                 }
             });
         }
@@ -533,13 +535,27 @@ Route::middleware(['auth', 'verified'])->group(function (): void {
                 return $customer;
             }, 5);
         } catch (InvalidArgumentException|UniqueConstraintViolationException $exception) {
-            $normalizedPhone = PhoneNormalizer::normalize((string) ($validated['phone'] ?? ''));
-            $candidate = Customer::query()
+            $normalizedPhone = null;
+            $normalizedSecondary = null;
+            try {
+                $normalizedPhone = filled($validated['phone'] ?? null) ? PhoneNormalizer::normalize((string) $validated['phone']) : null;
+            } catch (InvalidArgumentException) {
+            }
+            try {
+                $normalizedSecondary = filled($validated['secondary_phone'] ?? null) ? PhoneNormalizer::normalize((string) $validated['secondary_phone']) : null;
+            } catch (InvalidArgumentException) {
+            }
+            $searchPhones = array_values(array_filter([$normalizedPhone, $normalizedSecondary]));
+            $hasEmail = filled($validated['email'] ?? null);
+            $candidate = ($searchPhones === [] && ! $hasEmail) ? null : Customer::query()
                 ->visibleFrom($user, (int) $store->branch_id, (int) $store->id)
                 ->where('status', 'active')
-                ->where(function ($query) use ($normalizedPhone, $validated): void {
-                    $query->where('phone_normalized', $normalizedPhone);
-                    if (filled($validated['email'] ?? null)) {
+                ->where(function ($query) use ($searchPhones, $hasEmail, $validated): void {
+                    if ($searchPhones !== []) {
+                        $query->whereIn('phone_normalized', $searchPhones)
+                            ->orWhereIn('secondary_phone_normalized', $searchPhones);
+                    }
+                    if ($hasEmail) {
                         $query->orWhereRaw('LOWER(email) = ?', [strtolower(trim((string) $validated['email']))]);
                     }
                 })

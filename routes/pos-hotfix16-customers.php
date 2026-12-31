@@ -55,7 +55,7 @@ Route::post('pos/customer/create', function (Request $request, CreateCustomerAct
     abort_unless($user->can('pos_sales.create') && $user->can('customers.create'), 403);
     $validated = $request->validate([
         'idempotency_key' => ['required', 'uuid'],
-        'phone' => ['required', 'string', 'max:64', PhoneNormalizer::validationRule()],
+        'phone' => ['required_without:secondary_phone', 'nullable', 'string', 'max:64', PhoneNormalizer::validationRule()],
         'first_name_ar' => ['required', 'string', 'max:190'],
         'last_name_ar' => ['required', 'string', 'max:190'],
         'first_name_en' => ['nullable', 'string', 'max:190'],
@@ -71,6 +71,10 @@ Route::post('pos/customer/create', function (Request $request, CreateCustomerAct
         'opening_debt' => ['nullable', 'decimal:0,4', 'gt:0'],
         'opening_debt_note' => ['nullable', 'string', 'max:500'],
     ]);
+    if (blank($validated['phone'] ?? null) && filled($validated['secondary_phone'] ?? null)) {
+        $validated['phone'] = $validated['secondary_phone'];
+        $validated['secondary_phone'] = null;
+    }
     $openingDebt = filled($validated['opening_debt'] ?? null) ? (string) $validated['opening_debt'] : null;
     abort_if($openingDebt !== null && ! $user->can('customers.sensitive'), 403);
     unset($validated['opening_debt'], $validated['opening_debt_note']);

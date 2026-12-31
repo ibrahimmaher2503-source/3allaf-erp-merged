@@ -384,7 +384,7 @@ final class RefundWizard extends Component
             $name = addcslashes($term, '%_\\');
             $phone = PhoneNormalizer::digits($term);
             $phoneVariants = [$phone];
-            if (preg_match('/^01[0125][0-9]{8}$/', $phone) === 1) {
+            if (PhoneNormalizer::isEgyptianNational($phone)) {
                 $phoneVariants[] = '20'.substr($phone, 1);
             }
             $query->whereHas('customer', function ($customer) use ($name, $phoneVariants): void {
