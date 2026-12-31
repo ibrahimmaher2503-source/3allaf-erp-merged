@@ -78,7 +78,7 @@ final class StageCustomerImportAction
                 $phone = PhoneNormalizer::normalize((string) ($raw['phone'] ?? ''));
             } catch (InvalidArgumentException $exception) {
                 $phone = '';
-                $errors[] = __('Enter a valid Egyptian phone number, for example 01012345678 or +20 1012345678.');
+                $errors[] = __('Enter a valid Egyptian mobile or landline number, for example 01012345678, 0223456789, or 035432100.');
             }if ($phone !== '' && isset($seen[$phone])) {
                 $errors[] = __('Duplicate phone in this import batch');
                 $duplicateFile = true;

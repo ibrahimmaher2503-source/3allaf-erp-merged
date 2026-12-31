@@ -89,7 +89,8 @@ final class FeedStoreOperationsController extends Controller
                     $like = '%'.addcslashes($customerSearch, '%_\\').'%';
                     $query->where('name_ar', 'like', $like)->orWhere('name_en', 'like', $like);
                     if ($customerPhoneSearch !== '') {
-                        $query->orWhere('phone_normalized', 'like', '%'.$customerPhoneSearch.'%');
+                        $query->orWhere('phone_normalized', 'like', '%'.$customerPhoneSearch.'%')
+                            ->orWhere('secondary_phone_normalized', 'like', '%'.$customerPhoneSearch.'%');
                     }
                 })->orderBy('name_ar')->limit(20)->get()
             : collect();

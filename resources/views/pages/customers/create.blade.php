@@ -64,9 +64,9 @@
                     <div class="rounded-xl border border-border bg-surface p-4">
                         <p class="mb-4 text-sm font-semibold text-text-primary">{{ __('Contact details') }}</p>
                         <div class="grid gap-4">
-                            <div><flux:input name="phone" :label="__('Primary phone')" :value="old('phone')" autocomplete="tel" :placeholder="__('e.g. 01012345678 or +20 1012345678')" dir="ltr" /><x-context-help :title="__('Primary phone')" :label="__('Open contextual help')"><p>{{ __('Egyptian phone numbers are accepted in local or international format.') }}</p></x-context-help></div>
+                            <div><flux:input name="phone" :label="__('Primary phone')" :value="old('phone')" autocomplete="tel" :placeholder="__('e.g. 01012345678 or 0223456789')" dir="ltr" /><x-context-help :title="__('Primary phone')" :label="__('Open contextual help')"><p>{{ __('Egyptian mobile and landline numbers are accepted in local or international format.') }}</p></x-context-help></div>
                             <flux:input name="email" :label="__('Email')" :value="old('email')" type="email" autocomplete="email" />
-                            <flux:input name="secondary_phone" :label="__('Secondary phone')" :value="old('secondary_phone')" autocomplete="tel" :placeholder="__('Optional Egyptian phone number')" dir="ltr" />
+                            <flux:input name="secondary_phone" :label="__('Secondary phone')" :value="old('secondary_phone')" autocomplete="tel" :placeholder="__('Optional mobile or landline number')" dir="ltr" />
                             <div><flux:select name="customer_group_id" :label="__('Customer group')">
                                 <flux:select.option value="">{{ __('No group assigned') }}</flux:select.option>
                                 @foreach ($groupOptions as $group)

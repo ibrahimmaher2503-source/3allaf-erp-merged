@@ -12,28 +12,32 @@ final class PhoneNormalizer
     /**
      * Return the canonical national representation used by Egyptian forms.
      *
-     * Egyptian local and international forms are stored as digits only, with
-     * the national leading zero restored (for example, +20 1012345678 becomes
-     * 01012345678). Other international numbers retain the existing digits-only
+     * Egyptian mobile and landline local and international forms are stored as
+     * digits only, with the national leading zero restored (for example,
+     * +20 1012345678 becomes 01012345678 and +20 2 23456789 becomes
+     * 0223456789). Other international numbers retain the existing digits-only
      * behavior for backwards compatibility.
      */
     public static function normalize(string $phone): string
     {
         $input = self::westernDigits(trim($phone));
         if ($input === '' || preg_match('/[^0-9\s+().\/-]/u', $input)) {
-            throw new InvalidArgumentException(__('Enter a valid Egyptian phone number, for example 01012345678 or +20 1012345678.'));
+            throw new InvalidArgumentException(__('Enter a valid Egyptian mobile or landline number, for example 01012345678, 0223456789, or 035432100.'));
         }
 
         $digits = preg_replace('/[^0-9]+/', '', $input);
         if (! is_string($digits) || $digits === '') {
-            throw new InvalidArgumentException(__('Enter a valid Egyptian phone number, for example 01012345678 or +20 1012345678.'));
+            throw new InvalidArgumentException(__('Enter a valid Egyptian mobile or landline number, for example 01012345678, 0223456789, or 035432100.'));
         }
 
         $isEgyptianInternational = str_starts_with($input, '+20')
             || str_starts_with($digits, '0020')
-            || (str_starts_with($digits, '20') && strlen($digits) === 12);
+            || (str_starts_with($digits, '20') && self::isEgyptianNational('0'.substr($digits, 2)));
         if ($isEgyptianInternational) {
             $national = str_starts_with($digits, '0020') ? substr($digits, 4) : substr($digits, 2);
+            if (str_starts_with($national, '0')) {
+                $national = substr($national, 1);
+            }
             $digits = '0'.$national;
         }
 
@@ -43,7 +47,7 @@ final class PhoneNormalizer
 
         if (str_starts_with($digits, '0')) {
             if (! self::isEgyptianNational($digits)) {
-                throw new InvalidArgumentException(__('Enter a valid Egyptian phone number, for example 01012345678 or +20 1012345678.'));
+                throw new InvalidArgumentException(__('Enter a valid Egyptian mobile or landline number, for example 01012345678, 0223456789, or 035432100.'));
             }
 
             return $digits;
@@ -78,15 +82,16 @@ final class PhoneNormalizer
             try {
                 self::normalize((string) $value);
             } catch (InvalidArgumentException) {
-                $fail(__('Enter a valid Egyptian phone number, for example 01012345678 or +20 1012345678.'));
+                $fail(__('Enter a valid Egyptian mobile or landline number, for example 01012345678, 0223456789, or 035432100.'));
             }
         };
     }
 
-    private static function isEgyptianNational(string $digits): bool
+    public static function isEgyptianNational(string $digits): bool
     {
         return preg_match('/^01[0125][0-9]{8}$/', $digits) === 1
-            || preg_match('/^0[2-9][0-9]{8}$/', $digits) === 1;
+            || preg_match('/^01[35][0-9]{6,7}$/', $digits) === 1
+            || preg_match('/^0[2-9][0-9]{6,8}$/', $digits) === 1;
     }
 
     private static function westernDigits(string $value): string
