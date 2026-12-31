@@ -12,6 +12,16 @@ final class RequestPermissionLookup
     /** @var array<int, array<string, true>> */
     private array $lookups = [];
 
+    public function clear(): void
+    {
+        if (app()->bound('request')) {
+            foreach (array_keys($this->lookups) as $id) {
+                request()->attributes->remove('permission_lookup.'.$id);
+            }
+        }
+        $this->lookups = [];
+    }
+
     /** @return array<string, true> */
     public function for(User $user): array
     {

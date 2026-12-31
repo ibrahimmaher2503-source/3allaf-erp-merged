@@ -2891,3 +2891,7 @@ Verification actually run:
 ## 2026-12-31 — Operational user access review
 - Match counts navigation to stock_counts.view, use permission-filtered navigation for users without dashboard/POS, align brand and welcome links, and decline active assignments with no effective role permissions. No grants or migrations.
 - Manual live admin form inspection, PHP lint, temporary server-side Blade compilation and rolled-back SaveUserAction checks across all ten active roles. Eight routed, two empty roles rejected, invalid cashier edits preserved prior role, valid edits persisted inside the transaction, zero probe users remained. No automated suite. Verify live after deployment.
+
+## 2026-12-31 — Permission refresh and scoped login
+- Invalidate request permission lookups on user/role changes and reset cached role flags on model refresh. Scoped dashboard logins only restore visible menu destinations. Sales viewers without an outlet can open their permitted invoices screen.
+- Manual isolated PHP preview on server in rolled-back transactions: accountant stale URL, role swaps, custom role grant/revoke, inactive account and reactivation, duplicate email/username, denied user edit. No probe accounts or roles remained. Six PHP files linted. No automated suite, grants or schema changes.

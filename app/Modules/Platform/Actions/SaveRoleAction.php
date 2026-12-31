@@ -5,6 +5,7 @@ namespace App\Modules\Platform\Actions;
 use App\Models\User;
 use App\Modules\Platform\Models\Permission;
 use App\Modules\Platform\Models\Role;
+use App\Modules\Platform\Support\RequestPermissionLookup;
 use App\Modules\Platform\Support\UserManagementScope;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Facades\Auth;
@@ -65,6 +66,8 @@ final class SaveRoleAction
                 after: $saved->only(['code', 'name_ar', 'name_en', 'description_ar', 'description_en', 'status']),
             );
 
+            app(RequestPermissionLookup::class)->clear();
+
             return $saved;
         });
     }
@@ -100,6 +103,7 @@ final class SaveRoleAction
 
             $before = $role->permissions()->orderBy('permissions.id')->pluck('permissions.id')->map(fn ($id): int => (int) $id)->all();
             $role->permissions()->sync($permissionIds);
+            app(RequestPermissionLookup::class)->clear();
             app(RecordAuditEvent::class)->execute(
                 category: 'authorization',
                 event: 'update_role_permissions',

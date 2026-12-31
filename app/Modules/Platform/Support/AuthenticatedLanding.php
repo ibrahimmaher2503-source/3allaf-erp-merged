@@ -19,9 +19,14 @@ final class AuthenticatedLanding
         if ($user->can('pos_sales.view') && ! $user->hasGlobalApplicationAccess()) {
             $cashierOnly = $user->roles()->where('roles.status', 'active')->pluck('roles.code')->all() === ['cashier'];
             if ($cashierOnly || ! $dashboard) {
-                return Store::query()->visibleTo($user)->activeSellingOutlet()->exists()
-                    ? route('pos')
-                    : route('home');
+                if (Store::query()->visibleTo($user)->activeSellingOutlet()->exists()) {
+                    return route('pos');
+                }
+                if ($cashierOnly) {
+                    return route('home');
+                }
+                // A sales viewer without an outlet can still use sales reports.
+                return route('sales.invoices');
             }
         }
 

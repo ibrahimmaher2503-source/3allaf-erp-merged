@@ -111,6 +111,8 @@ class User extends Authenticatable implements PasskeyUser
 
     public function refresh(): static
     {
+        $this->systemAdministratorRole = null;
+        $this->companyOwnerRole = null;
         $this->operationalCompanyIdsCache = null;
 
         return parent::refresh();

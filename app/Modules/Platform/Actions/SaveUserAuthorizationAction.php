@@ -6,6 +6,7 @@ use App\Models\User;
 use App\Modules\Platform\Models\Branch;
 use App\Modules\Platform\Models\Role;
 use App\Modules\Platform\Models\Store;
+use App\Modules\Platform\Support\RequestPermissionLookup;
 use App\Modules\Platform\Support\UserManagementScope;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -103,6 +104,7 @@ class SaveUserAuthorizationAction
 
             $before = ['status' => $user->status, 'roles' => $user->roles()->pluck('roles.id')->all(), 'branches' => $user->branchScopes()->pluck('branch_id')->all(), 'stores' => $user->storeScopes()->pluck('store_id')->all()];
             $user->roles()->sync($roleIds);
+            app(RequestPermissionLookup::class)->clear();
             $user->branchScopes()->delete();
             $user->storeScopes()->delete();
             $user->branchScopes()->createMany(array_map(fn ($id) => ['branch_id' => $id, 'status' => 'active'], $branchIds));
