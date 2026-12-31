@@ -2883,3 +2883,7 @@ Verification actually run:
 ## 2026-12-31 — Cashier provisioning and navigation (D3)
 - Enforced active role, scope and cashier selling outlet validation in the existing transaction. Preserved scoped grants and dashboard access. Added POS-first landing for cashier-only users, a recovery message and logout for incomplete accounts, and a guarded shift link.
 - Manual isolated SQLite checks covered invalid account rollback, branch and outlet assignments, disabled outlets, administrator and mixed-role routing. PHP and compiled Blade lint passed. Live pre-change HTTP login reached dashboard and POS. No browser, shifts, sales, schema or production permission changes. Release authorized separately.
+
+## 2026-12-31 — Translation override hot path
+- Removed per-locale table metadata checks. The indexed locale read retains request grouping and file fallback without storing schema state in Redis.
+- PHP syntax and manual isolated SQLite inspection passed for missing table, JSON and nested translations, next-loader freshness and two locale reads for three loads. Production pre-change observation recorded two extra metadata checks (36.82 and 182.91 ms). No data migration.

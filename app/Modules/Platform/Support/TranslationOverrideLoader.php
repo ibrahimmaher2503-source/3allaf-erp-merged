@@ -3,8 +3,8 @@
 namespace App\Modules\Platform\Support;
 
 use App\Modules\Platform\Models\TranslationOverride;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Arr;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Translation\FileLoader;
 use Throwable;
 
@@ -24,7 +24,8 @@ final class TranslationOverrideLoader extends FileLoader
         try {
             $requestId = app()->bound('request') ? (string) request()->attributes->get('request_id', spl_object_id(request())) : 'console';
             $cacheKey = $requestId.':'.$locale;
-            $overrides = $this->requestOverrides[$cacheKey] ??= ! Schema::hasTable('translation_overrides') ? [] : TranslationOverride::query()
+            // The indexed locale read also establishes availability without a schema round trip.
+            $overrides = $this->requestOverrides[$cacheKey] ??= TranslationOverride::query()
                 ->where('locale', $locale)
                 ->get(['group', 'translation_key', 'value'])
                 ->groupBy('group')
@@ -39,7 +40,13 @@ final class TranslationOverrideLoader extends FileLoader
                 }
             }
         } catch (Throwable $exception) {
-            if (app()->runningUnitTests()) {
+            // Fresh installations can translate before the overrides migration runs.
+            $missingTable = $exception instanceof QueryException
+                && (in_array($exception->getCode(), ['42S02', '42P01'], true)
+                    || str_contains($exception->getMessage(), 'no such table: translation_overrides'));
+            if ($missingTable) {
+                $this->requestOverrides[$cacheKey] = [];
+            } elseif (app()->runningUnitTests()) {
                 throw $exception;
             }
 
