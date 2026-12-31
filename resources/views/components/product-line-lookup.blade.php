@@ -7,6 +7,7 @@
     'valueField' => 'id',
     'display' => '',
     'purchasing' => false,
+    'invoiceLookup' => false,
     'supplierReturn' => false,
     'supplierId' => '',
     'supplierOnly' => false,
@@ -30,6 +31,9 @@
     data-context="{{ $bagLookup ?? ($catalog ? 'catalog' : ($supplierReturn ? 'purchase_return' : ($transfer ? 'transfer' : ($purchasing ? 'purchasing' : 'transaction')))) }}"
     data-source-store-selector="{{ $sourceStoreSelector }}"
     data-supplier-id="{{ $supplierId }}"
+    @if($invoiceLookup)
+        x-bind:data-supplier-id="lookupSupplier"
+    @endif
     data-supplier-only="{{ $supplierOnly ? '1' : '0' }}"
     data-currency-code="{{ $currencyCode }}"
     data-company-id="{{ $companyId }}"
@@ -69,6 +73,10 @@
                 dir="{{ str_starts_with(app()->getLocale(), 'ar') ? 'rtl' : 'ltr' }}"
                 @if($required) required @endif
                 @if($disabled) disabled @endif
+                @if($invoiceLookup)
+                    x-bind:disabled="!lookupReady"
+                    x-bind:placeholder="lookupReady ? @js($placeholder) : (lookupSupplier ? @js(__('The default warehouse is unavailable for this operation.')) : @js(__('Select a supplier before adding products.')))"
+                @endif
                 placeholder="{{ $disabled ? __('Select a supplier before adding products.') : $placeholder }}"
                 value="{{ $display }}"
                 class="block h-10 w-full appearance-none rounded-lg border border-zinc-300 bg-white px-3 {{ str_starts_with(app()->getLocale(), 'ar') ? 'text-right' : 'text-left' }} text-sm [unicode-bidi:plaintext] outline-none focus:border-cyan-600 focus:ring-2 focus:ring-cyan-600/15 disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-500 dark:border-zinc-700 dark:bg-zinc-900 dark:disabled:bg-zinc-800"

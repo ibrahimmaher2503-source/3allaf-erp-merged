@@ -2857,3 +2857,7 @@ Verification actually run:
   - `resources/views/welcome.blade.php`: route authenticated CTA buttons through `AuthenticatedLanding::destination()`.
   - `resources/views/platform/admin/authorization-baseline.blade.php`: opened the Roles `<details open>` panel by default and required at least 1 role + 1 branch/store scope when saving non-global user accounts.
 - **Verification:** `php -l routes/web.php`, `php artisan view:clear`, `php artisan view:cache`, and `npm run build` executed locally. Production verification pending deploy.
+
+## 2026-12-31 — V1 purchase invoice product lookup
+- Bound invoice lookup availability, supplier search context and placeholder to local Livewire state. Retained the warehouse prerequisite and supplier confirmation for populated lines. No posting logic or schema changes.
+- Checked compiled invoice PHP, Arabic lookup rendering, selection/clear, missing warehouse and pending change expressions, and Blade caching with isolated array cache/session and in-memory SQLite. Local MySQL refused connection. No browser, automated suite, real invoice, commit, push or deployment. Pending release review and interactive QA.

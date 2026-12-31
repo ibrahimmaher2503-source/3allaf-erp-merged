@@ -1529,7 +1529,19 @@ new #[Title('Purchase Invoices')] class extends Component
 
     @if ($showFormModal)
         <flux:card class="space-y-3 p-3 sm:p-4" aria-label="{{ __('Stage 1 — Purchase invoice') }}" data-purchase-invoice-editor x-on:purchase-line-label-ready.window="if (window.purchaseLabelWindow) { window.purchaseLabelWindow.location = $event.detail.url; window.purchaseLabelWindow = null }" x-on:purchase-line-label-error.window="window.purchaseLabelWindow?.close(); window.purchaseLabelWindow = null">
-            <form wire:submit.prevent="saveInvoice" wire:confirm="{{ $amendingInvoiceId ? __('Reverse the original invoice and post the amended version now?') : __('Post this invoice to stock and the supplier account now?') }}" class="space-y-4" data-product-line-editor data-authoritative-financial-preview data-autofocus="true">
+            <form wire:submit.prevent="saveInvoice" wire:confirm="{{ $amendingInvoiceId ? __('Reverse the original invoice and post the amended version now?') : __('Post this invoice to stock and the supplier account now?') }}" class="space-y-4" data-product-line-editor data-authoritative-financial-preview data-autofocus="true"
+                x-data="{
+                    get lookupSupplier() {
+                        const selected = this.$wire.invoiceForm.supplier_id
+                        const confirmed = this.$wire.confirmedSupplierId
+                        // Keep existing lines on their confirmed supplier until the user approves repricing.
+                        if (confirmed && selected !== confirmed && this.$wire.lineItems.some(line => line.product_id)) return confirmed
+                        return selected || ''
+                    },
+                    get lookupReady() {
+                        return !!this.lookupSupplier && !!this.$wire.invoiceForm.store_id
+                    }
+                }">
                 <div class="flex flex-wrap items-center justify-between gap-2"><flux:heading size="lg">{{ $amendingInvoiceId ? __('Edit approved purchase invoice') : __('Stage 1 — Purchase invoice') }}</flux:heading><x-context-help :title="__('Stage 1 — Purchase invoice')" :label="__('Open contextual help')"><p>{{ __('Scan or search products, then save the invoice safely as a draft.') }}</p><p>{{ __('Purchase cost uses only the latest approved cost for this product and supplier in the current company. If no history exists, the cost starts at zero.') }}</p><p>{{ __('The Base Consumer Price List 0 value is a separate selling price and is never used as purchase cost. Line and invoice totals use the supplier-gross unit cost, less any configured discount.') }}</p></x-context-help></div>
                 @if ($amendingInvoiceId)
                     <flux:callout icon="pencil-square" variant="warning">
@@ -1584,7 +1596,7 @@ new #[Title('Purchase Invoices')] class extends Component
                             <div class="grid grid-cols-12 items-start gap-1.5 rounded-md bg-zinc-50 p-2 lg:items-end lg:grid-cols-[minmax(5rem,1fr)_5.5rem_5.5rem_7.5rem_7rem_6rem_5.5rem_7rem_4rem] dark:bg-zinc-800/40" wire:key="invoice-line-{{ $index }}" data-product-line data-product-value="{{ $line['product_id'] ?? '' }}">
                                 <div class="col-span-12 min-w-0 lg:col-span-full [&_[data-product-label]]:text-sm [&_[data-product-search]]:h-12 [&_[data-product-search]]:text-base [&_[data-product-search]]:font-semibold">
                                     @php($lineProduct=$lineProducts->get((int)($line['product_id'] ?? 0)))
-                                    <x-product-line-lookup wire:model.live="lineItems.{{ $index }}.product_id" :value="$line['product_id'] ?? ''" :display="$lineProduct ? ((str_starts_with(app()->getLocale(), 'ar') ? ($lineProduct->name_ar ?: $lineProduct->name_en) : ($lineProduct->name_en ?: $lineProduct->name_ar)).' · '.$lineProduct->item_code) : ''" :required="true" :purchasing="true" result-presentation="name-code" :supplier-id="$invoiceForm['supplier_id']" :supplier-only="$supplierProductsOnly" :currency-code="$invoiceForm['currency_code']" :company-id="filled($invoiceForm['store_id']) ? Store::query()->whereKey($invoiceForm['store_id'])->value('company_id') : ''" :disabled="blank($invoiceForm['supplier_id']) || blank($invoiceForm['store_id'])" x-on:product-selected="$wire.selectInvoiceProduct({{ $index }}, $event.detail.id)" x-on:product-lookup-empty="$wire.openQuickProduct($event.detail.term, {{ $index }})" x-on:invoice-line-search-focus.window="if($event.detail.index==={{ $index }})$nextTick(()=>$el.querySelector('[data-product-search]')?.focus())" />
+                                    <x-product-line-lookup wire:model.live="lineItems.{{ $index }}.product_id" :value="$line['product_id'] ?? ''" :display="$lineProduct ? ((str_starts_with(app()->getLocale(), 'ar') ? ($lineProduct->name_ar ?: $lineProduct->name_en) : ($lineProduct->name_en ?: $lineProduct->name_ar)).' · '.$lineProduct->item_code) : ''" :required="true" :purchasing="true" result-presentation="name-code" :invoice-lookup="true" :supplier-id="$invoiceForm['supplier_id']" :supplier-only="$supplierProductsOnly" :currency-code="$invoiceForm['currency_code']" :company-id="filled($invoiceForm['store_id']) ? Store::query()->whereKey($invoiceForm['store_id'])->value('company_id') : ''" :disabled="blank($invoiceForm['supplier_id']) || blank($invoiceForm['store_id'])" x-on:product-selected="$wire.selectInvoiceProduct({{ $index }}, $event.detail.id)" x-on:product-lookup-empty="$wire.openQuickProduct($event.detail.term, {{ $index }})" x-on:invoice-line-search-focus.window="if($event.detail.index==={{ $index }})$nextTick(()=>$el.querySelector('[data-product-search]')?.focus())" />
                                 </div>
                                 @if($lineProduct?->productUnits->isNotEmpty())
                                     <div class="col-span-4 sm:col-span-2 lg:col-auto">
