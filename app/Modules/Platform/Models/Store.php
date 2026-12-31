@@ -65,6 +65,14 @@ class Store extends Model
         return $this->hasMany(CashDrawer::class);
     }
 
+    public function scopeActiveSellingOutlet(Builder $query): Builder
+    {
+        return $query->where('type', 'selling')->where('status', 'active')
+            ->whereHas('branch', fn (Builder $branch) => $branch->where('status', 'active')
+                ->whereColumn('branches.company_id', 'stores.company_id'))
+            ->whereHas('company', fn (Builder $company) => $company->where('status', 'active'));
+    }
+
     public function scopeVisibleTo(Builder $query, User $user): Builder
     {
         if ($user->canBypassApproval()) {

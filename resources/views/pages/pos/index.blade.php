@@ -1,6 +1,10 @@
 <x-layouts::pos :title="__('POS Checkout')" :store="$store ?? $shift?->store" :shift="$shift" :show-close-shift="$context->isReady() && (int) $shift?->cashier_id === auth()->id()">
     <div class="mx-auto w-full max-w-[118rem]" x-data="{ mobileZone: 'products' }" @can('returns.create')@can('returns.submit')x-on:keydown.f7.window="if (!$event.altKey && !$event.ctrlKey && !$event.metaKey) { $event.preventDefault(); window.Livewire?.dispatch('open-pos-refund') }"@endcan @endcan data-pos-workstation>
-        @if(!$context->isReady())<div class="mb-2 rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-100">{{ $context->disabledReason }}</div>@endif
+        @if(!$context->isReady())<div class="mb-2 rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-100">{{ $context->disabledReason }}
+            @can('shifts_cash_movements.view')
+                <a class="ms-2 font-bold underline" href="{{ route('pos.shift') }}">{{ str_starts_with(app()->getLocale(), 'ar') ? 'إدارة الوردية' : 'Manage shift' }}</a>
+            @endcan
+        </div>@endif
         @if($context->isReady() && $context->stockStore === null)
             <div role="alert" class="mb-2 rounded border border-amber-200 bg-amber-50 p-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-100">{{ __('The default warehouse is unavailable for this selling outlet.') }}</div>
         @elseif($context->stockStore && $context->stockStore->id !== $store?->id)

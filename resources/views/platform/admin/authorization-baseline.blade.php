@@ -121,23 +121,6 @@ new #[Title('Authorization Baseline')] class extends Component
         $branchIds = array_values(array_unique(array_map('intval', $validated['branchIds'])));
         $storeIds = array_values(array_unique(array_map('intval', $validated['storeIds'])));
         $targetUser = $this->editingUserId === null ? null : $scope->visibleUsers($actor)->findOrFail($this->editingUserId);
-        $sysAdminRoleId = \App\Modules\Platform\Models\Role::query()->where('code', 'system-administrator')->value('id');
-        $isGlobalAccount = ($targetUser?->is_super_admin ?? false)
-            || ($sysAdminRoleId !== null && in_array((int) $sysAdminRoleId, $roleIds, true));
-
-        if (! $isGlobalAccount) {
-            if ($roleIds === []) {
-                throw \Illuminate\Validation\ValidationException::withMessages([
-                    'roleIds' => str_starts_with(app()->getLocale(), 'ar') ? 'يجب اختيار دور واحد على الأقل للمستخدم.' : __('Select at least one role for this user.'),
-                ]);
-            }
-            if ($branchIds === [] && $storeIds === []) {
-                throw \Illuminate\Validation\ValidationException::withMessages([
-                    'branchIds' => str_starts_with(app()->getLocale(), 'ar') ? 'يجب تحديد فرع أو مخزن واحد على الأقل ضمن نطاق المستخدم.' : __('Select at least one branch or store scope for this user.'),
-                ]);
-            }
-        }
-
         $action->execute(
             $validated['userForm'],
             $roleIds,
@@ -281,6 +264,9 @@ new #[Title('Authorization Baseline')] class extends Component
 
     <flux:modal wire:model="authorizationModalOpen" class="max-w-2xl">
         <form wire:submit="saveAuthorization" class="space-y-5">
+            @foreach (['roleIds', 'branchIds', 'storeIds'] as $field)
+                @error($field)<p role="alert" class="text-sm text-rose-700 dark:text-rose-300">{{ $message }}</p>@enderror
+            @endforeach
             <div class="flex items-center gap-2"><flux:heading size="lg">{{ $editingUserId === null ? __('Create user') : __('User authorization') }}</flux:heading><x-context-help :title="$editingUserId === null ? __('Create user') : __('User authorization')" :label="__('Open contextual help')"><p>{{ __('Assign only approved roles and approved branch or store scope.') }}</p></x-context-help></div>
 
             <div class="grid gap-4 md:grid-cols-2">

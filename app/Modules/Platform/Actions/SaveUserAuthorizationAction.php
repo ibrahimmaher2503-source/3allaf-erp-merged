@@ -39,7 +39,8 @@ class SaveUserAuthorizationAction
 
             $systemAdministratorId = Role::query()->where('code', 'system-administrator')->value('id');
 
-            if (Role::query()->whereIn('id', $roleIds)->where('status', 'active')->count() !== count($roleIds)) {
+            $roles = Role::query()->whereIn('id', $roleIds)->where('status', 'active')->pluck('code');
+            if ($roles->count() !== count($roleIds)) {
                 throw ValidationException::withMessages(['roleIds' => __('Every selected role must be active and available.')]);
             }
             if (Branch::query()->whereIn('id', $branchIds)->where('status', 'active')->count() !== count($branchIds)) {
@@ -54,6 +55,28 @@ class SaveUserAuthorizationAction
             }
 
             $nextStatus = $status ?? (string) ($user->status ?: 'active');
+            if ($nextStatus === 'active' && ! $user->is_super_admin && ! $roles->contains('system-administrator')) {
+                $arabic = str_starts_with(app()->getLocale(), 'ar');
+                if ($roles->isEmpty()) {
+                    throw ValidationException::withMessages([
+                        'roleIds' => $arabic ? 'اختار دور للمستخدم قبل تفعيل الحساب.' : 'Select a role before activating the account.',
+                    ]);
+                }
+                if ($branchIds === [] && $storeIds === []) {
+                    throw ValidationException::withMessages([
+                        'branchIds' => $arabic ? 'حدد فرع أو مخزن للمستخدم.' : 'Select a branch or store for this user.',
+                    ]);
+                }
+                // Match Store::visibleTo without granting any extra branch or store access.
+                if ($roles->contains('cashier') && ! Store::query()->activeSellingOutlet()
+                    ->where(fn ($query) => $query->whereIn('id', $storeIds)->orWhereIn('branch_id', $branchIds))
+                    ->exists()) {
+                    throw ValidationException::withMessages([
+                        'storeIds' => $arabic ? 'اختار منفذ بيع نشط للكاشير أو فرع فيه منفذ بيع نشط.' : 'Select an active sales outlet or a branch with an active sales outlet for the cashier.',
+                    ]);
+                }
+            }
+
             $currentlyAdministrator = $systemAdministratorId !== null && $user->roles()->whereKey($systemAdministratorId)->exists();
             $willRemainAdministrator = $systemAdministratorId !== null
                 && in_array((int) $systemAdministratorId, $roleIds, true)

@@ -2879,3 +2879,7 @@ Verification actually run:
   - `npm run build` succeeded (`vite v8.2.0`, built in 3.54s).
   - Rolled-back MariaDB verification script passed 22/22 assertions covering bank/wallet customer receipts (including user with only `customers.edit`), supplier payments (including user with only `purchase_invoices.approve` and `ReverseLinkedPurchasePaymentAction` reversal), bank/wallet expenses + `ExpensesReport`, validation rejections, and existing cash receipt path.
 - **Note:** Historical production `supplier_payments` row `#20` (14,400.00 EGP, `payment_method_id = 3`, `cash_account_id = null`, `2026-12-31`) was left untouched pending owner confirmation.
+
+## 2026-12-31 — Cashier provisioning and navigation (D3)
+- Enforced active role, scope and cashier selling outlet validation in the existing transaction. Preserved scoped grants and dashboard access. Added POS-first landing for cashier-only users, a recovery message and logout for incomplete accounts, and a guarded shift link.
+- Manual isolated SQLite checks covered invalid account rollback, branch and outlet assignments, disabled outlets, administrator and mixed-role routing. PHP and compiled Blade lint passed. Live pre-change HTTP login reached dashboard and POS. No browser, shifts, sales, schema or production permission changes. Release authorized separately.

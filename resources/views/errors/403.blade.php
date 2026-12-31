@@ -23,14 +23,15 @@
             @if (auth()->check())
                 @php
                     $authUser = auth()->user();
-                    $canLandDashboard = $authUser->can('dashboard_reports.view');
-                    $canLandPos = $authUser->can('pos_sales.view');
-                    $returnUrl = $canLandDashboard ? route('dashboard') : ($canLandPos ? route('pos') : route('home'));
-                    $returnLabel = $canLandDashboard
-                        ? ($isArabic ? 'العودة إلى لوحة التحكم' : 'Return to dashboard')
-                        : ($canLandPos
-                            ? ($isArabic ? 'الذهاب إلى نقطة البيع' : 'Go to POS')
-                            : ($isArabic ? 'الصفحة الرئيسية' : 'Home'));
+                    $returnUrl = app(\App\Modules\Platform\Support\AuthenticatedLanding::class)->destination($authUser);
+                    if (request()->url() === $returnUrl) {
+                        $returnUrl = route('home');
+                    }
+                    $returnLabel = match ($returnUrl) {
+                        route('pos') => $isArabic ? 'الذهاب إلى نقطة البيع' : 'Go to POS',
+                        route('dashboard') => $isArabic ? 'العودة إلى لوحة التحكم' : 'Return to dashboard',
+                        default => $isArabic ? 'العودة' : 'Go back',
+                    };
                 @endphp
                 <a href="{{ $returnUrl }}" class="w-full inline-flex items-center justify-center px-4 py-2 text-sm font-medium rounded-lg bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 hover:bg-zinc-800 dark:hover:bg-white transition-colors">{{ $returnLabel }}</a>
                 <form method="POST" action="{{ route('logout') }}">

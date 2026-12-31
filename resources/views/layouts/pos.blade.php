@@ -49,7 +49,7 @@
         >
             <div class="flex flex-wrap items-center justify-between gap-1 xl:flex-nowrap">
                 <div class="flex items-center gap-2">
-                    <a href="{{ route('dashboard') }}" class="whitespace-nowrap text-sm font-black text-white">{{ __('POS') }}</a>
+                    <a href="{{ auth()->user()->can('dashboard_reports.view') ? route('dashboard') : route('pos') }}" class="whitespace-nowrap text-sm font-black text-white">{{ __('POS') }}</a>
                 </div>
 
                 <!-- Scope Context Indicators -->
@@ -115,7 +115,9 @@
                         <flux:icon name="moon" class="size-4" x-show="! $flux.dark" aria-hidden="true" />
                     </button>
 
+                    @can('dashboard_reports.view')
                     <a href="{{ route('dashboard') }}" wire:navigate class="inline-flex items-center gap-1 px-1.5 py-1 text-xs font-bold text-white hover:bg-white/10"><flux:icon name="arrow-left" class="size-4" />{{ __('Dashboard') }}</a>
+                    @endcan
 
                     <form method="POST" action="{{ route('logout') }}">
                         @csrf

@@ -15,11 +15,17 @@ final class AuthenticatedLanding
             return $scopeSetup;
         }
 
-        if (! $user->can('dashboard_reports.view') && $user->can('pos_sales.view')) {
-            return route('pos');
+        $dashboard = $user->can('dashboard_reports.view');
+        if ($user->can('pos_sales.view') && ! $user->hasGlobalApplicationAccess()) {
+            $cashierOnly = $user->roles()->where('roles.status', 'active')->pluck('roles.code')->all() === ['cashier'];
+            if ($cashierOnly || ! $dashboard) {
+                return Store::query()->visibleTo($user)->activeSellingOutlet()->exists()
+                    ? route('pos')
+                    : route('home');
+            }
         }
 
-        return route('dashboard');
+        return $dashboard ? route('dashboard') : route('home');
     }
 
     public function scopeSetupDestination(User $user): ?string

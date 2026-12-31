@@ -22,12 +22,14 @@ final class PosAwareLoginResponse implements LoginResponseContract
         }
 
         $landing = app(AuthenticatedLanding::class);
-        if (($scopeSetup = $landing->scopeSetupDestination($user)) !== null) {
+        $destination = $landing->destination($user);
+        // A saved admin URL must not override POS, setup or incomplete-account navigation.
+        if ($destination !== route('dashboard')) {
             $request->session()->forget('url.intended');
 
-            return redirect()->to($scopeSetup);
+            return redirect()->to($destination);
         }
 
-        return redirect()->intended($landing->destination($user));
+        return redirect()->intended($destination);
     }
 }
