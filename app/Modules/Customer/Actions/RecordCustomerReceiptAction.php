@@ -12,6 +12,7 @@ use App\Modules\Customer\Models\CustomerReceipt;
 use App\Modules\Platform\Actions\RecordAuditEvent;
 use App\Modules\Platform\Models\PaymentMethod;
 use App\Modules\Platform\Models\Store;
+use App\Modules\Platform\Support\PaymentMethodSemantics;
 use App\Modules\Retail\Models\CashMovement;
 use App\Modules\Retail\Models\PosShift;
 use App\Modules\Retail\Support\ActivePosDrawerResolver;
@@ -68,41 +69,80 @@ final class RecordCustomerReceiptAction
                 if (strtoupper((string) $collectionStore->company?->currency_code) !== $payload['currency_code']) {
                     throw new InvalidArgumentException(__('Receipt currency must match the collection company.'));
                 }
-                if (! $method->isCash() && ($payload['cash_account_id'] !== null || $posShift !== null)) {
-                    throw new InvalidArgumentException(__('Non-cash customer receipts cannot use a cash account or POS drawer.'));
-                }
-                if ($payload['cash_account_id'] !== null && $posShift !== null) {
-                    throw new InvalidArgumentException(__('Choose either a treasury cash account or a POS drawer shift, not both.'));
-                }
-                $cashAccount = $payload['cash_account_id'] === null ? null : CashAccount::query()
-                    ->where('company_id', $collectionStore->company_id)
-                    ->where('type', 'cash')
-                    ->where('currency_code', $payload['currency_code'])
-                    ->where('status', 'active')
-                    ->lockForUpdate()
-                    ->findOrFail($payload['cash_account_id']);
+                $requiredElectronicType = PaymentMethodSemantics::requiredCashAccountType((string) $method->type);
+                $cashAccount = null;
                 $shift = null;
                 $drawerCents = null;
-                if ($method->isCash() && $cashAccount === null) {
-                    $resolver = app(ActivePosDrawerResolver::class);
+
+                if ($requiredElectronicType !== null) {
                     if ($posShift !== null) {
-                        $shift = PosShift::query()->open()->with('store')->lockForUpdate()->findOrFail($posShift->id);
-                        if (! $shift->status->acceptsActivity() || (int) $shift->store?->company_id !== (int) $collectionStore->company_id || strtoupper((string) $shift->currency_code) !== $payload['currency_code']) {
-                            throw new InvalidArgumentException(__('Selected POS shift cannot receive cash for this company or currency.'));
-                        }
-                    } else {
-                        $shift = $resolver->resolveForCashOperation($actor, (int) $collectionStore->company_id, $payload['currency_code'], (int) $collectionStore->id, lockForUpdate: true);
+                        throw new InvalidArgumentException(
+                            str_starts_with(app()->getLocale(), 'ar')
+                                ? 'لا يمكن تحصيل التحويل البنكي أو المحفظة الإلكترونية داخل درج الكاشير.'
+                                : __('Bank transfer or e-wallet receipts cannot use a POS cash drawer.')
+                        );
                     }
-                    if ($shift !== null) {
-                        $drawerCents = $resolver->drawerCentAmount($amount);
-                    } else {
-                        throw new InvalidArgumentException(__('No open daily cash drawer POS shift found. Open a POS shift first or select a treasury account explicitly from Advanced options.'));
+                    if ($payload['cash_account_id'] === null || $payload['cash_account_id'] <= 0) {
+                        throw new InvalidArgumentException(
+                            $requiredElectronicType === 'bank'
+                                ? (str_starts_with(app()->getLocale(), 'ar') ? 'اختر الحساب البنكي المستلم للتحويل أولًا.' : __('Select the receiving bank account first.'))
+                                : (str_starts_with(app()->getLocale(), 'ar') ? 'اختر المحفظة الإلكترونية المستلمة للتحويل أولًا.' : __('Select the receiving electronic wallet first.'))
+                        );
+                    }
+                    $cashAccount = CashAccount::query()
+                        ->where('company_id', $collectionStore->company_id)
+                        ->where('type', $requiredElectronicType)
+                        ->whereRaw('UPPER(currency_code) = ?', [$payload['currency_code']])
+                        ->where('status', 'active')
+                        ->lockForUpdate()
+                        ->find($payload['cash_account_id']);
+                    if ($cashAccount === null) {
+                        throw new InvalidArgumentException(
+                            $requiredElectronicType === 'bank'
+                                ? (str_starts_with(app()->getLocale(), 'ar') ? 'الحساب البنكي المختار غير نشط أو لا يطابق الشركة والعملة.' : __('The selected bank account is inactive or does not match this company and currency.'))
+                                : (str_starts_with(app()->getLocale(), 'ar') ? 'المحفظة الإلكترونية المختارة غير نشطة أو لا تطابق الشركة والعملة.' : __('The selected electronic wallet is inactive or does not match this company and currency.'))
+                        );
+                    }
+                } elseif (! $method->isCash()) {
+                    if ($payload['cash_account_id'] !== null || $posShift !== null) {
+                        throw new InvalidArgumentException(__('Non-cash customer receipts cannot use a cash account or POS drawer.'));
+                    }
+                } else {
+                    if ($payload['cash_account_id'] !== null && $posShift !== null) {
+                        throw new InvalidArgumentException(__('Choose either a treasury cash account or a POS drawer shift, not both.'));
+                    }
+                    $cashAccount = $payload['cash_account_id'] === null ? null : CashAccount::query()
+                        ->where('company_id', $collectionStore->company_id)
+                        ->where('type', 'cash')
+                        ->where('currency_code', $payload['currency_code'])
+                        ->where('status', 'active')
+                        ->lockForUpdate()
+                        ->findOrFail($payload['cash_account_id']);
+                    if ($cashAccount === null) {
+                        $resolver = app(ActivePosDrawerResolver::class);
+                        if ($posShift !== null) {
+                            $shift = PosShift::query()->open()->with('store')->lockForUpdate()->findOrFail($posShift->id);
+                            if (! $shift->status->acceptsActivity() || (int) $shift->store?->company_id !== (int) $collectionStore->company_id || strtoupper((string) $shift->currency_code) !== $payload['currency_code']) {
+                                throw new InvalidArgumentException(__('Selected POS shift cannot receive cash for this company or currency.'));
+                            }
+                        } else {
+                            $shift = $resolver->resolveForCashOperation($actor, (int) $collectionStore->company_id, $payload['currency_code'], (int) $collectionStore->id, lockForUpdate: true);
+                        }
+                        if ($shift !== null) {
+                            $drawerCents = $resolver->drawerCentAmount($amount);
+                        } else {
+                            throw new InvalidArgumentException(__('No open daily cash drawer POS shift found. Open a POS shift first or select a treasury account explicitly from Advanced options.'));
+                        }
                     }
                 }
 
                 $receipt = CustomerReceipt::query()->create(['customer_id' => $customer->id, 'store_id' => $collectionStore->id, 'currency_code' => $payload['currency_code'], 'payment_method_id' => $method->id, 'cash_account_id' => $cashAccount?->id, 'shift_id' => $shift?->id, 'receipt_date' => $payload['date'], 'amount' => $amount, 'reference' => $payload['reference'] ?: null, 'evidence_reference' => $payload['evidence_reference'] ?: null, 'notes' => $payload['notes'] ?: null, 'status' => 'approved', 'created_by' => $actor->id, 'approved_by' => $actor->id, 'approved_at' => now(), 'idempotency_key' => $idempotencyKey, 'payload_hash' => $payloadHash]);
                 if ($cashAccount !== null) {
-                    app(RecordCashTransactionAction::class)->execute($actor, $cashAccount, $amount, 'customer_receipt', __('Customer receipt'), 'customer-receipt:'.$receipt->id.':cash', $payload['date'], CustomerReceipt::class, $receipt->id, $payload['reference']);
+                    $customerLabel = $customer->name_ar ?: $customer->name_en ?: ('#'.$customer->id);
+                    $description = str_starts_with(app()->getLocale(), 'ar')
+                        ? 'تحصيل عميل — '.$customerLabel
+                        : __('Customer receipt — :name', ['name' => $customerLabel]);
+                    app(RecordCashTransactionAction::class)->execute($actor, $cashAccount, $amount, 'customer_receipt', $description, 'customer-receipt:'.$receipt->id.':cash', $payload['date'], CustomerReceipt::class, $receipt->id, $payload['reference'], ability: 'customers.edit');
                 } elseif ($shift !== null && $drawerCents !== null) {
                     CashMovement::query()->create([
                         'shift_id' => $shift->getKey(),

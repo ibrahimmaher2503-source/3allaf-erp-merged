@@ -8,6 +8,7 @@ use App\Modules\CashControl\Models\ExpenseCategory;
 use App\Modules\Platform\Models\Company;
 use App\Modules\Platform\Models\PaymentMethod;
 use App\Modules\Platform\Models\Store;
+use App\Modules\Platform\Support\PaymentMethodSemantics;
 use App\Modules\Reporting\Queries\ExpensesReport;
 use App\Support\UserSafeError;
 use Flux\Flux;
@@ -156,14 +157,38 @@ new class extends Component
 
     public function updatedExpenseFormCompanyId(): void
     {
-        $this->expenseForm['cash_account_id'] = '';
+        $this->syncExpenseAccountForMethod();
         $this->resetValidation('expenseForm.cash_account_id');
     }
 
     public function updatedExpenseFormPaymentMethodId(): void
     {
-        $this->expenseForm['cash_account_id'] = '';
+        $this->syncExpenseAccountForMethod();
         $this->resetValidation('expenseForm.cash_account_id');
+    }
+
+    private function syncExpenseAccountForMethod(): void
+    {
+        $method = filled($this->expenseForm['payment_method_id'] ?? '')
+            ? PaymentMethod::query()->where('status', 'active')->find((int) $this->expenseForm['payment_method_id'])
+            : null;
+        $requiredType = PaymentMethodSemantics::requiredCashAccountType($method?->type);
+        if ($requiredType === null) {
+            $this->expenseForm['cash_account_id'] = '';
+
+            return;
+        }
+        $user = Auth::user();
+        $company = $user ? $this->resolveExpenseCompany($user) : null;
+        $currency = strtoupper((string) ($company?->currency_code ?: 'EGP'));
+        $accounts = CashAccount::query()
+            ->when($company !== null, fn ($q) => $q->where('company_id', $company->id))
+            ->where('type', $requiredType)
+            ->where('status', 'active')
+            ->whereRaw('UPPER(currency_code) = ?', [$currency])
+            ->orderBy('id')
+            ->get(['id']);
+        $this->expenseForm['cash_account_id'] = $accounts->count() === 1 ? (string) $accounts->first()->id : '';
     }
 
     public function updatedUserId(): void
@@ -337,17 +362,22 @@ new class extends Component
         ]);
 
         $method = PaymentMethod::query()->where('status', 'active')->findOrFail((int) $this->expenseForm['payment_method_id']);
+        $requiredAccountType = PaymentMethodSemantics::requiredCashAccountType((string) $method->type);
         $this->validate([
-            'expenseForm.cash_account_id' => 'nullable|integer',
+            'expenseForm.cash_account_id' => $requiredAccountType !== null ? 'required|integer|exists:cash_accounts,id' : 'nullable|integer',
         ], attributes: [
-            'expenseForm.cash_account_id' => $isAr ? 'الخزينة النقدية' : 'Cash account',
+            'expenseForm.cash_account_id' => match ($requiredAccountType) {
+                'bank' => $isAr ? 'الحساب البنكي' : 'Bank account',
+                'wallet' => $isAr ? 'المحفظة الإلكترونية' : 'Electronic wallet',
+                default => $isAr ? 'الخزينة النقدية' : 'Cash account',
+            },
         ]);
 
         try {
             $companyIds = Store::query()->visibleTo($user)->pluck('company_id')->unique();
             $company = Company::query()->whereIn('id', $companyIds)->where('status', 'active')->findOrFail((int) $this->expenseForm['company_id']);
             $category = ExpenseCategory::query()->where('company_id', $company->id)->where('active', true)->findOrFail((int) $this->expenseForm['expense_category_id']);
-            $cashAccount = $method->isCash() && filled($this->expenseForm['cash_account_id'])
+            $cashAccount = ($method->isCash() || $requiredAccountType !== null) && filled($this->expenseForm['cash_account_id'])
                 ? CashAccount::query()->where('company_id', $company->id)->where('status', 'active')->findOrFail((int) $this->expenseForm['cash_account_id'])
                 : null;
 
@@ -445,11 +475,19 @@ new class extends Component
         $paymentMethods = $data['options']['payment_methods'];
         $selectedMethod = $paymentMethods->firstWhere('id', (int) ($this->expenseForm['payment_method_id'] ?? 0));
         $selectedMethodIsCash = $selectedMethod instanceof PaymentMethod ? $selectedMethod->isCash() : false;
+        $selectedMethodRequiredAccountType = $selectedMethod instanceof PaymentMethod ? PaymentMethodSemantics::requiredCashAccountType((string) $selectedMethod->type) : null;
         $modalCompany = $this->resolveExpenseCompany($user);
         $drawerResolver = app(\App\Modules\Retail\Support\ActivePosDrawerResolver::class);
         $activeExpenseShift = $modalCompany
             ? $drawerResolver->resolveForCashOperation($user, (int) $modalCompany->id, strtoupper((string) ($modalCompany->currency_code ?: 'EGP')))
             : null;
+        $modalCurrency = strtoupper((string) ($modalCompany?->currency_code ?: 'EGP'));
+        $modalAccounts = $data['options']['cash_accounts']
+            ->where('status', 'active')
+            ->when($modalCompany !== null, fn ($c) => $c->where('company_id', $modalCompany->id))
+            ->filter(fn ($a) => strtoupper((string) $a->currency_code) === $modalCurrency);
+        $modalBankAccounts = $modalAccounts->where('type', 'bank')->values();
+        $modalWalletAccounts = $modalAccounts->where('type', 'wallet')->values();
 
         $hasActiveNarrowing = $this->source !== 'all'
             || $this->categoryKey !== ''
@@ -472,6 +510,9 @@ new class extends Component
             'options' => $data['options'],
             'selectedEntry' => $selectedEntry,
             'selectedMethodIsCash' => $selectedMethodIsCash,
+            'selectedMethodRequiredAccountType' => $selectedMethodRequiredAccountType,
+            'modalBankAccounts' => $modalBankAccounts,
+            'modalWalletAccounts' => $modalWalletAccounts,
             'activeExpenseShift' => $activeExpenseShift,
             'hasActiveNarrowing' => $hasActiveNarrowing,
             'hasShiftsHistoryRoute' => Route::has('pos.shifts.history'),
@@ -1173,6 +1214,48 @@ new class extends Component
                                 </details>
                             </div>
                         @endif
+                    @elseif ($selectedMethodRequiredAccountType === 'bank')
+                        <div>
+                            @if ($modalBankAccounts->isNotEmpty())
+                                <flux:select wire:model="expenseForm.cash_account_id" :label="$tr('الحساب البنكي المحوَّل منه', 'Source bank account')">
+                                    <option value="">{{ $tr('اختر الحساب البنكي...', 'Select bank account...') }}</option>
+                                    @foreach ($modalBankAccounts as $bankAcc)
+                                        <option value="{{ $bankAcc->id }}">{{ $isArabic ? $bankAcc->name_ar : ($bankAcc->name_en ?: $bankAcc->name_ar) }}</option>
+                                    @endforeach
+                                </flux:select>
+                            @else
+                                <div class="rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/30 dark:text-amber-200">
+                                    {{ $tr('لا يوجد حساب بنكي نشط.', 'No active bank account found.') }}
+                                    @if (Route::has('treasury.accounts'))
+                                        <a href="{{ route('treasury.accounts') }}" target="_blank" rel="noopener" class="font-semibold underline">{{ $tr('إضافة من الخزينة والبنوك', 'Add in Treasury & Banks') }}</a>
+                                    @endif
+                                </div>
+                            @endif
+                            @error('expenseForm.cash_account_id')
+                                <p class="mt-1 text-xs text-rose-600">{{ $message }}</p>
+                            @enderror
+                        </div>
+                    @elseif ($selectedMethodRequiredAccountType === 'wallet')
+                        <div>
+                            @if ($modalWalletAccounts->isNotEmpty())
+                                <flux:select wire:model="expenseForm.cash_account_id" :label="$tr('المحفظة الإلكترونية المحوَّل منها', 'Source electronic wallet')">
+                                    <option value="">{{ $tr('اختر المحفظة الإلكترونية...', 'Select electronic wallet...') }}</option>
+                                    @foreach ($modalWalletAccounts as $walletAcc)
+                                        <option value="{{ $walletAcc->id }}">{{ $isArabic ? $walletAcc->name_ar : ($walletAcc->name_en ?: $walletAcc->name_ar) }}</option>
+                                    @endforeach
+                                </flux:select>
+                            @else
+                                <div class="rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/30 dark:text-amber-200">
+                                    {{ $tr('لا توجد محفظة إلكترونية نشطة.', 'No active electronic wallet found.') }}
+                                    @if (Route::has('treasury.accounts'))
+                                        <a href="{{ route('treasury.accounts') }}" target="_blank" rel="noopener" class="font-semibold underline">{{ $tr('إضافة من الخزينة والبنوك', 'Add in Treasury & Banks') }}</a>
+                                    @endif
+                                </div>
+                            @endif
+                            @error('expenseForm.cash_account_id')
+                                <p class="mt-1 text-xs text-rose-600">{{ $message }}</p>
+                            @enderror
+                        </div>
                     @endif
                 </div>
 

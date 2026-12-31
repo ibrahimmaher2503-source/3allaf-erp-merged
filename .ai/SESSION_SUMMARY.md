@@ -2861,3 +2861,21 @@ Verification actually run:
 ## 2026-12-31 — V1 purchase invoice product lookup
 - Bound invoice lookup availability, supplier search context and placeholder to local Livewire state. Retained the warehouse prerequisite and supplier confirmation for populated lines. No posting logic or schema changes.
 - Checked compiled invoice PHP, Arabic lookup rendering, selection/clear, missing warehouse and pending change expressions, and Blade caching with isolated array cache/session and in-memory SQLite. Local MySQL refused connection. No browser, automated suite, real invoice, commit, push or deployment. Pending release review and interactive QA.
+
+
+## Session — 2026-12-31 (Bank Account & E-Wallet Treasury Posting for Receipts, Supplier Payments, Purchases, and Expenses)
+
+- **Task:** Enable selecting an active bank account (`type = 'bank'`) or electronic wallet (`type = 'wallet'`) when choosing `حساب بنكي` (`BANK_TRANSFER`, `transfer`) or `محفظة إلكترونية` (`WALLET`, `manual_electronic`) in customer receipts, supplier payments, purchase invoice immediate/receiving/payment-adjustment flows, and expenses — posting directly to `cash_transactions` so bank/wallet balances update automatically in `/treasury`.
+- **Changes made (0 migrations):**
+  - `app/Modules/Customer/Actions/RecordCustomerReceiptAction.php`: validated matching active bank/wallet account via `PaymentMethodSemantics::requiredCashAccountType()`, rejected POS drawer or mismatched/missing accounts, recorded readable Arabic/English description, and passed `ability: 'customers.edit'` to `RecordCashTransactionAction`.
+  - `app/Modules/Purchasing/Actions/RecordSupplierPaymentAction.php`: same bank/wallet account validation & treasury posting (`supplier_payment` negative amount, preserving `supplier-payment:{id}:cash` for reversal), passed `ability: 'purchase_invoices.approve'`.
+  - `app/Modules/CashControl/Actions/RecordExpenseAction.php`: same bank/wallet validation for `transfer`/`manual_electronic` expenses posting to `cash_transactions` (`expense`).
+  - `resources/views/feed-store/operations.blade.php`: added reactive bank/wallet account selectors (auto-selecting when a single account exists, disabling inactive `<select>` inputs to prevent duplicate `cash_account_id` fields) on `#customer-receipt`, `#supplier-payment`, and `#expense`.
+  - `resources/views/purchasing/invoices.blade.php`: removed duplicate stub `updatedPaymentAdjustMethodId()`, added `syncElectronicCashAccount()`, scoped cash/bank/wallet options to company & currency, required bank/wallet account in validation, and rendered mutually exclusive bank/wallet/cash blocks in create/amend, receiving, and payment-adjust modals.
+  - `resources/views/platform/reports/expenses.blade.php`: added bank/wallet auto-selection, validation, and modal selectors in `/reports/expenses`.
+- **Verification actually run:**
+  - `php -l` passed on all 3 modified PHP action files (PHP 8.4.21).
+  - Blade compile + `php -l` passed on all 3 modified Blade views (`operations.blade.php`, `invoices.blade.php`, `expenses.blade.php`).
+  - `npm run build` succeeded (`vite v8.2.0`, built in 3.54s).
+  - Rolled-back MariaDB verification script passed 22/22 assertions covering bank/wallet customer receipts (including user with only `customers.edit`), supplier payments (including user with only `purchase_invoices.approve` and `ReverseLinkedPurchasePaymentAction` reversal), bank/wallet expenses + `ExpensesReport`, validation rejections, and existing cash receipt path.
+- **Note:** Historical production `supplier_payments` row `#20` (14,400.00 EGP, `payment_method_id = 3`, `cash_account_id = null`, `2026-12-31`) was left untouched pending owner confirmation.

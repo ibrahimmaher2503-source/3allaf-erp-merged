@@ -18,6 +18,16 @@
         $isArabic = str_starts_with(app()->getLocale(), 'ar');
         $localizedName = fn ($record) => $record ? ($isArabic ? ($record->name_ar ?: $record->name_en) : ($record->name_en ?: $record->name_ar)) : '—';
         $cashMethodIds = $methods->filter->isCash()->pluck('id')->map(fn ($id) => (string) $id)->values();
+        $bankMethodIds = $methods->filter(fn ($m) => \App\Modules\Platform\Support\PaymentMethodSemantics::requiredCashAccountType($m->type) === 'bank')->pluck('id')->map(fn ($id) => (string) $id)->values();
+        $walletMethodIds = $methods->filter(fn ($m) => \App\Modules\Platform\Support\PaymentMethodSemantics::requiredCashAccountType($m->type) === 'wallet')->pluck('id')->map(fn ($id) => (string) $id)->values();
+        $cashAccountsList = $accounts->where('type', 'cash')->values();
+        $bankAccountsList = $accounts->where('type', 'bank')->values();
+        $walletAccountsList = $accounts->where('type', 'wallet')->values();
+        $cashAccountIds = $cashAccountsList->pluck('id')->map(fn ($id) => (string) $id)->values();
+        $bankAccountIds = $bankAccountsList->pluck('id')->map(fn ($id) => (string) $id)->values();
+        $walletAccountIds = $walletAccountsList->pluck('id')->map(fn ($id) => (string) $id)->values();
+        $defaultBankAccountId = $bankAccountsList->count() === 1 ? (string) $bankAccountsList->first()->id : '';
+        $defaultWalletAccountId = $walletAccountsList->count() === 1 ? (string) $walletAccountsList->first()->id : '';
         $defaultCashMethodId = (string) ($methods->first(fn ($m) => $m->isCash())?->id ?? '');
     @endphp
 
@@ -55,7 +65,7 @@
                 $custFormMethod = old('form_context') === 'customer' ? (string) old('payment_method_id', $defaultCashMethodId) : (string) request('payment_method_id', $defaultCashMethodId);
                 $custFormCashAcc = old('form_context') === 'customer' ? (string) old('cash_account_id', '') : (string) request('cash_account_id', '');
             @endphp
-            <form method="POST" action="{{ route('feed-store.customer-receipts.store') }}" class="grid gap-4 p-5 sm:grid-cols-2" x-data="{ methodId: @js($custFormMethod), cashAccountId: @js($custFormCashAcc), cashMethods: @js($cashMethodIds), isCash() { return this.cashMethods.includes(String(this.methodId)); } }" x-effect="if (methodId && !isCash()) { cashAccountId = ''; }">@csrf
+            <form method="POST" action="{{ route('feed-store.customer-receipts.store') }}" class="grid gap-4 p-5 sm:grid-cols-2" x-data="{ methodId: @js($custFormMethod), cashAccountId: @js($custFormCashAcc), cashMethods: @js($cashMethodIds), bankMethods: @js($bankMethodIds), walletMethods: @js($walletMethodIds), cashAccountIds: @js($cashAccountIds), bankAccountIds: @js($bankAccountIds), walletAccountIds: @js($walletAccountIds), defaultBank: @js($defaultBankAccountId), defaultWallet: @js($defaultWalletAccountId), isCash() { return this.cashMethods.includes(String(this.methodId)); }, isBank() { return this.bankMethods.includes(String(this.methodId)); }, isWallet() { return this.walletMethods.includes(String(this.methodId)); } }" x-effect="if (isBank()) { if (!bankAccountIds.includes(String(cashAccountId))) cashAccountId = defaultBank; } else if (isWallet()) { if (!walletAccountIds.includes(String(cashAccountId))) cashAccountId = defaultWallet; } else if (isCash()) { if (cashAccountId && !cashAccountIds.includes(String(cashAccountId))) cashAccountId = ''; } else { cashAccountId = ''; }">@csrf
                 <input type="hidden" name="form_context" value="customer">
                 <input type="hidden" name="idempotency_key" value="{{ (string) Illuminate\Support\Str::uuid() }}">
                 <flux:select name="customer_id" :label="__('Customer')" required><option value="">{{ __('Select customer') }}</option>@foreach($customers as $customer)<option value="{{ $customer->id }}" @selected((string) old('customer_id', request('customer_id')) === (string) $customer->id)>{{ $localizedName($customer) }} · {{ $customer->phone_display }} · {{ __(['cash' => 'Cash customer', 'credit' => 'Credit customer', 'both' => 'Cash and credit customer'][$customer->customer_type] ?? 'Not specified') }}</option>@endforeach</flux:select>
@@ -84,7 +94,7 @@
                         </div>
                         <details class="rounded-lg border border-dashed border-border px-3 py-1.5 text-xs">
                             <summary class="cursor-pointer font-medium text-text-muted">{{ $isArabic ? 'خيار استثنائي: التحصيل في الخزينة الرئيسية بدل الدرج' : 'Exceptional: collect into a treasury cash safe instead' }}</summary>
-                            <div class="pt-2"><flux:select name="cash_account_id" x-model="cashAccountId" :label="__('Cash account')"><option value="">{{ $isArabic ? 'تلقائي (درج النقدية اليومي)' : 'Automatic (daily POS drawer)' }}</option>@foreach($accounts->where('type', 'cash') as $account)<option value="{{ $account->id }}" @selected($custFormCashAcc === (string) $account->id)>{{ $localizedName($account) }}</option>@endforeach</flux:select></div>
+                            <div class="pt-2"><flux:select name="cash_account_id" x-model="cashAccountId" x-bind:disabled="!isCash()" :label="__('Cash account')"><option value="">{{ $isArabic ? 'تلقائي (درج النقدية اليومي)' : 'Automatic (daily POS drawer)' }}</option>@foreach($cashAccountsList as $account)<option value="{{ $account->id }}" @selected($custFormCashAcc === (string) $account->id)>{{ $localizedName($account) }}</option>@endforeach</flux:select></div>
                         </details>
                     @else
                         <div class="rounded-xl border border-rose-200 bg-rose-50/80 px-3 py-2.5 text-xs text-rose-900 dark:border-rose-800/70 dark:bg-rose-950/30 dark:text-rose-200">
@@ -96,8 +106,28 @@
                         </div>
                         <details class="rounded-lg border border-dashed border-border px-3 py-1.5 text-xs">
                             <summary class="cursor-pointer font-medium text-text-muted">{{ $isArabic ? 'خيار استثنائي: التحصيل في الخزينة الرئيسية بدون وردية' : 'Exceptional: collect into a treasury cash safe instead' }}</summary>
-                            <div class="pt-2"><flux:select name="cash_account_id" x-model="cashAccountId" :label="__('Cash account')"><option value="">{{ $isArabic ? 'اختر الخزينة الرئيسية...' : 'Select treasury safe...' }}</option>@foreach($accounts->where('type', 'cash') as $account)<option value="{{ $account->id }}" @selected($custFormCashAcc === (string) $account->id)>{{ $localizedName($account) }}</option>@endforeach</flux:select></div>
+                            <div class="pt-2"><flux:select name="cash_account_id" x-model="cashAccountId" x-bind:disabled="!isCash()" :label="__('Cash account')"><option value="">{{ $isArabic ? 'اختر الخزينة الرئيسية...' : 'Select treasury safe...' }}</option>@foreach($cashAccountsList as $account)<option value="{{ $account->id }}" @selected($custFormCashAcc === (string) $account->id)>{{ $localizedName($account) }}</option>@endforeach</flux:select></div>
                         </details>
+                    @endif
+                </div>
+                <div class="grid gap-2" x-show="isBank()" x-cloak>
+                    @if($bankAccountsList->isNotEmpty())
+                        <flux:select name="cash_account_id" x-model="cashAccountId" x-bind:disabled="!isBank()" x-bind:required="isBank()" :label="$isArabic ? 'الحساب البنكي المستلم للتحويل' : __('Receiving bank account')"><option value="">{{ $isArabic ? 'اختر الحساب البنكي...' : __('Select bank account') }}</option>@foreach($bankAccountsList as $account)<option value="{{ $account->id }}" @selected($custFormCashAcc === (string) $account->id)>{{ $localizedName($account) }}</option>@endforeach</flux:select>
+                    @else
+                        <div class="rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2.5 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/30 dark:text-amber-200">
+                            <p class="font-semibold">{{ $isArabic ? 'لا يوجد حساب بنكي نشط' : 'No active bank account found' }}</p>
+                            @if(Route::has('treasury.accounts'))<a href="{{ route('treasury.accounts') }}" class="mt-1 inline-block font-semibold underline">{{ $isArabic ? 'إضافة حساب بنكي من الخزينة والبنوك' : 'Add one in Treasury & Banks' }}</a>@endif
+                        </div>
+                    @endif
+                </div>
+                <div class="grid gap-2" x-show="isWallet()" x-cloak>
+                    @if($walletAccountsList->isNotEmpty())
+                        <flux:select name="cash_account_id" x-model="cashAccountId" x-bind:disabled="!isWallet()" x-bind:required="isWallet()" :label="$isArabic ? 'المحفظة الإلكترونية المستلمة للتحويل' : __('Receiving electronic wallet')"><option value="">{{ $isArabic ? 'اختر المحفظة الإلكترونية...' : __('Select electronic wallet') }}</option>@foreach($walletAccountsList as $account)<option value="{{ $account->id }}" @selected($custFormCashAcc === (string) $account->id)>{{ $localizedName($account) }}</option>@endforeach</flux:select>
+                    @else
+                        <div class="rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2.5 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/30 dark:text-amber-200">
+                            <p class="font-semibold">{{ $isArabic ? 'لا توجد محفظة إلكترونية نشطة' : 'No active electronic wallet found' }}</p>
+                            @if(Route::has('treasury.accounts'))<a href="{{ route('treasury.accounts') }}" class="mt-1 inline-block font-semibold underline">{{ $isArabic ? 'إضافة محفظة من الخزينة والبنوك' : 'Add one in Treasury & Banks' }}</a>@endif
+                        </div>
                     @endif
                 </div>
                 <details class="sm:col-span-2 rounded-lg border border-border bg-surface-muted/30 px-3 py-2">
@@ -128,7 +158,7 @@
                 $supFormMethod = old('form_context') === 'supplier' ? (string) old('payment_method_id', $defaultCashMethodId) : (string) request('payment_method_id', $defaultCashMethodId);
                 $supFormCashAcc = old('form_context') === 'supplier' ? (string) old('cash_account_id', '') : (string) request('cash_account_id', '');
             @endphp
-            <form method="POST" action="{{ route('feed-store.supplier-payments.store') }}" class="grid gap-4 p-5 sm:grid-cols-2" x-data="{ methodId: @js($supFormMethod), cashAccountId: @js($supFormCashAcc), cashMethods: @js($cashMethodIds), isCash() { return this.cashMethods.includes(String(this.methodId)); } }" x-effect="if (methodId && !isCash()) { cashAccountId = ''; }">@csrf
+            <form method="POST" action="{{ route('feed-store.supplier-payments.store') }}" class="grid gap-4 p-5 sm:grid-cols-2" x-data="{ methodId: @js($supFormMethod), cashAccountId: @js($supFormCashAcc), cashMethods: @js($cashMethodIds), bankMethods: @js($bankMethodIds), walletMethods: @js($walletMethodIds), cashAccountIds: @js($cashAccountIds), bankAccountIds: @js($bankAccountIds), walletAccountIds: @js($walletAccountIds), defaultBank: @js($defaultBankAccountId), defaultWallet: @js($defaultWalletAccountId), isCash() { return this.cashMethods.includes(String(this.methodId)); }, isBank() { return this.bankMethods.includes(String(this.methodId)); }, isWallet() { return this.walletMethods.includes(String(this.methodId)); } }" x-effect="if (isBank()) { if (!bankAccountIds.includes(String(cashAccountId))) cashAccountId = defaultBank; } else if (isWallet()) { if (!walletAccountIds.includes(String(cashAccountId))) cashAccountId = defaultWallet; } else if (isCash()) { if (cashAccountId && !cashAccountIds.includes(String(cashAccountId))) cashAccountId = ''; } else { cashAccountId = ''; }">@csrf
                 <input type="hidden" name="form_context" value="supplier">
                 <input type="hidden" name="idempotency_key" value="{{ (string) Illuminate\Support\Str::uuid() }}">
                 <flux:select name="supplier_id" :label="__('Supplier')" required><option value="">{{ __('Select supplier') }}</option>@foreach($suppliers as $supplier)<option value="{{ $supplier->id }}" @selected((string) old('supplier_id', request('supplier_id')) === (string) $supplier->id)>{{ $localizedName($supplier) }}</option>@endforeach</flux:select>
@@ -167,7 +197,7 @@
                         </div>
                         <details class="rounded-lg border border-dashed border-border px-3 py-1.5 text-xs">
                             <summary class="cursor-pointer font-medium text-text-muted">{{ $isArabic ? 'خيار استثنائي: السداد من الخزينة الرئيسية بدل الدرج' : 'Exceptional: pay from a treasury cash safe instead' }}</summary>
-                            <div class="pt-2"><flux:select name="cash_account_id" x-model="cashAccountId" :label="__('Cash account')"><option value="">{{ $isArabic ? 'تلقائي (درج النقدية اليومي)' : 'Automatic (daily POS drawer)' }}</option>@foreach($accounts->where('type', 'cash') as $account)<option value="{{ $account->id }}" @selected($supFormCashAcc === (string) $account->id)>{{ $localizedName($account) }}</option>@endforeach</flux:select></div>
+                            <div class="pt-2"><flux:select name="cash_account_id" x-model="cashAccountId" x-bind:disabled="!isCash()" :label="__('Cash account')"><option value="">{{ $isArabic ? 'تلقائي (درج النقدية اليومي)' : 'Automatic (daily POS drawer)' }}</option>@foreach($cashAccountsList as $account)<option value="{{ $account->id }}" @selected($supFormCashAcc === (string) $account->id)>{{ $localizedName($account) }}</option>@endforeach</flux:select></div>
                         </details>
                     @else
                         <div class="rounded-xl border border-rose-200 bg-rose-50/80 px-3 py-2.5 text-xs text-rose-900 dark:border-rose-800/70 dark:bg-rose-950/30 dark:text-rose-200">
@@ -179,8 +209,28 @@
                         </div>
                         <details class="rounded-lg border border-dashed border-border px-3 py-1.5 text-xs">
                             <summary class="cursor-pointer font-medium text-text-muted">{{ $isArabic ? 'خيار استثنائي: السداد من الخزينة الرئيسية بدون وردية' : 'Exceptional: pay from a treasury cash safe instead' }}</summary>
-                            <div class="pt-2"><flux:select name="cash_account_id" x-model="cashAccountId" :label="__('Cash account')"><option value="">{{ $isArabic ? 'اختر الخزينة الرئيسية...' : 'Select treasury safe...' }}</option>@foreach($accounts->where('type', 'cash') as $account)<option value="{{ $account->id }}" @selected($supFormCashAcc === (string) $account->id)>{{ $localizedName($account) }}</option>@endforeach</flux:select></div>
+                            <div class="pt-2"><flux:select name="cash_account_id" x-model="cashAccountId" x-bind:disabled="!isCash()" :label="__('Cash account')"><option value="">{{ $isArabic ? 'اختر الخزينة الرئيسية...' : 'Select treasury safe...' }}</option>@foreach($cashAccountsList as $account)<option value="{{ $account->id }}" @selected($supFormCashAcc === (string) $account->id)>{{ $localizedName($account) }}</option>@endforeach</flux:select></div>
                         </details>
+                    @endif
+                </div>
+                <div class="grid gap-2" x-show="isBank()" x-cloak>
+                    @if($bankAccountsList->isNotEmpty())
+                        <flux:select name="cash_account_id" x-model="cashAccountId" x-bind:disabled="!isBank()" x-bind:required="isBank()" :label="$isArabic ? 'الحساب البنكي المحوَّل منه' : __('Source bank account')"><option value="">{{ $isArabic ? 'اختر الحساب البنكي...' : __('Select bank account') }}</option>@foreach($bankAccountsList as $account)<option value="{{ $account->id }}" @selected($supFormCashAcc === (string) $account->id)>{{ $localizedName($account) }}</option>@endforeach</flux:select>
+                    @else
+                        <div class="rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2.5 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/30 dark:text-amber-200">
+                            <p class="font-semibold">{{ $isArabic ? 'لا يوجد حساب بنكي نشط' : 'No active bank account found' }}</p>
+                            @if(Route::has('treasury.accounts'))<a href="{{ route('treasury.accounts') }}" class="mt-1 inline-block font-semibold underline">{{ $isArabic ? 'إضافة حساب بنكي من الخزينة والبنوك' : 'Add one in Treasury & Banks' }}</a>@endif
+                        </div>
+                    @endif
+                </div>
+                <div class="grid gap-2" x-show="isWallet()" x-cloak>
+                    @if($walletAccountsList->isNotEmpty())
+                        <flux:select name="cash_account_id" x-model="cashAccountId" x-bind:disabled="!isWallet()" x-bind:required="isWallet()" :label="$isArabic ? 'المحفظة الإلكترونية المحوَّل منها' : __('Source electronic wallet')"><option value="">{{ $isArabic ? 'اختر المحفظة الإلكترونية...' : __('Select electronic wallet') }}</option>@foreach($walletAccountsList as $account)<option value="{{ $account->id }}" @selected($supFormCashAcc === (string) $account->id)>{{ $localizedName($account) }}</option>@endforeach</flux:select>
+                    @else
+                        <div class="rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2.5 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/30 dark:text-amber-200">
+                            <p class="font-semibold">{{ $isArabic ? 'لا توجد محفظة إلكترونية نشطة' : 'No active electronic wallet found' }}</p>
+                            @if(Route::has('treasury.accounts'))<a href="{{ route('treasury.accounts') }}" class="mt-1 inline-block font-semibold underline">{{ $isArabic ? 'إضافة محفظة من الخزينة والبنوك' : 'Add one in Treasury & Banks' }}</a>@endif
+                        </div>
                     @endif
                 </div>
                 <details class="sm:col-span-2 rounded-lg border border-border bg-surface-muted/30 px-3 py-2">
@@ -299,7 +349,7 @@
                 $expFormMethod = old('form_context') === 'expense' ? (string) old('payment_method_id', $defaultCashMethodId) : $defaultCashMethodId;
                 $expFormCashAcc = old('form_context') === 'expense' ? (string) old('cash_account_id', '') : '';
             @endphp
-            <form method="POST" action="{{ route('feed-store.expenses.store') }}" class="grid gap-4 p-5 sm:grid-cols-2" x-data="{ methodId: @js($expFormMethod), cashAccountId: @js($expFormCashAcc), cashMethods: @js($cashMethodIds), isCash() { return this.cashMethods.includes(String(this.methodId)); } }" x-effect="if (methodId && !isCash()) { cashAccountId = ''; }">@csrf
+            <form method="POST" action="{{ route('feed-store.expenses.store') }}" class="grid gap-4 p-5 sm:grid-cols-2" x-data="{ methodId: @js($expFormMethod), cashAccountId: @js($expFormCashAcc), cashMethods: @js($cashMethodIds), bankMethods: @js($bankMethodIds), walletMethods: @js($walletMethodIds), cashAccountIds: @js($cashAccountIds), bankAccountIds: @js($bankAccountIds), walletAccountIds: @js($walletAccountIds), defaultBank: @js($defaultBankAccountId), defaultWallet: @js($defaultWalletAccountId), isCash() { return this.cashMethods.includes(String(this.methodId)); }, isBank() { return this.bankMethods.includes(String(this.methodId)); }, isWallet() { return this.walletMethods.includes(String(this.methodId)); } }" x-effect="if (isBank()) { if (!bankAccountIds.includes(String(cashAccountId))) cashAccountId = defaultBank; } else if (isWallet()) { if (!walletAccountIds.includes(String(cashAccountId))) cashAccountId = defaultWallet; } else if (isCash()) { if (cashAccountId && !cashAccountIds.includes(String(cashAccountId))) cashAccountId = ''; } else { cashAccountId = ''; }">@csrf
                 <input type="hidden" name="form_context" value="expense">
                 <input type="hidden" name="idempotency_key" value="{{ (string) Illuminate\Support\Str::uuid() }}">
                 @if($companies->count() === 1)
@@ -319,7 +369,7 @@
                         </div>
                         <details class="rounded-lg border border-dashed border-border px-3 py-1.5 text-xs">
                             <summary class="cursor-pointer font-medium text-text-muted">{{ $isArabic ? 'خيار استثنائي: الصرف من الخزينة الرئيسية بدل الدرج' : 'Exceptional: pay from a treasury cash safe instead' }}</summary>
-                            <div class="pt-2"><flux:select name="cash_account_id" x-model="cashAccountId" :label="__('Cash account')"><option value="">{{ $isArabic ? 'تلقائي (درج النقدية اليومي)' : 'Automatic (daily POS drawer)' }}</option>@foreach($accounts->where('type', 'cash') as $account)<option value="{{ $account->id }}" @selected($expFormCashAcc === (string) $account->id)>{{ $localizedName($account) }}</option>@endforeach</flux:select></div>
+                            <div class="pt-2"><flux:select name="cash_account_id" x-model="cashAccountId" x-bind:disabled="!isCash()" :label="__('Cash account')"><option value="">{{ $isArabic ? 'تلقائي (درج النقدية اليومي)' : 'Automatic (daily POS drawer)' }}</option>@foreach($cashAccountsList as $account)<option value="{{ $account->id }}" @selected($expFormCashAcc === (string) $account->id)>{{ $localizedName($account) }}</option>@endforeach</flux:select></div>
                         </details>
                     @else
                         <div class="rounded-xl border border-rose-200 bg-rose-50/80 px-3 py-2.5 text-xs text-rose-900 dark:border-rose-800/70 dark:bg-rose-950/30 dark:text-rose-200">
@@ -331,8 +381,28 @@
                         </div>
                         <details class="rounded-lg border border-dashed border-border px-3 py-1.5 text-xs">
                             <summary class="cursor-pointer font-medium text-text-muted">{{ $isArabic ? 'خيار استثنائي: الصرف من الخزينة الرئيسية بدون وردية' : 'Exceptional: pay from a treasury cash safe instead' }}</summary>
-                            <div class="pt-2"><flux:select name="cash_account_id" x-model="cashAccountId" :label="__('Cash account')"><option value="">{{ $isArabic ? 'اختر الخزينة الرئيسية...' : 'Select treasury safe...' }}</option>@foreach($accounts->where('type', 'cash') as $account)<option value="{{ $account->id }}" @selected($expFormCashAcc === (string) $account->id)>{{ $localizedName($account) }}</option>@endforeach</flux:select></div>
+                            <div class="pt-2"><flux:select name="cash_account_id" x-model="cashAccountId" x-bind:disabled="!isCash()" :label="__('Cash account')"><option value="">{{ $isArabic ? 'اختر الخزينة الرئيسية...' : 'Select treasury safe...' }}</option>@foreach($cashAccountsList as $account)<option value="{{ $account->id }}" @selected($expFormCashAcc === (string) $account->id)>{{ $localizedName($account) }}</option>@endforeach</flux:select></div>
                         </details>
+                    @endif
+                </div>
+                <div class="grid gap-2" x-show="isBank()" x-cloak>
+                    @if($bankAccountsList->isNotEmpty())
+                        <flux:select name="cash_account_id" x-model="cashAccountId" x-bind:disabled="!isBank()" x-bind:required="isBank()" :label="$isArabic ? 'الحساب البنكي المحوَّل منه' : __('Source bank account')"><option value="">{{ $isArabic ? 'اختر الحساب البنكي...' : __('Select bank account') }}</option>@foreach($bankAccountsList as $account)<option value="{{ $account->id }}" @selected($expFormCashAcc === (string) $account->id)>{{ $localizedName($account) }}</option>@endforeach</flux:select>
+                    @else
+                        <div class="rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2.5 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/30 dark:text-amber-200">
+                            <p class="font-semibold">{{ $isArabic ? 'لا يوجد حساب بنكي نشط' : 'No active bank account found' }}</p>
+                            @if(Route::has('treasury.accounts'))<a href="{{ route('treasury.accounts') }}" class="mt-1 inline-block font-semibold underline">{{ $isArabic ? 'إضافة حساب بنكي من الخزينة والبنوك' : 'Add one in Treasury & Banks' }}</a>@endif
+                        </div>
+                    @endif
+                </div>
+                <div class="grid gap-2" x-show="isWallet()" x-cloak>
+                    @if($walletAccountsList->isNotEmpty())
+                        <flux:select name="cash_account_id" x-model="cashAccountId" x-bind:disabled="!isWallet()" x-bind:required="isWallet()" :label="$isArabic ? 'المحفظة الإلكترونية المحوَّل منها' : __('Source electronic wallet')"><option value="">{{ $isArabic ? 'اختر المحفظة الإلكترونية...' : __('Select electronic wallet') }}</option>@foreach($walletAccountsList as $account)<option value="{{ $account->id }}" @selected($expFormCashAcc === (string) $account->id)>{{ $localizedName($account) }}</option>@endforeach</flux:select>
+                    @else
+                        <div class="rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2.5 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/30 dark:text-amber-200">
+                            <p class="font-semibold">{{ $isArabic ? 'لا توجد محفظة إلكترونية نشطة' : 'No active electronic wallet found' }}</p>
+                            @if(Route::has('treasury.accounts'))<a href="{{ route('treasury.accounts') }}" class="mt-1 inline-block font-semibold underline">{{ $isArabic ? 'إضافة محفظة من الخزينة والبنوك' : 'Add one in Treasury & Banks' }}</a>@endif
+                        </div>
                     @endif
                 </div>
                 <flux:input name="description" class="sm:col-span-2" :label="__('Description')" required />
